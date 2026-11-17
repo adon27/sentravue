@@ -12,6 +12,9 @@ use crate::error::{AppError, AppResult};
 use crate::security::permissions as p;
 use crate::stream::types::{StreamKey, StreamProfile, StreamStats};
 
+/// Why Live View does not dial a channel the recorder reports as empty.
+pub const NO_CAMERA: &str = "no camera is connected to this recorder channel";
+
 #[derive(Debug, Serialize)]
 pub struct TreeDevice {
     pub id: i64,
@@ -34,6 +37,9 @@ pub struct TreeChannel {
     pub has_sub_stream: bool,
     /// The camera's own place; `None` means it shows under its recorder's group.
     pub group_id: Option<i64>,
+    /// The recorder reports no camera behind this channel (`status` is then
+    /// "no_camera").
+    pub no_camera: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -58,10 +64,11 @@ pub async fn camera_tree(core: &Core, token: &str) -> AppResult<CameraTree> {
             device_id: c.device_id,
             channel_number: c.channel_number,
             name: c.name,
-            status: c.status,
+            status: if c.no_camera { "no_camera".into() } else { c.status },
             enabled: c.enabled,
             ptz_capable: c.ptz_capable && !c.onvif_main_token.is_empty(),
             has_sub_stream: !c.sub_stream_url.is_empty(),
+            no_camera: c.no_camera,
             group_id: c.group_id,
         })
         .collect();
@@ -98,6 +105,9 @@ pub async fn open_stream(core: &Core, token: &str, channel_id: i64, profile: Str
     let channel = repo::get_channel(&core.db, channel_id).await?;
     if !channel.enabled {
         return Err(AppError::invalid("channel is disabled"));
+    }
+    if channel.no_camera {
+        return Err(AppError::invalid(NO_CAMERA));
     }
     let key = StreamKey { channel_id, profile, playback: 0 };
     let ticket = core.streams.issue_ticket_for(key, token);

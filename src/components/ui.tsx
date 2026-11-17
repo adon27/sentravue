@@ -352,6 +352,7 @@ const STATUS_LABEL: Record<string, string> = {
   missing: "File missing",
   waiting: "Waiting for video",
   disabled: "Disabled",
+  no_camera: "No camera",
 };
 
 export function statusLabel(status: string): string {

@@ -10,9 +10,19 @@
 //!   logical channel, `table.ChannelTitle[i].Name=...` with `i` 0-based. On
 //!   an NVR this includes the cameras behind it, so it is the channel list.
 //! - `global.cgi?action=getCurrentTime`: `result=YYYY-MM-DD HH:MM:SS`.
+//! - `LogicDeviceManager.cgi?action=getCameraState&uniqueChannels[0]=-1`
+//!   (`-1` = all channels): the recorder's connection state of the camera
+//!   behind each channel, `states[i].channel=<0-based channel>` and
+//!   `states[i].connectionState=Connecting|Connected|Unconnect|Empty|Disable`
+//!   (the values Dahua's MIB lists for remote devices). Only the state comes
+//!   back: no address, user name or password. It tells a slot that merely
+//!   keeps a title (no camera, or its camera moved to another recorder) from
+//!   a camera that is offline. Recorders without the call (404/405/501), and
+//!   channels it does not list, count as "not known". Not yet seen on site.
 //!
-//! `RemoteDevice` (camera credentials behind an NVR) is deliberately not
-//! read: it would bring other devices' passwords into memory and logs.
+//! `RemoteDevice` and `LogicDeviceManager getCameraAll` (camera credentials
+//! behind an NVR) are deliberately not read: they would bring other
+//! devices' passwords into memory and logs.
 
 use std::collections::BTreeMap;
 
@@ -41,7 +51,7 @@ async fn cgi(http: &DeviceHttp, path: &str) -> AppResult<BTreeMap<String, String
     if !r.ok() {
         let detail = r.body.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
         return Err(match r.status {
-            404 | 501 => AppError::Unsupported(format!("not available on this device ({path})")),
+            404 | 405 | 501 => AppError::Unsupported(format!("not available on this device ({path})")),
             _ => AppError::Device(format!(
                 "HTTP {} from device: {}",
                 r.status,
@@ -90,6 +100,60 @@ pub fn parse_channel_titles(kv: &BTreeMap<String, String>) -> Vec<FoundChannel> 
 pub async fn channels(http: &DeviceHttp) -> AppResult<Vec<FoundChannel>> {
     let kv = cgi(http, "/cgi-bin/configManager.cgi?action=getConfig&name=ChannelTitle").await?;
     Ok(parse_channel_titles(&kv))
+}
+
+pub const CAMERA_STATE_PATH: &str = "/cgi-bin/LogicDeviceManager.cgi?action=getCameraState&uniqueChannels[0]=-1";
+
+/// Connection state per channel from `getCameraState`, keyed by the 1-based
+/// channel number. Entries without a channel or a state are skipped.
+pub fn parse_camera_states(kv: &BTreeMap<String, String>) -> BTreeMap<i64, String> {
+    let mut channel: BTreeMap<&str, i64> = BTreeMap::new();
+    let mut state: BTreeMap<&str, &str> = BTreeMap::new();
+    for (k, v) in kv {
+        let Some(rest) = k.strip_prefix("states[") else { continue };
+        let Some((index, field)) = rest.split_once(']') else { continue };
+        match field {
+            ".channel" => {
+                if let Ok(n) = v.trim().parse::<i64>() {
+                    if (0..4096).contains(&n) {
+                        channel.insert(index, n + 1);
+                    }
+                }
+            }
+            ".connectionState" if !v.trim().is_empty() => {
+                state.insert(index, v.trim());
+            }
+            _ => {}
+        }
+    }
+    channel.into_iter().filter_map(|(i, n)| Some((n, state.get(i)?.to_string()))).collect()
+}
+
+/// True for a state that means no camera is behind the channel: an empty
+/// slot, or a slot switched off at the recorder. "Unconnect" and
+/// "Connecting" are a camera that is set up but not answering: that is an
+/// offline camera, which must keep showing as one.
+pub fn no_camera(state: &str) -> bool {
+    state.eq_ignore_ascii_case("Empty") || state.eq_ignore_ascii_case("Disable")
+}
+
+/// Reads `getCameraState` (one read-only request).
+///
+/// - `Ok(Some(states))`: the recorder answered.
+/// - `Ok(None)`: the recorder does not offer the call (404/405/501) or
+///   lists no channel.
+/// - `Err(DeviceAuth)`: refused; the caller must stop asking (it may count
+///   as a failed login on some firmware).
+/// - Other errors (time-out, connection): try again later.
+pub async fn camera_states(http: &DeviceHttp) -> AppResult<Option<BTreeMap<i64, String>>> {
+    match cgi(http, CAMERA_STATE_PATH).await {
+        Ok(kv) => {
+            let states = parse_camera_states(&kv);
+            Ok((!states.is_empty()).then_some(states))
+        }
+        Err(AppError::Unsupported(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn parse_time(kv: &BTreeMap<String, String>) -> AppResult<NaiveDateTime> {
@@ -608,6 +672,70 @@ mod tests {
         assert_eq!(r.identity.manufacturer, "Dahua");
         assert_eq!(r.channels.len(), 4);
         assert!(r.clock_skew_secs.is_some());
+    }
+
+    #[test]
+    fn camera_states_are_read_per_channel_and_only_empty_slots_count_as_no_camera() {
+        let kv = parse_kv(
+            "states[0].channel=0\r\nstates[0].connectionState=Connected\r\n\
+             states[1].channel=12\r\nstates[1].connectionState=Empty\r\n\
+             states[2].channel=13\r\nstates[2].connectionState=Unconnect\r\n\
+             states[3].channel=14\r\nstates[3].connectionState=Disable\r\n\
+             states[4].channel=15\r\n\
+             states[5].connectionState=Empty\r\n\
+             states[6].channel=x\r\nstates[6].connectionState=Empty\r\n",
+        );
+        let states = parse_camera_states(&kv);
+        assert_eq!(
+            states.iter().map(|(n, s)| (*n, s.as_str())).collect::<Vec<_>>(),
+            [(1, "Connected"), (13, "Empty"), (14, "Unconnect"), (15, "Disable")],
+            "1-based numbers; entries without a channel or state are dropped"
+        );
+        assert!(no_camera("Empty") && no_camera("Disable") && no_camera("empty"));
+        assert!(!no_camera("Connected") && !no_camera("Unconnect") && !no_camera("Connecting"));
+    }
+
+    fn creds(port: u16) -> DeviceCredentials {
+        DeviceCredentials {
+            device_id: 1,
+            driver: "dahua".into(),
+            host: "127.0.0.1".into(),
+            http_port: port,
+            rtsp_port: 554,
+            use_https: false,
+            username: "viewer".into(),
+            password: "pw".into(),
+            rtsp_transport: "tcp".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn camera_state_answers_are_told_apart() {
+        let state = (CAMERA_STATE_PATH, 200, "states[0].channel=5\r\nstates[0].connectionState=Empty\r\n");
+        let (port, _, log) = testserver::start_recorded(vec![state], Some("Login to X")).await;
+        let http = DeviceHttp::new(&creds(port), std::time::Duration::from_secs(3)).unwrap();
+        let states = camera_states(&http).await.unwrap().unwrap();
+        assert_eq!(states.get(&6).map(String::as_str), Some("Empty"));
+        // Read-only, and RemoteDevice / getCameraAll (camera passwords) are never asked for.
+        let log = log.lock().unwrap().clone();
+        assert!(log.iter().all(|r| r.starts_with("GET ")), "{log:?}");
+        assert!(!log.iter().any(|r| r.contains("RemoteDevice") || r.contains("getCameraAll")));
+
+        // Not offered (404 or 405): "not known", not an error.
+        for status in [404, 405] {
+            let routes = if status == 404 { vec![] } else { vec![(CAMERA_STATE_PATH, 405, "")] };
+            let port = testserver::start(routes, Some("Login to X")).await;
+            let http = DeviceHttp::new(&creds(port), std::time::Duration::from_secs(3)).unwrap();
+            assert!(camera_states(&http).await.unwrap().is_none(), "{status}");
+        }
+        // Refused: told apart, so the caller stops asking.
+        let port = testserver::start(
+            vec![(CAMERA_STATE_PATH, 200, "Error\r\nErrorID=0, Detail=Invalid Authority!\r\n")],
+            Some("Login to X"),
+        )
+        .await;
+        let http = DeviceHttp::new(&creds(port), std::time::Duration::from_secs(3)).unwrap();
+        assert!(matches!(camera_states(&http).await, Err(AppError::DeviceAuth)));
     }
 
     #[tokio::test]

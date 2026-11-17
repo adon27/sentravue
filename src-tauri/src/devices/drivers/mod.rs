@@ -189,6 +189,19 @@ pub async fn check(creds: &DeviceCredentials) -> AppResult<Option<i64>> {
     Ok(Some(skew_secs(clock, chrono::Local::now().naive_local())))
 }
 
+/// Which channels have no camera behind them, by channel number, as the
+/// recorder reports it (Dahua `getCameraState`, one read-only request).
+/// `Ok(None)` when the driver or the recorder does not offer this.
+pub async fn empty_slots(creds: &DeviceCredentials) -> AppResult<Option<std::collections::BTreeMap<i64, bool>>> {
+    if creds.driver != "dahua" {
+        return Ok(None);
+    }
+    let http = http::DeviceHttp::new(creds, CHECK_TIMEOUT)?;
+    Ok(dahua::camera_states(&http)
+        .await?
+        .map(|states| states.into_iter().map(|(n, s)| (n, dahua::no_camera(&s))).collect()))
+}
+
 /// Recognises the kind of device at an address without logging in, so
 /// detection never counts as a failed login. Dahua answers its CGI with
 /// `401` and the realm "Login to <serial>"; Hikvision answers `/ISAPI/`

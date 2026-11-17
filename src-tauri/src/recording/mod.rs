@@ -455,7 +455,7 @@ impl RecordingManager {
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT s.channel_id, s.mode, s.profile, s.weekly FROM recording_schedules s \
              JOIN channels c ON c.id = s.channel_id JOIN devices d ON d.id = c.device_id \
-             WHERE s.enabled = 1 AND c.enabled = 1 AND d.enabled = 1",
+             WHERE s.enabled = 1 AND c.enabled = 1 AND c.no_camera = 0 AND d.enabled = 1",
         )
         .fetch_all(&self.db)
         .await?;

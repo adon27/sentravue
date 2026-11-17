@@ -57,7 +57,7 @@ pub struct Health {
     pub version: &'static str,
 }
 
-const CHANNEL_STATUS_SQL: &str = "SELECT CASE        WHEN c.status IN ('offline', 'auth_failed', 'error') THEN 'offline'        WHEN d.status = 'online' THEN 'online'        WHEN d.status IN ('offline', 'auth_failed', 'error') THEN 'offline'        ELSE 'unknown' END AS s, COUNT(*)      FROM channels c JOIN devices d ON d.id = c.device_id      WHERE c.enabled = 1 AND d.enabled = 1 GROUP BY s";
+const CHANNEL_STATUS_SQL: &str = "SELECT CASE        WHEN c.status IN ('offline', 'auth_failed', 'error') THEN 'offline'        WHEN d.status = 'online' THEN 'online'        WHEN d.status IN ('offline', 'auth_failed', 'error') THEN 'offline'        ELSE 'unknown' END AS s, COUNT(*)      FROM channels c JOIN devices d ON d.id = c.device_id      WHERE c.enabled = 1 AND c.no_camera = 0 AND d.enabled = 1 GROUP BY s";
 
 async fn status_counts(core: &Core, sql: &'static str) -> AppResult<Counts> {
     let rows: Vec<(String, i64)> = sqlx::query_as(sql).fetch_all(&core.db).await?;

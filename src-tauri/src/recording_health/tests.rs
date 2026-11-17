@@ -146,6 +146,7 @@ fn channel(id: i64, name: &str) -> Channel {
         height: 0,
         status: "unknown".into(),
         group_id: None,
+        no_camera: false,
         created_at: String::new(),
         updated_at: String::new(),
     }

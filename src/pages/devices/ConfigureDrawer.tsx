@@ -187,7 +187,7 @@ export function ConfigureDrawer({
                 </div>
                 {c.ptz_capable && <Badge tone="info">PTZ</Badge>}
                 {!c.sub_stream_url && c.main_stream_url && <Badge>No sub</Badge>}
-                <Status status={c.enabled ? c.status : "idle"} />
+                <Status status={c.enabled ? (c.no_camera ? "no_camera" : c.status) : "idle"} />
                 {canManage && (
                   <span className="flex opacity-0 focus-within:opacity-100 group-hover:opacity-100">
                     <IconButton label={`Edit ${c.name}`} onClick={() => setChannelDialog({ channel: c })}>

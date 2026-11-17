@@ -346,6 +346,10 @@ pub struct Core {
     /// Serialises channel imports, so an automatic import after adding a
     /// device and a manual probe never write the same channels at once.
     pub import_lock: tokio::sync::Mutex<()>,
+    /// Recorders that refused the camera-state request (Dahua
+    /// `getCameraState`; a refusal may count as a failed login) or do not
+    /// offer it: not asked again until their settings change.
+    pub camera_state_skipped: std::sync::Mutex<std::collections::HashSet<i64>>,
     /// Clip exports from recorders (in memory for this run).
     pub exports: crate::api::device_export::Exports,
     /// Result of the start-up H.265 decoding check (set once it has run).
@@ -406,6 +410,10 @@ pub async fn resolve_stream(db: &Db, key: StreamKey) -> AppResult<StreamSource> 
     let channel = repo::get_channel(db, key.channel_id).await?;
     if !channel.enabled {
         return Err(AppError::invalid("channel is disabled"));
+    }
+    // Live only: recordings made while a camera was there can still be played.
+    if channel.no_camera && key.playback == 0 {
+        return Err(AppError::invalid(crate::api::live::NO_CAMERA));
     }
     let device = repo::get_device(db, channel.device_id).await?;
     if !device.enabled {
@@ -523,6 +531,7 @@ impl Core {
         let core = Arc::new_cyclic(|this| Core {
             this: this.clone(),
             import_lock: tokio::sync::Mutex::new(()),
+            camera_state_skipped: Default::default(),
             exports: Default::default(),
             decoder: std::sync::OnceLock::new(),
             status_updates: tokio::sync::broadcast::channel(512).0,

@@ -233,7 +233,8 @@ export function CameraList({
         {sections.map((s) => {
           // "collapsed" holds the sections the operator flipped from the default.
           const open = searching || (startCollapsed ? collapsed.has(s.key) : !collapsed.has(s.key));
-          const ids = s.rows.filter((r) => r.channel.enabled).map((r) => r.channel.id);
+          // Empty recorder slots ("No camera") are listed but not opened with the section.
+          const ids = s.rows.filter((r) => r.channel.enabled && r.channel.status !== "no_camera").map((r) => r.channel.id);
           const all = variant === "check" && ids.length > 0 && ids.every((id) => checked?.has(id));
           const some = variant === "check" && ids.some((id) => checked?.has(id));
           return (
