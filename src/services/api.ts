@@ -290,8 +290,10 @@ export interface TimeSyncOutcome {
   /** Device clock minus this computer's, in seconds; null if unknown. */
   skew_before: number | null;
   skew_after: number | null;
-  /** True only if the read-back agrees within 3 s. */
+  /** True if the read-back agrees within 3 s, or the clock was already within 30 s and left alone. */
   synced: boolean;
+  /** True when the clock was already close enough and was not changed. */
+  unchanged?: boolean;
   error: string | null;
 }
 

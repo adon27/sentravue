@@ -24,6 +24,11 @@ const CONCURRENCY: usize = 8;
 /// A read-back within this many seconds counts as synchronised (one HTTP
 /// round trip plus the device's one-second clock resolution).
 pub const SYNCED_WITHIN_SECS: i64 = 3;
+/// A device this close is left alone. Stepping a recording NVR's clock, even
+/// by a few seconds backwards, makes it cut its files and raise
+/// `RecordFailure` on every channel (seen on .32, 17 Nov 2026, after a 5 s
+/// step). Small drift is NTP's job.
+pub const ALREADY_IN_SYNC_SECS: i64 = 30;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SyncOutcome {
@@ -33,8 +38,11 @@ pub struct SyncOutcome {
     pub skew_before: Option<i64>,
     /// Device minus PC read back after the change.
     pub skew_after: Option<i64>,
-    /// True when the device accepted the change and reads back in sync.
+    /// True when the device accepted the change and reads back in sync, or
+    /// was already within [`ALREADY_IN_SYNC_SECS`] and was left unchanged.
     pub synced: bool,
+    /// True when the clock was already close enough and was not set.
+    pub unchanged: bool,
     pub error: Option<String>,
 }
 
@@ -52,11 +60,18 @@ async fn sync_one(core: &Core, device: &crate::devices::model::Device) -> SyncOu
         skew_before: None,
         skew_after: None,
         synced: false,
+        unchanged: false,
         error: None,
     };
     let result: AppResult<()> = async {
         let creds = repo::credentials(&core.db, device.id).await?;
         out.skew_before = drivers::check(&creds).await?;
+        if let Some(skew) = out.skew_before.filter(|s| s.abs() <= ALREADY_IN_SYNC_SECS) {
+            out.skew_after = Some(skew);
+            out.unchanged = true;
+            repo::set_device_clock(&core.db, device.id, Some(skew)).await?;
+            return Ok(());
+        }
         drivers::set_time(&creds).await?;
         out.skew_after = drivers::check(&creds).await?;
         repo::set_device_clock(&core.db, device.id, out.skew_after).await?;
@@ -65,7 +80,7 @@ async fn sync_one(core: &Core, device: &crate::devices::model::Device) -> SyncOu
     .await;
     match result {
         Ok(()) => {
-            out.synced = out.skew_after.is_some_and(|s| s.abs() <= SYNCED_WITHIN_SECS);
+            out.synced = out.unchanged || out.skew_after.is_some_and(|s| s.abs() <= SYNCED_WITHIN_SECS);
             if !out.synced {
                 out.error = Some(match out.skew_after {
                     Some(s) => format!("the device accepted the time but reads back {s} s off"),
@@ -99,6 +114,7 @@ pub async fn sync_device_time_as(core: &Arc<Core>, actor: &Actor, ids: &[i64]) -
                     skew_before: None,
                     skew_after: None,
                     synced: false,
+                    unchanged: false,
                     error: Some("time sync is available for Dahua and Hikvision devices".into()),
                 });
             }
@@ -119,12 +135,19 @@ pub async fn sync_device_time_as(core: &Arc<Core>, actor: &Actor, ids: &[i64]) -
     let synced = results.iter().filter(|r| r.synced).count();
     let failed = results.len() - synced;
     for r in &results {
-        tracing::info!(device_id = r.device_id, before = ?r.skew_before, after = ?r.skew_after, synced = r.synced, "device time sync");
+        tracing::info!(
+            device_id = r.device_id,
+            before = ?r.skew_before,
+            after = ?r.skew_after,
+            synced = r.synced,
+            unchanged = r.unchanged,
+            "device time sync"
+        );
     }
     let summary: Vec<_> = results
         .iter()
         .map(
-            |r| json!({ "device_id": r.device_id, "before": r.skew_before, "after": r.skew_after, "synced": r.synced }),
+            |r| json!({ "device_id": r.device_id, "before": r.skew_before, "after": r.skew_after, "synced": r.synced, "unchanged": r.unchanged }),
         )
         .collect();
     core.audit
@@ -315,6 +338,30 @@ mod tests {
         );
         let stored = repo::get_device(&f.core.db, d.id).await.unwrap();
         assert_eq!(stored.clock_skew_secs, o.skew_after, "the read-back is stored");
+    }
+
+    #[tokio::test]
+    async fn a_clock_already_close_is_not_touched() {
+        let f = fixture().await;
+        // The device is 5 s fast: within the margin, so setCurrentTime must
+        // not be sent (stepping it back is what raised RecordFailure on .32).
+        let fast = chrono::Local::now().naive_local() + chrono::Duration::seconds(5);
+        let reply: &'static str =
+            Box::leak(format!("result={}\r\n", fast.format("%Y-%m-%d %H:%M:%S")).into_boxed_str());
+        let (port, _, log) = testserver::start_recorded(
+            vec![
+                ("/cgi-bin/global.cgi?action=getCurrentTime", 200, reply),
+                ("/cgi-bin/global.cgi?action=setCurrentTime*", 200, "OK\r\n"),
+            ],
+            Some("Login to X"),
+        )
+        .await;
+        let d = repo::create_device(&f.core.db, dahua(port)).await.unwrap();
+        let r = sync_device_time(&f.core, &f.admin.token, vec![d.id]).await.unwrap();
+        let o = &r.results[0];
+        assert!(o.synced && o.unchanged, "{o:?}");
+        assert!(o.skew_before.unwrap().abs() <= ALREADY_IN_SYNC_SECS);
+        assert!(!log.lock().unwrap().iter().any(|l| l.contains("setCurrentTime")), "the clock was not set");
     }
 
     #[tokio::test]

@@ -146,7 +146,10 @@ export function TimeSyncDialog({ devices, selectedIds, onDone, onClose }: { devi
                   <Td className="tabular">{skewText(r.skew_before)}</Td>
                   <Td className="tabular">{skewText(r.skew_after)}</Td>
                   <Td>
-                    <Status status={r.synced ? "complete" : "error"} label={r.synced ? "Synced" : "Not synced"} />
+                    <Status
+                      status={r.synced ? "complete" : "error"}
+                      label={r.unchanged ? "Already in sync (not changed)" : r.synced ? "Synced" : "Not synced"}
+                    />
                     {r.error && (
                       <div data-selectable className="text-[11px] text-faint">
                         {r.error}
