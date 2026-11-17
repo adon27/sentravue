@@ -360,13 +360,13 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
   const ev = data.events;
 
   return (
-    <div className="flex-1 overflow-auto p-5">
+    <div className="flex-1 overflow-y-auto overflow-x-hidden p-5">
       {error && (
         <div className="mb-3">
           <Notice tone="warn">Showing the last values received. Refresh failed: {error}</Notice>
         </div>
       )}
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="grid min-w-0 content-start gap-4">
           {/* welcome */}
           <section
