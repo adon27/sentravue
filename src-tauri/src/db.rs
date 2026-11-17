@@ -27,18 +27,49 @@ fn options(path: &Path) -> SqliteConnectOptions {
         .busy_timeout(Duration::from_secs(10))
 }
 
+/// A migration this build knows.
+struct Known {
+    version: i64,
+    checksum: Vec<u8>,
+    /// Checksum of the same SQL with the other line endings (LF <-> CRLF).
+    /// A build made from a Windows checkout with CRLF files records a
+    /// different checksum for identical SQL, so a database made by one kind
+    /// of build must still open in the other.
+    other_eol: Vec<u8>,
+}
+
+/// `sql` with LF and CRLF line endings swapped.
+fn swap_line_endings(sql: &str) -> String {
+    if sql.contains("\r\n") {
+        sql.replace("\r\n", "\n")
+    } else {
+        sql.replace('\n', "\r\n")
+    }
+}
+
+/// SHA-384 of `sql` with its line endings swapped, as sqlx would record it.
+fn other_eol_checksum(sql: &str) -> Vec<u8> {
+    use sha2::{Digest, Sha384};
+    let swapped = swap_line_endings(sql);
+    Sha384::digest(swapped.as_bytes()).to_vec()
+}
+
 /// Migration versions and checksums this build knows, oldest first.
-fn known_migrations() -> Vec<(i64, Vec<u8>)> {
+fn known_migrations() -> Vec<Known> {
     MIGRATOR
         .iter()
         .filter(|m| !m.migration_type.is_down_migration())
-        .map(|m| (m.version, m.checksum.to_vec()))
+        .map(|m| Known {
+            version: m.version,
+            checksum: m.checksum.to_vec(),
+            other_eol: other_eol_checksum(m.sql.as_str()),
+        })
         .collect()
 }
 
 /// The newest schema version this build knows.
 pub fn latest_migration() -> i64 {
-    known_migrations().last().map(|m| m.0).unwrap_or(0)
+    known_migrations().last().map(|m| m.version).unwrap_or(0)
 }
 
 /// One row of `_sqlx_migrations`.
@@ -73,7 +104,7 @@ pub fn check_schema(applied: &[AppliedMigration]) -> AppResult<Vec<i64>> {
     let known = known_migrations();
     let latest = latest_migration();
     for m in applied {
-        match known.iter().find(|k| k.0 == m.version) {
+        match known.iter().find(|k| k.version == m.version) {
             None => {
                 return Err(AppError::IncompatibleDatabase(format!(
                     "the database has schema version {} but this version of CUL VMS ({}) knows only up to {latest}. \
@@ -83,7 +114,7 @@ pub fn check_schema(applied: &[AppliedMigration]) -> AppResult<Vec<i64>> {
                     env!("CARGO_PKG_VERSION"),
                 )))
             }
-            Some(k) if k.1 != m.checksum => {
+            Some(k) if k.checksum != m.checksum && k.other_eol != m.checksum => {
                 return Err(AppError::IncompatibleDatabase(format!(
                     "schema migration {} in the database differs from the one in this version of CUL VMS",
                     m.version
@@ -98,7 +129,21 @@ pub fn check_schema(applied: &[AppliedMigration]) -> AppResult<Vec<i64>> {
             Some(_) => {}
         }
     }
-    Ok(known.iter().map(|k| k.0).filter(|v| !applied.iter().any(|m| m.version == *v)).collect())
+    Ok(known.iter().map(|k| k.version).filter(|v| !applied.iter().any(|m| m.version == *v)).collect())
+}
+
+/// Applied migrations whose recorded checksum differs from this build's
+/// only by line endings, with the checksum this build expects. sqlx refuses
+/// them until the record is brought in line.
+fn line_ending_repairs(applied: &[AppliedMigration]) -> Vec<(i64, Vec<u8>)> {
+    let known = known_migrations();
+    applied
+        .iter()
+        .filter_map(|m| {
+            let k = known.iter().find(|k| k.version == m.version)?;
+            (k.checksum != m.checksum && k.other_eol == m.checksum).then(|| (m.version, k.checksum.clone()))
+        })
+        .collect()
 }
 
 /// Name of the automatic copy taken before migrating from `from` to `to`.
@@ -145,10 +190,12 @@ pub async fn open(path: &Path) -> AppResult<Db> {
 async fn prepare_migration(pool: &Db, path: &Path, existed: bool) -> AppResult<()> {
     let applied = applied_migrations(pool).await?;
     let pending = check_schema(&applied)?;
-    let (Some(from), Some(to)) = (applied.last().map(|m| m.version), pending.last().copied()) else {
+    let repairs = line_ending_repairs(&applied);
+    let Some(from) = applied.last().map(|m| m.version) else {
         return Ok(());
     };
-    if !existed {
+    let to = pending.last().copied().unwrap_or(from);
+    if !existed || (pending.is_empty() && repairs.is_empty()) {
         return Ok(());
     }
     let dir = path.parent().map(|p| p.join("backups")).unwrap_or_else(|| PathBuf::from("backups"));
@@ -159,6 +206,18 @@ async fn prepare_migration(pool: &Db, path: &Path, existed: bool) -> AppResult<(
         ))
     })?;
     tracing::info!(from, to, backup = %dest.display(), "database backed up before migration");
+    if !repairs.is_empty() {
+        let mut tx = pool.begin().await?;
+        for (version, checksum) in &repairs {
+            sqlx::query("UPDATE _sqlx_migrations SET checksum = ? WHERE version = ?")
+                .bind(checksum)
+                .bind(version)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        tracing::info!(versions = ?repairs.iter().map(|r| r.0).collect::<Vec<_>>(), "migration records from a build with other line endings accepted");
+    }
     Ok(())
 }
 
@@ -597,6 +656,37 @@ pub(crate) mod tests {
         let fresh = dir.path().join("fresh");
         open(&fresh.join("culvms.db")).await.unwrap().close().await;
         assert!(files_starting(&fresh.join("backups"), "pre-migration").is_empty());
+    }
+
+    /// A database made by a build whose migration files had the other line
+    /// endings (CRLF on a Windows checkout vs LF) opens, keeps its data and
+    /// is recorded with this build's checksums after a safety copy.
+    #[tokio::test]
+    async fn database_from_a_build_with_other_line_endings_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("migrations-other-eol");
+        std::fs::create_dir_all(&other).unwrap();
+        for m in MIGRATOR.iter().filter(|m| !m.migration_type.is_down_migration()) {
+            let sql = swap_line_endings(m.sql.as_str());
+            std::fs::write(other.join(format!("{:04}_{}.sql", m.version, m.description.replace(' ', "_"))), sql)
+                .unwrap();
+        }
+        let older = sqlx::migrate::Migrator::new(other.as_path()).await.unwrap();
+        let data = dir.path().join("data");
+        let path = data.join("culvms.db");
+        std::fs::create_dir_all(&data).unwrap();
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(options(&path)).await.unwrap();
+        older.run(&pool).await.unwrap();
+        insert_device(&pool, "192.0.2.7").await;
+        pool.close().await;
+
+        let db = open(&path).await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM devices").fetch_one(&db).await.unwrap(), 1);
+        db.close().await;
+        assert_eq!(files_starting(&data.join("backups"), "pre-migration").len(), 1, "one safety copy");
+        // Second start: records already match, no further copy.
+        open(&path).await.unwrap().close().await;
+        assert_eq!(files_starting(&data.join("backups"), "pre-migration").len(), 1);
     }
 
     /// OPS-02 / BE-14: a staged file that fails verification at start-up
