@@ -46,6 +46,8 @@ const RETRY_MIN = 2000;
 const RETRY_MAX = 20000;
 /** Wait before trying again a stream the decoder gave up on. */
 const UNSUPPORTED_RETRY = 30_000;
+/** Wait before asking again when the live stream limit was reached. */
+const LIMIT_RETRY = 30_000;
 
 export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
   { channelId, profile, name, active, showInfo, onInfo, onUnsupported, onSubMissing, aspect = "original" },
@@ -156,6 +158,10 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
           // channel stopped). Ask the backend again after a delay.
           setState("error");
           setMessage(m.reason);
+          // Over the live stream limit, a slot frees only when another tile
+          // closes: ask again slowly, not every few seconds from every
+          // tile beyond the limit.
+          if (/simultaneous live streams/i.test(m.reason)) retryDelay = Math.max(retryDelay, LIMIT_RETRY);
           scheduleRetry();
           break;
       }

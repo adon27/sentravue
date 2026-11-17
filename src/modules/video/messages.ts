@@ -4,7 +4,7 @@
 const RULES: Array<[RegExp, string]> = [
   [/\(401\)|unauthori[sz]ed|credential|password|auth/i, "The recorder refused the sign-in."],
   [/\(404\)|not found/i, "The camera has no such stream."],
-  [/viewer limit|too many|max(imum)? viewers/i, "Too many videos are open."],
+  [/simultaneous live streams|viewer limit|too many|max(imum)? viewers/i, "Live stream limit reached. Use a smaller grid, or raise the limit in Settings › Streaming."],
   [/timed? ?out/i, "The camera did not answer."],
   [/refused|unreachable|no route|connect|network|reset|closed|eof/i, "Cannot reach the recorder."],
   [/h\.?265|hevc|decod|codec|unsupported/i, "This video format cannot be shown here."],
