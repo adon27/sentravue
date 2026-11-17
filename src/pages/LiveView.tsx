@@ -544,7 +544,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
         setMaximised(null);
         setWorking(r.working);
       }
-      if (r.left > 0) toast("info", `Showing ${r.added} more camera(s); ${r.left} did not fit (the largest grid is 8×8).`);
+      if (r.left > 0) toast("info", `Showing ${r.added} more camera(s); ${r.left} did not fit in the ${r.working.rows}×${r.working.cols} grid.`);
       else if (r.added === 0) toast("info", "These cameras are already on screen.");
     },
     [working, toast, takeOver],
