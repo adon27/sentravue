@@ -120,6 +120,7 @@ export function CameraList({
   checked,
   onToggle,
   onActivate,
+  onActivateMany,
   emptyText = "No cameras are available to you.",
   dense,
 }: {
@@ -134,6 +135,8 @@ export function CameraList({
   checked?: Set<number>;
   onToggle?: (ids: number[], on: boolean) => void;
   onActivate?: (id: number) => void;
+  /** "drag" variant: a whole recorder (or place) was double-clicked; its enabled cameras in order. */
+  onActivateMany?: (ids: number[]) => void;
   emptyText?: string;
   dense?: boolean;
 }) {
@@ -216,7 +219,20 @@ export function CameraList({
           const some = variant === "check" && ids.some((id) => checked?.has(id));
           return (
             <div key={s.key} role="treeitem" aria-expanded={open} aria-selected={false}>
-              <div className={cx("flex items-center gap-1.5 rounded-lg pr-2 hover:bg-c", dense ? "h-7" : "h-8")}>
+              <div
+                className={cx("flex items-center gap-1.5 rounded-lg pr-2 hover:bg-c", dense ? "h-7" : "h-8", variant === "drag" && ids.length > 0 && "cursor-grab")}
+                // As in SmartPSS: drag a whole recorder onto the grid, or
+                // double-click it, to open all its cameras.
+                draggable={variant === "drag" && ids.length > 0}
+                onDragStart={(e) => {
+                  e.dataTransfer.setData("application/x-culvms-channels", JSON.stringify(ids));
+                  e.dataTransfer.effectAllowed = "copy";
+                }}
+                onDoubleClick={() => {
+                  if (variant === "drag" && ids.length > 0) onActivateMany?.(ids);
+                }}
+                title={variant === "drag" && ids.length > 0 ? `Drag onto the grid, or double-click, to open all ${ids.length} cameras` : undefined}
+              >
                 <button type="button" onClick={() => toggle(s.key)} aria-label={`${open ? "Collapse" : "Expand"} ${s.title}`} className="flex h-full items-center pl-1 text-faint">
                   {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                 </button>

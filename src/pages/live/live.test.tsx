@@ -15,6 +15,7 @@ import { useApp } from "../../services/store";
 import { resetLivePrefsCache } from "../../services/livePrefs";
 import { buildSections, CameraList, recorderTitle, waitingNote } from "../../components/CameraList";
 import { fitTiles, layoutTiles, ViewEditor } from "./ViewEditor";
+import { placeMany } from "../LiveView";
 import { fromLocalInput, groupByCamera, isSingleDay, presetRange, ticks, toLocalInput, validRange } from "../playback/search";
 
 const tree: CameraTree = {
@@ -212,5 +213,50 @@ describe("playback search helpers", () => {
     const t = ticks(day);
     expect(t.length).toBeGreaterThanOrEqual(8);
     expect(t.every((x) => new Date(x).getMinutes() === 0)).toBe(true);
+  });
+});
+
+describe("Dropping a whole recorder (as in SmartPSS)", () => {
+  const sixteen = Array.from({ length: 16 }, (_, i) => 100 + i);
+
+  it("fills an empty 2x2 grid by growing it to 4x4, in channel order", () => {
+    const r = placeMany({ rows: 2, cols: 2, tiles: [null, null, null, null], layoutId: 7 }, 0, sixteen);
+    expect([r.working.rows, r.working.cols]).toEqual([4, 4]);
+    expect(r.working.tiles).toEqual(sixteen);
+    expect(r.added).toBe(16);
+    expect(r.working.layoutId).toBeNull();
+  });
+
+  it("never replaces cameras already on screen, and skips ones shown already", () => {
+    const start = { rows: 2, cols: 2, tiles: [1, null, 2, null], layoutId: null };
+    const r = placeMany(start, 1, [2, 3, 4]);
+    expect(r.working.tiles).toEqual([1, 3, 2, 4]);
+    expect(r.added).toBe(2);
+  });
+
+  it("starts at the tile it was dropped on", () => {
+    const r = placeMany({ rows: 2, cols: 2, tiles: [null, null, null, null], layoutId: null }, 2, [5, 6]);
+    expect(r.working.tiles).toEqual([null, null, 5, 6]);
+  });
+
+  it("adds a second recorder after the first, growing to 6x6", () => {
+    const first = placeMany({ rows: 2, cols: 2, tiles: [null, null, null, null], layoutId: null }, 0, sixteen).working;
+    const r = placeMany(first, 0, Array.from({ length: 16 }, (_, i) => 200 + i));
+    expect([r.working.rows, r.working.cols]).toEqual([6, 6]);
+    expect(r.working.tiles.filter((t) => t !== null)).toHaveLength(32);
+  });
+
+  it("dropping the same recorder twice adds nothing", () => {
+    const first = placeMany({ rows: 4, cols: 4, tiles: Array(16).fill(null), layoutId: null }, 0, sixteen).working;
+    const r = placeMany(first, 0, sixteen);
+    expect(r.added).toBe(0);
+    expect(r.working).toBe(first);
+  });
+
+  it("stops at 8x8 and reports what did not fit", () => {
+    const many = Array.from({ length: 70 }, (_, i) => i + 1);
+    const r = placeMany({ rows: 2, cols: 2, tiles: [null, null, null, null], layoutId: null }, 0, many);
+    expect([r.working.rows, r.working.cols]).toEqual([8, 8]);
+    expect([r.added, r.left]).toEqual([64, 6]);
   });
 });

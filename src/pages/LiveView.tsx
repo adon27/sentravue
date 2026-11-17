@@ -55,6 +55,40 @@ interface Working {
 
 const DEFAULT_WORKING: Working = { rows: 2, cols: 2, tiles: [null, null, null, null], layoutId: null };
 
+/**
+ * Places several cameras at once (a whole recorder dragged or double-clicked,
+ * as in SmartPSS). Cameras already on screen are skipped; the rest fill empty
+ * tiles from `start` onward, then the empty tiles before it. Tiles already in
+ * use are never replaced. If the grid is too small it grows to the smallest
+ * square that holds everything (up to 8x8); cameras beyond that are left out
+ * and counted in `left`. Exported for tests.
+ */
+export function placeMany(w: Working, start: number, ids: number[]): { working: Working; added: number; left: number } {
+  const onScreen = new Set(w.tiles.filter((t): t is number => t !== null));
+  const add = ids.filter((id, i) => !onScreen.has(id) && ids.indexOf(id) === i);
+  if (add.length === 0) return { working: w, added: 0, left: 0 };
+  let { rows, cols } = w;
+  let tiles = w.tiles.slice();
+  const free = tiles.filter((t) => t === null).length;
+  if (add.length > free) {
+    const need = onScreen.size + add.length;
+    const n = PRESETS.find((p) => p * p >= need) ?? PRESETS[PRESETS.length - 1];
+    if (n * n > rows * cols) {
+      rows = n;
+      cols = n;
+      tiles = fitTiles(tiles, n * n);
+    }
+  }
+  const order = [...tiles.keys()].map((i) => (i + Math.max(0, Math.min(start, tiles.length - 1))) % tiles.length);
+  let k = 0;
+  for (const i of order) {
+    if (k >= add.length) break;
+    if (tiles[i] === null) tiles[i] = add[k++];
+  }
+  const changed = rows !== w.rows || cols !== w.cols || k > 0;
+  return { working: changed ? { rows, cols, tiles, layoutId: null } : w, added: k, left: add.length - k };
+}
+
 /** Validates a stored working grid; anything malformed is ignored. Exported for tests. */
 export function parseWorking(raw: unknown): Working | null {
   if (!raw || typeof raw !== "object") return null;
@@ -222,6 +256,19 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
     [inUse, working.tiles, selected, place, toast],
   );
 
+  const addMany = useCallback(
+    (start: number, ids: number[]) => {
+      const r = placeMany(working, start, ids);
+      if (r.added > 0 || r.working !== working) {
+        setMaximised(null);
+        setWorking(r.working);
+      }
+      if (r.left > 0) toast("info", `Showing ${r.added} more camera(s); ${r.left} did not fit (the largest grid is 8×8).`);
+      else if (r.added === 0) toast("info", "These cameras are already on screen.");
+    },
+    [working, toast],
+  );
+
   const applyLayout = useCallback((l: Layout) => {
     setMaximised(null);
     setWorking({ rows: l.rows, cols: l.cols, tiles: layoutTiles(l), layoutId: l.id });
@@ -342,7 +389,18 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
     setDragOver(null);
     const fromTree = e.dataTransfer.getData("application/x-culvms-channel");
     const fromTile = e.dataTransfer.getData("application/x-culvms-tile");
-    if (fromTree) {
+    const fromRecorder = e.dataTransfer.getData("application/x-culvms-channels");
+    if (fromRecorder) {
+      let ids: number[] = [];
+      try {
+        const parsed: unknown = JSON.parse(fromRecorder);
+        if (Array.isArray(parsed)) ids = parsed.filter((x): x is number => typeof x === "number");
+      } catch {
+        // not ours
+      }
+      addMany(index, ids);
+      setSelected(index);
+    } else if (fromTree) {
       place(index, Number(fromTree));
       setSelected(index);
     } else if (fromTile !== "") {
@@ -473,7 +531,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
               </IconButton>
             </div>
             {tree.data ? (
-              <CameraList tree={tree.data} hosts={hosts} variant="drag" inUse={inUse} onActivate={addCamera} />
+              <CameraList tree={tree.data} hosts={hosts} variant="drag" inUse={inUse} onActivate={addCamera} onActivateMany={(ids) => addMany(selected, ids)} />
             ) : (
               <div className="flex-1 p-4 text-xs text-muted">{tree.error ?? "Loading cameras"}</div>
             )}
