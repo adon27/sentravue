@@ -471,8 +471,9 @@ async fn pull(
     let range_secs = (end - start).num_seconds().max(1) as f64;
     // Recorders send at normal speed; allow for reconnections.
     let deadline = Instant::now() + Duration::from_secs_f64(range_secs * 2.0 + 120.0);
-    tokio::fs::create_dir_all(&core.paths.export_dir).await.map_err(|e| e.to_string())?;
-    let path = unique_path(&core.paths.export_dir, &clip_name(&job.camera, start, end));
+    let clip_dir = crate::api::files::clip_dir(core).await;
+    tokio::fs::create_dir_all(&clip_dir).await.map_err(|e| e.to_string())?;
+    let path = unique_path(&clip_dir, &clip_name(&job.camera, start, end));
     let mut writer: Option<ClipWriter> = None;
     let mut config: Option<Arc<VideoConfig>> = None;
     let mut note = String::new();

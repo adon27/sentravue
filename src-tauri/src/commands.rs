@@ -130,6 +130,21 @@ async fn set_setting(core: Ctx<'_>, token: String, key: String, value: String) -
 }
 
 #[tauri::command]
+async fn file_folders(core: Ctx<'_>, token: String) -> AppResult<crate::api::files::Folders> {
+    crate::api::files::folders(&core, &token).await
+}
+
+#[tauri::command]
+async fn save_snapshot(core: Ctx<'_>, token: String, name: String, data: String) -> AppResult<String> {
+    crate::api::files::save_snapshot(&core, &token, &name, &data).await
+}
+
+#[tauri::command]
+async fn open_folder(core: Ctx<'_>, token: String, which: String) -> AppResult<()> {
+    crate::api::files::open_folder(&core, &token, &which).await
+}
+
+#[tauri::command]
 async fn list_audit(core: Ctx<'_>, token: String, query: admin::AuditQuery) -> AppResult<Vec<AuditRecord>> {
     admin::list_audit(&core, &token, query).await
 }
@@ -627,6 +642,9 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         delete_role,
         get_settings,
         set_setting,
+        file_folders,
+        save_snapshot,
+        open_folder,
         list_audit,
         verify_audit,
         list_backups,

@@ -17,6 +17,7 @@ pub mod device_export;
 pub mod device_playback;
 pub mod devices;
 pub mod events;
+pub mod files;
 pub mod live;
 pub mod ptz;
 pub mod recording;

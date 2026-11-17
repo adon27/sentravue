@@ -35,7 +35,8 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { api, errorMessage, type Layout, type StreamProfile, type TreeChannel } from "../services/api";
-import { downloadBlob, formatBitrate, safeFileName } from "../services/format";
+import { formatBitrate, safeFileName } from "../services/format";
+import { saveSnapshot } from "../services/snapshot";
 import { attempt, useApp } from "../services/store";
 import { loadLivePrefs, patchLivePrefs, startupView } from "../services/livePrefs";
 import { useHotkeys, usePageActive, usePolling } from "../hooks";
@@ -378,8 +379,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
       return;
     }
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    downloadBlob(`${safeFileName(channels.get(id)?.name ?? `camera-${id}`)}_${stamp}.jpg`, blob);
-    toast("success", "Snapshot saved to your Downloads folder.");
+    await saveSnapshot(`${safeFileName(channels.get(id)?.name ?? `camera-${id}`)}_${stamp}.jpg`, blob);
   };
 
   const setFull = useCallback(async (next: boolean) => {

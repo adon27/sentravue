@@ -16,6 +16,8 @@ pub enum Kind {
     Int { min: i64, max: i64 },
     Bool,
     Choice { options: &'static [&'static str] },
+    /// A folder path; empty means the default folder.
+    Folder,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -39,6 +41,14 @@ pub const AUDIT_RETENTION_DAYS: &str = "audit.retention_days";
 pub const EVENT_SOUND: &str = "events.sound";
 pub const DEVICE_ALARMS: &str = "events.device_alarms";
 pub const THEME: &str = "ui.theme";
+pub const ALERT_OFFLINE: &str = "alerts.offline";
+pub const ALERT_RECORDING: &str = "alerts.recording";
+pub const ALERT_DISK: &str = "alerts.disk";
+pub const ALERT_MOTION: &str = "alerts.motion";
+pub const ALERT_SMART: &str = "alerts.smart";
+pub const ALERT_TAMPER: &str = "alerts.tamper";
+pub const ALERT_ALARM_INPUT: &str = "alerts.alarm_input";
+pub const ALERT_SECURITY: &str = "alerts.security";
 pub const SEGMENT_SECONDS: &str = "recording.segment_seconds";
 pub const RECORDING_HEALTH_CHECK: &str = "recording.health_check";
 pub const RECORDING_HEALTH_INTERVAL: &str = "recording.health_interval_minutes";
@@ -49,6 +59,8 @@ pub const TIME_SYNC_DAILY: &str = "devices.time_sync_daily";
 pub const START_WITH_WINDOWS: &str = "system.start_with_windows";
 pub const BACKUP_DAILY_AT: &str = "backup.daily_at";
 pub const BACKUP_KEEP: &str = "backup.keep";
+pub const SNAPSHOT_DIR: &str = "files.snapshot_dir";
+pub const CLIP_DIR: &str = "files.clip_dir";
 
 /// "off" or a whole hour, for the daily time sync.
 pub const DAILY_HOURS: &[&str] = &[
@@ -62,7 +74,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: "64",
         kind: Kind::Int { min: 1, max: 4096 },
         label: "Maximum simultaneous live streams",
-        help: "Upper bound on streams decoded at once. This protects the workstation; it does not limit how many cameras can be registered. Raise it only after checking CPU, GPU and network headroom in Diagnostics.",
+        help: "",
         category: "Streaming",
     },
     Definition {
@@ -70,31 +82,31 @@ pub const DEFINITIONS: &[Definition] = &[
         default: "8",
         kind: Kind::Int { min: 1, max: 64 },
         label: "Simultaneous connection attempts",
-        help: "Limits how many cameras are contacted at the same moment, which prevents reconnection storms after a network outage. Takes effect after restart.",
-        category: "Streaming",
+        help: "",
+        category: "Advanced",
     },
     Definition {
         key: GRID_PROFILE_THRESHOLD,
         default: "4",
         kind: Kind::Int { min: 0, max: 64 },
         label: "Use main stream up to this many tiles",
-        help: "Layouts with more tiles than this use the sub stream. An enlarged or single camera always uses the main stream.",
+        help: "",
         category: "Streaming",
     },
     Definition {
         key: HARDWARE_DECODE,
         default: "prefer-hardware",
         kind: Kind::Choice { options: &["prefer-hardware", "prefer-software", "no-preference"] },
-        label: "Video decoding",
-        help: "Hardware decoding uses the GPU when the codec is supported and falls back to software otherwise.",
+        label: "Video decoding (GPU or CPU)",
+        help: "",
         category: "Streaming",
     },
     Definition {
         key: IDLE_LOCK_MINUTES,
         default: "15",
         kind: Kind::Int { min: 0, max: 720 },
-        label: "Lock session after idle minutes",
-        help: "0 disables automatic locking. Live video keeps playing behind the lock screen only for users who unlock again.",
+        label: "Lock after this many idle minutes",
+        help: "0 = never lock.",
         category: "Security",
     },
     Definition {
@@ -102,7 +114,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: "true",
         kind: Kind::Bool,
         label: "Allow automatic sign-in",
-        help: "Lets users tick 'Sign in automatically' so CUL VMS opens without asking for a password. Anyone who can use that Windows account then has that user's access. Turn this off on shared or unattended computers; doing so cancels every existing automatic sign-in.",
+        help: "Anyone using this Windows account gets in without a password.",
         category: "Security",
     },
     Definition {
@@ -110,15 +122,15 @@ pub const DEFINITIONS: &[Definition] = &[
         default: "30",
         kind: Kind::Int { min: 10, max: 3600 },
         label: "Device health check interval (seconds)",
-        help: "How often each enabled device is checked for reachability.",
-        category: "Devices",
+        help: "",
+        category: "Advanced",
     },
     Definition {
         key: START_WITH_WINDOWS,
         default: "true",
         kind: Kind::Bool,
         label: "Start CUL VMS when Windows starts",
-        help: "Starts CUL VMS after a Windows user signs in, including after a Windows Update reboot. Applies to each Windows account the next time it runs CUL VMS.",
+        help: "",
         category: "System",
     },
     Definition {
@@ -126,8 +138,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: "off",
         kind: Kind::Choice { options: DAILY_HOURS },
         label: "Daily device time sync",
-        help: "Once a day at this hour, set the clock of every Dahua and Hikvision device to this computer's time. \
-               Better still, turn on NTP on the devices.",
+        help: "",
         category: "Devices",
     },
     Definition {
@@ -135,9 +146,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: "02:00",
         kind: Kind::Choice { options: DAILY_HOURS },
         label: "Daily database backup",
-        help: "Once a day at this hour, save a copy of the database (devices, users, settings, audit and the \
-               recording index) in the backups folder. Recordings themselves are not copied. Copy backups to \
-               another computer or drive regularly.",
+        help: "",
         category: "Backup",
     },
     Definition {
@@ -145,8 +154,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: "14",
         kind: Kind::Int { min: 1, max: 365 },
         label: "Automatic backups to keep",
-        help: "Older automatic backups are deleted after each new one. Manual backups and the copies taken \
-               before an upgrade are never deleted automatically.",
+        help: "",
         category: "Backup",
     },
     Definition {
@@ -154,7 +162,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: "90",
         kind: Kind::Int { min: 1, max: 3650 },
         label: "Keep events for (days)",
-        help: "Older events are removed automatically.",
+        help: "",
         category: "Events",
     },
     Definition {
@@ -162,7 +170,7 @@ pub const DEFINITIONS: &[Definition] = &[
         default: "365",
         kind: Kind::Int { min: 30, max: 3650 },
         label: "Keep audit records for (days)",
-        help: "Older audit records are removed by the retention routine, which is itself audited.",
+        help: "",
         category: "Security",
     },
     Definition {
@@ -170,15 +178,15 @@ pub const DEFINITIONS: &[Definition] = &[
         default: "120",
         kind: Kind::Int { min: 30, max: 600 },
         label: "Recording file length (seconds)",
-        help: "Local recordings are cut into files of this length. Shorter files load faster in playback; a crash loses at most the last second or two regardless of this value.",
-        category: "Recording",
+        help: "",
+        category: "Advanced",
     },
     Definition {
         key: RECORDING_HEALTH_CHECK,
         default: "true",
         kind: Kind::Bool,
         label: "Check that recorders are recording",
-        help: "Regularly asks each online Dahua and Hikvision recorder what each camera has recorded and how its disks are, and raises an event when a camera stops recording or a disk fails, is missing or fills up.",
+        help: "",
         category: "Recording",
     },
     Definition {
@@ -186,24 +194,88 @@ pub const DEFINITIONS: &[Definition] = &[
         default: "10",
         kind: Kind::Int { min: 2, max: 1440 },
         label: "Recording check interval (minutes)",
-        help: "How often each recorder is checked. Each check searches every camera once, so short intervals add load on the recorders.",
-        category: "Recording",
+        help: "",
+        category: "Advanced",
     },
     Definition {
         key: RECORDING_HEALTH_WINDOW,
         default: "15",
         kind: Kind::Int { min: 5, max: 1440 },
         label: "Report a camera after (minutes without recording)",
-        help: "A camera with nothing recorded on its recorder for this long is reported as not recording. Cameras that record only on motion need a longer time, or will be reported during quiet periods.",
-        category: "Recording",
+        help: "",
+        category: "Advanced",
     },
     Definition {
         key: RECORDING_DISK_FREE_WARN,
         default: "5",
         kind: Kind::Int { min: 0, max: 50 },
         label: "Warn when recorder disk free space is below (%)",
-        help: "0 turns the warning off. A full recorder that overwrites its oldest footage is normal and is not reported.",
+        help: "0 = off.",
         category: "Recording",
+    },
+    Definition {
+        key: ALERT_OFFLINE,
+        default: "true",
+        kind: Kind::Bool,
+        label: "Recorder or camera offline (with from–to time)",
+        help: "",
+        category: "Alerts",
+    },
+    Definition {
+        key: ALERT_RECORDING,
+        default: "true",
+        kind: Kind::Bool,
+        label: "Recording stopped on a recorder",
+        help: "",
+        category: "Alerts",
+    },
+    Definition {
+        key: ALERT_DISK,
+        default: "true",
+        kind: Kind::Bool,
+        label: "Recorder or storage disk full, failed or missing",
+        help: "",
+        category: "Alerts",
+    },
+    Definition {
+        key: ALERT_SECURITY,
+        default: "true",
+        kind: Kind::Bool,
+        label: "Failed logins and IP address conflicts",
+        help: "",
+        category: "Alerts",
+    },
+    Definition {
+        key: ALERT_TAMPER,
+        default: "false",
+        kind: Kind::Bool,
+        label: "Camera covered or moved (tampering)",
+        help: "",
+        category: "Alerts",
+    },
+    Definition {
+        key: ALERT_ALARM_INPUT,
+        default: "false",
+        kind: Kind::Bool,
+        label: "Alarm inputs (sensors, panic buttons)",
+        help: "",
+        category: "Alerts",
+    },
+    Definition {
+        key: ALERT_MOTION,
+        default: "false",
+        kind: Kind::Bool,
+        label: "Motion detection",
+        help: "",
+        category: "Alerts",
+    },
+    Definition {
+        key: ALERT_SMART,
+        default: "false",
+        kind: Kind::Bool,
+        label: "Smart events (line crossing, intrusion, face)",
+        help: "",
+        category: "Alerts",
     },
     Definition {
         key: EVENT_SOUND,
@@ -211,15 +283,31 @@ pub const DEFINITIONS: &[Definition] = &[
         kind: Kind::Bool,
         label: "Play a sound for critical events",
         help: "",
-        category: "Events",
+        category: "Alerts",
     },
     Definition {
         key: DEVICE_ALARMS,
         default: "true",
         kind: Kind::Bool,
-        label: "Receive alarms from recorders",
-        help: "Keeps one connection open to each enabled Dahua and Hikvision recorder to receive its motion, video loss, tampering, alarm input, disk and smart event alarms, as SmartPSS does. Applies within about 10 seconds.",
-        category: "Events",
+        label: "Receive alarms from recorders (needed for recorder alerts)",
+        help: "",
+        category: "Alerts",
+    },
+    Definition {
+        key: SNAPSHOT_DIR,
+        default: "",
+        kind: Kind::Folder,
+        label: "Snapshot folder",
+        help: "",
+        category: "Files",
+    },
+    Definition {
+        key: CLIP_DIR,
+        default: "",
+        kind: Kind::Folder,
+        label: "Downloaded clips folder",
+        help: "",
+        category: "Files",
     },
     Definition {
         key: THEME,
@@ -250,6 +338,16 @@ pub fn validate(def: &Definition, value: &str) -> AppResult<String> {
             "true" | "false" => Ok(value.to_string()),
             _ => Err(AppError::invalid(format!("{} must be true or false", def.label))),
         },
+        Kind::Folder => {
+            let path = std::path::Path::new(value);
+            if value.is_empty() {
+                Ok(String::new())
+            } else if value.len() > 240 || value.chars().any(char::is_control) || !path.is_absolute() {
+                Err(AppError::invalid(format!("{} must be a full folder path, such as D:\\CCTV\\Snapshots", def.label)))
+            } else {
+                Ok(value.trim_end_matches(['\\', '/']).to_string())
+            }
+        }
         Kind::Choice { options } => {
             if options.contains(&value) {
                 Ok(value.to_string())

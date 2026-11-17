@@ -6,7 +6,8 @@
 import { Camera, ChevronLeft, ChevronRight, Download, FastForward, Pause, Play, PlaySquare, RefreshCw, Rewind, Search as SearchIcon, Scissors, Square, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, type DeviceRecordings, type Recording } from "../services/api";
-import { downloadBlob, formatDateTime, formatDuration, safeFileName } from "../services/format";
+import { formatDateTime, formatDuration, safeFileName } from "../services/format";
+import { saveSnapshot } from "../services/snapshot";
 import { attempt, useApp } from "../services/store";
 import { useHotkeys, usePolling } from "../hooks";
 import { locate, type Span } from "../modules/playback/plan";
@@ -598,8 +599,7 @@ export function PlaybackPage() {
         return;
       }
       const stamp = new Date(recPos).toISOString().replace(/[:.]/g, "-").slice(0, 19);
-      downloadBlob(`${safeFileName(activeDevice?.name ?? "camera")}_${stamp}.jpg`, blob);
-      toast("success", "Snapshot saved to your Downloads folder.");
+      await saveSnapshot(`${safeFileName(activeDevice?.name ?? "camera")}_${stamp}.jpg`, blob);
       return;
     }
     if (!v || !current || v.videoWidth === 0) {
@@ -613,8 +613,7 @@ export function PlaybackPage() {
     const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", 0.92));
     if (!blob) return;
     const stamp = new Date(playhead!).toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    downloadBlob(`${safeFileName(current.rec.channel_name ?? "camera")}_${stamp}.jpg`, blob);
-    toast("success", "Snapshot saved to your Downloads folder.");
+    await saveSnapshot(`${safeFileName(current.rec.channel_name ?? "camera")}_${stamp}.jpg`, blob);
   };
 
   const exportCurrent = async () => {

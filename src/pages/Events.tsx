@@ -3,7 +3,7 @@
 import { BellRing, Check, CheckCheck, RefreshCw, Search } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, type EventFilter, type VmsEvent } from "../services/api";
-import { eventKindLabel, formatDateTime, RECORDER_ALARM_KINDS } from "../services/format";
+import { eventKindLabel, eventPeriod, formatDateTime, RECORDER_ALARM_KINDS } from "../services/format";
 import { attempt, useApp } from "../services/store";
 import { usePolling } from "../hooks";
 import { Button, Checkbox, cx, EmptyState, IconButton, Input, Modal, Notice, PageHeader, Select, Spinner, Status, Table, Td, Th } from "../components/ui";
@@ -137,6 +137,7 @@ export function EventsPage({ eventTick }: { eventTick: number }) {
               <Th>Type</Th>
               <Th>Source</Th>
               <Th>Message</Th>
+              <Th>Period</Th>
               <Th>State</Th>
               <Th />
             </tr>
@@ -153,6 +154,7 @@ export function EventsPage({ eventTick }: { eventTick: number }) {
                 <Td className="max-w-md truncate" title={e.message}>
                   {e.message}
                 </Td>
+                <Td className="tabular whitespace-nowrap text-xs text-muted">{eventPeriod(e) ?? ""}</Td>
                 <Td className="whitespace-nowrap text-xs">{e.acknowledged_at ? <span className="text-muted">Acknowledged</span> : <span className="font-medium text-warn">Open</span>}</Td>
                 <Td className="text-right">
                   {!e.acknowledged_at && can("events.acknowledge") && (
@@ -211,6 +213,12 @@ export function EventsPage({ eventTick }: { eventTick: number }) {
             <dd>{detail.source}</dd>
             <dt className="text-muted">Message</dt>
             <dd data-selectable>{detail.message}</dd>
+            {eventPeriod(detail) && (
+              <>
+                <dt className="text-muted">Period</dt>
+                <dd className="tabular">{eventPeriod(detail)}</dd>
+              </>
+            )}
             <dt className="text-muted">Details</dt>
             <dd data-selectable className="break-all font-mono text-xs text-muted">
               {detail.details}

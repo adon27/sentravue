@@ -74,6 +74,89 @@ pub mod kind {
     pub const RECORDER_DISK_OK: &str = "recorder_disk_ok";
 }
 
+/// Alert types the operator can switch off (Settings > Alerts). A switched-off
+/// type is not stored, listed or counted. Kinds not listed here (application
+/// and system messages) are always kept.
+pub const ALERT_GROUPS: &[(&str, &[&str])] = &[
+    (
+        crate::settings::ALERT_OFFLINE,
+        &[
+            kind::DEVICE_OFFLINE,
+            kind::DEVICE_ONLINE,
+            kind::DEVICE_AUTH_FAILED,
+            kind::VIDEO_LOSS,
+            kind::VIDEO_RESTORED,
+            kind::DEVICE_VIDEO_LOSS,
+            kind::STREAM_ERROR,
+            kind::NETWORK_DOWN,
+        ],
+    ),
+    (
+        crate::settings::ALERT_RECORDING,
+        &[kind::RECORDING_MISSING, kind::RECORDING_RESTORED, kind::RECORD_FAILURE, kind::RECORDING_ERROR],
+    ),
+    (
+        crate::settings::ALERT_DISK,
+        &[
+            kind::DISK_FULL,
+            kind::DISK_ERROR,
+            kind::RECORDER_DISK_ERROR,
+            kind::RECORDER_DISK_FULL,
+            kind::RECORDER_NO_DISK,
+            kind::RECORDER_DISK_OK,
+            kind::STORAGE_WARNING,
+            kind::STORAGE_CRITICAL,
+        ],
+    ),
+    (crate::settings::ALERT_SECURITY, &[kind::ILLEGAL_ACCESS, kind::IP_CONFLICT]),
+    (crate::settings::ALERT_TAMPER, &[kind::TAMPER]),
+    (crate::settings::ALERT_ALARM_INPUT, &[kind::ALARM_INPUT]),
+    (crate::settings::ALERT_MOTION, &[kind::MOTION]),
+    (crate::settings::ALERT_SMART, &[kind::LINE_CROSS, kind::INTRUSION, kind::FACE]),
+];
+
+/// An event that ends a condition, and the kinds of condition it ends. The
+/// condition's event gets `ended_at` and the ending event `started_at`, so
+/// the period (offline from 10:02 to 10:45, say) is known.
+const ENDS: &[(&str, &[&str])] = &[
+    (kind::DEVICE_ONLINE, &[kind::DEVICE_OFFLINE, kind::DEVICE_AUTH_FAILED]),
+    (kind::VIDEO_RESTORED, &[kind::VIDEO_LOSS, kind::STREAM_ERROR]),
+    (kind::RECORDING_RESTORED, &[kind::RECORDING_MISSING]),
+    (kind::RECORDER_DISK_OK, &[kind::RECORDER_DISK_ERROR, kind::RECORDER_DISK_FULL, kind::RECORDER_NO_DISK]),
+];
+
+/// "45 s", "43 min", "2 h 5 min", "3 d 4 h".
+pub fn human_duration(secs: i64) -> String {
+    let s = secs.max(0);
+    match s {
+        0..=59 => format!("{s} s"),
+        60..=3599 => format!("{} min", s / 60),
+        3600..=86_399 => match (s % 3600) / 60 {
+            0 => format!("{} h", s / 3600),
+            m => format!("{} h {m} min", s / 3600),
+        },
+        _ => match (s % 86_400) / 3600 {
+            0 => format!("{} d", s / 86_400),
+            h => format!("{} d {h} h", s / 86_400),
+        },
+    }
+}
+
+fn seconds_between(from: &str, to: &str) -> Option<i64> {
+    let a = chrono::DateTime::parse_from_rfc3339(from).ok()?;
+    let b = chrono::DateTime::parse_from_rfc3339(to).ok()?;
+    Some((b - a).num_seconds())
+}
+
+fn push_kinds(qb: &mut sqlx::QueryBuilder<sqlx::Sqlite>, kinds: &[&str]) {
+    qb.push("(");
+    let mut sep = qb.separated(", ");
+    for k in kinds {
+        sep.push_bind(k.to_string());
+    }
+    qb.push(")");
+}
+
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct Event {
     pub id: i64,
@@ -170,18 +253,30 @@ impl EventEngine {
     pub async fn record(&self, ev: NewEvent) -> AppResult<Event> {
         let severity = if SEVERITIES.contains(&ev.severity) { ev.severity } else { "info" };
         let source = if ev.source.is_empty() { "system" } else { ev.source };
-        let details = if ev.details.is_null() { "{}".to_string() } else { ev.details.to_string() };
+        let at = now();
+        let mut message = ev.message;
+        let mut details = if ev.details.is_object() { ev.details } else { serde_json::json!({}) };
+        if let Some((_, ends)) = ENDS.iter().find(|(k, _)| *k == ev.kind) {
+            if let Some(started_at) = self.close_open(ev.device_id, ev.channel_id, ends, &at).await? {
+                if let Some(secs) = seconds_between(&started_at, &at) {
+                    message = format!("{message} (after {})", human_duration(secs));
+                    details["duration_secs"] = secs.into();
+                }
+                details["started_at"] = started_at.into();
+            }
+        }
+        let details = details.to_string();
         let id = sqlx::query(
             "INSERT INTO events (occurred_at, kind, severity, source, device_id, channel_id, message, details) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(now())
+        .bind(&at)
         .bind(ev.kind)
         .bind(severity)
         .bind(source)
         .bind(ev.device_id)
         .bind(ev.channel_id)
-        .bind(&ev.message)
+        .bind(&message)
         .bind(details)
         .execute(&self.db)
         .await?
@@ -191,10 +286,73 @@ impl EventEngine {
         Ok(event)
     }
 
+    /// Marks the open conditions of `kinds` on this device/channel as ended
+    /// at `at`; returns when the latest of them started. Also used directly
+    /// for a condition whose end has no event of its own (a recorder's video
+    /// loss ending).
+    pub async fn close_open(
+        &self,
+        device_id: Option<i64>,
+        channel_id: Option<i64>,
+        kinds: &[&str],
+        at: &str,
+    ) -> AppResult<Option<String>> {
+        let scope = |qb: &mut sqlx::QueryBuilder<sqlx::Sqlite>| {
+            qb.push(" device_id IS ").push_bind(device_id).push(" AND channel_id IS ").push_bind(channel_id);
+            qb.push(" AND json_extract(details, '$.ended_at') IS NULL AND kind IN ");
+            push_kinds(qb, kinds);
+        };
+        let mut qb = sqlx::QueryBuilder::new("SELECT MAX(id), MAX(occurred_at) FROM events WHERE");
+        scope(&mut qb);
+        let (max_id, started): (Option<i64>, Option<String>) = qb.build_query_as().fetch_one(&self.db).await?;
+        let (Some(max_id), Some(started)) = (max_id, started) else { return Ok(None) };
+        let mut qb = sqlx::QueryBuilder::new(
+            "UPDATE events SET details = json_set(CASE WHEN json_valid(details) THEN details ELSE '{}' END, '$.ended_at', ",
+        );
+        qb.push_bind(at.to_string()).push(") WHERE id <= ").push_bind(max_id).push(" AND");
+        scope(&mut qb);
+        qb.build().execute(&self.db).await?;
+        Ok(Some(started))
+    }
+
+    /// Gives events stored before periods were tracked their end: the next
+    /// ending event of the same device and camera. Safe to run at every start.
+    pub async fn close_past_periods(&self) -> AppResult<()> {
+        for (end, starts) in ENDS {
+            let mut qb = sqlx::QueryBuilder::new(
+                "UPDATE events SET details = json_set(CASE WHEN json_valid(details) THEN details ELSE '{}' END, '$.ended_at', \
+                 (SELECT MIN(x.occurred_at) FROM events x WHERE x.kind = ",
+            );
+            qb.push_bind(end.to_string());
+            qb.push(" AND x.id > events.id AND x.device_id IS events.device_id AND x.channel_id IS events.channel_id)) \
+                     WHERE json_extract(CASE WHEN json_valid(details) THEN details ELSE '{}' END, '$.ended_at') IS NULL AND kind IN ");
+            push_kinds(&mut qb, starts);
+            qb.push(" AND EXISTS (SELECT 1 FROM events x WHERE x.kind = ").push_bind(end.to_string());
+            qb.push(" AND x.id > events.id AND x.device_id IS events.device_id AND x.channel_id IS events.channel_id)");
+            qb.build().execute(&self.db).await?;
+        }
+        Ok(())
+    }
+
+    /// Kinds the operator switched off in Settings > Alerts.
+    pub async fn disabled_kinds(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        for (key, kinds) in ALERT_GROUPS {
+            if crate::settings::get(&self.db, key).await.is_ok_and(|v| v == "false") {
+                out.extend_from_slice(kinds);
+            }
+        }
+        out
+    }
+
     /// Records an event; failures are logged because event sources (stream
     /// and health monitors) have nobody to report an error to.
     pub async fn record_logged(&self, ev: NewEvent) {
         let kind = ev.kind;
+        // Alert types switched off in Settings > Alerts are not kept.
+        if self.disabled_kinds().await.contains(&kind) {
+            return;
+        }
         if let Err(e) = self.record(ev).await {
             tracing::error!(error = %e, kind, "failed to record event");
         }
@@ -235,6 +393,11 @@ impl EventEngine {
         }
         if filter.unacknowledged_only {
             qb.push(" AND e.acknowledged_at IS NULL");
+        }
+        let hidden = self.disabled_kinds().await;
+        if !hidden.is_empty() {
+            qb.push(" AND e.kind NOT IN ");
+            push_kinds(&mut qb, &hidden);
         }
         if let Some(scope) = channel_scope {
             qb.push(" AND e.channel_id IN (");
@@ -293,7 +456,12 @@ impl EventEngine {
     pub async fn counts_scoped(&self, channel_scope: Option<&[i64]>) -> AppResult<EventCounts> {
         let since =
             (chrono::Utc::now() - chrono::Duration::hours(24)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let hidden = self.disabled_kinds().await;
         let push_scope = |qb: &mut sqlx::QueryBuilder<sqlx::Sqlite>| {
+            if !hidden.is_empty() {
+                qb.push(" AND kind NOT IN ");
+                push_kinds(qb, &hidden);
+            }
             if let Some(scope) = channel_scope {
                 qb.push(" AND channel_id IN (");
                 if scope.is_empty() {
@@ -390,6 +558,55 @@ mod tests {
         let open = e.list(&EventFilter { unacknowledged_only: true, ..Default::default() }, None).await.unwrap();
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].id, later.id, "newer events are not swept away");
+    }
+
+    #[tokio::test]
+    async fn offline_period_is_recorded_on_both_events() {
+        let e = engine().await;
+        let off = e.record(ev(kind::DEVICE_OFFLINE, "critical", "NVR 1 is offline")).await.unwrap();
+        let on = e.record(ev(kind::DEVICE_ONLINE, "info", "NVR 1 is back online")).await.unwrap();
+        assert!(on.message.starts_with("NVR 1 is back online (after "), "{}", on.message);
+        let on_details: serde_json::Value = serde_json::from_str(&on.details).unwrap();
+        assert_eq!(on_details["started_at"], off.occurred_at.as_str());
+        let off = e.get(off.id).await.unwrap();
+        let off_details: serde_json::Value = serde_json::from_str(&off.details).unwrap();
+        assert_eq!(off_details["ended_at"], on.occurred_at.as_str());
+        // Events from before periods were tracked get their end at start-up.
+        sqlx::query("INSERT INTO events (occurred_at, kind, severity, source, message, details) VALUES ('2026-01-01T00:00:00.000Z', 'device_offline', 'critical', 'system', 'old', '{}'), ('2026-01-01T00:10:00.000Z', 'device_online', 'info', 'system', 'old back', '{}')")
+            .execute(&e.db).await.unwrap();
+        e.close_past_periods().await.unwrap();
+        let old: String = sqlx::query_scalar("SELECT json_extract(details, '$.ended_at') FROM events WHERE message = 'old'")
+            .fetch_one(&e.db).await.unwrap();
+        assert_eq!(old, "2026-01-01T00:10:00.000Z");
+        // A second recovery does not re-close the old period.
+        let again = e.record(ev(kind::DEVICE_ONLINE, "info", "NVR 1 is back online")).await.unwrap();
+        assert_eq!(again.message, "NVR 1 is back online");
+    }
+
+    #[tokio::test]
+    async fn switched_off_alerts_are_not_stored_listed_or_counted() {
+        let e = engine().await;
+        e.record(ev(kind::MOTION, "info", "old motion")).await.unwrap();
+        // Motion is off by default.
+        e.record_logged(ev(kind::MOTION, "info", "new motion")).await;
+        e.record_logged(ev(kind::DEVICE_OFFLINE, "critical", "NVR offline")).await;
+        let all = e.list(&EventFilter::default(), None).await.unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].kind, kind::DEVICE_OFFLINE);
+        assert_eq!(e.counts().await.unwrap().unacknowledged, 1);
+        // Switching motion on shows the stored one again.
+        crate::settings::set(&e.db, crate::settings::ALERT_MOTION, "true").await.unwrap();
+        assert_eq!(e.list(&EventFilter::default(), None).await.unwrap().len(), 2);
+        crate::settings::set(&e.db, crate::settings::ALERT_OFFLINE, "false").await.unwrap();
+        assert_eq!(e.counts().await.unwrap().unacknowledged, 1);
+    }
+
+    #[test]
+    fn durations_read_naturally() {
+        assert_eq!(human_duration(42), "42 s");
+        assert_eq!(human_duration(43 * 60), "43 min");
+        assert_eq!(human_duration(2 * 3600 + 5 * 60), "2 h 5 min");
+        assert_eq!(human_duration(3 * 86_400 + 4 * 3600), "3 d 4 h");
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 // System administration: settings, authorised networks, backup, audit
 // log, diagnostics and the About page.
 
-import { Activity, CalendarClock, DatabaseBackup, Files, HardDrive, Info, Monitor, Network, Plus, RefreshCw, ScrollText, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Trash2 } from "lucide-react";
+import { Activity, CalendarClock, DatabaseBackup, Files, FolderOpen, HardDrive, Info, Monitor, Network, Plus, RefreshCw, ScrollText, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Trash2 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { api, errorMessage, type AuditQuery, type BackupFile, type BackupStatus, type SettingDefinition } from "../services/api";
 import { formatBitrate, formatBytes, formatDateTime, formatDuration } from "../services/format";
@@ -12,7 +12,7 @@ import { FilesTab, SchedulesTab } from "./Recordings";
 import { StoragePage } from "./Storage";
 import { usePolling } from "../hooks";
 import { Logo } from "../components/Logo";
-import { Badge, Button, Card, Confirm, cx, EmptyState, Field, IconButton, Input, Modal, Notice, PageHeader, SegmentedControl, Select, Spinner, Status, Table, Td, Th } from "../components/ui";
+import { Badge, Button, Card, Checkbox, Confirm, cx, EmptyState, Field, IconButton, Input, Modal, Notice, PageHeader, SegmentedControl, Select, Spinner, Status, Table, Td, Th } from "../components/ui";
 
 
 // ---- general -------------------------------------------------------------------
@@ -32,17 +32,22 @@ function SettingRow({ def, value, editable, onSaved }: { def: SettingDefinition;
     }
   };
   return (
-    <div className="grid grid-cols-[1fr_220px] items-start gap-4 border-b border-line/60 px-4 py-3 last:border-0">
+    <div className={cx("grid items-center gap-4 border-b border-line/60 px-4 py-2.5 last:border-0", def.kind.type === "folder" ? "grid-cols-[200px_1fr]" : "grid-cols-[1fr_220px]")}>
       <div>
         <div className="text-[13px] font-medium">{def.label}</div>
-        {def.help && <div className="mt-0.5 max-w-xl text-xs text-muted">{def.help}</div>}
+        {def.help && <div className="mt-0.5 text-xs text-muted">{def.help}</div>}
       </div>
       <div>
         {def.kind.type === "bool" ? (
-          <Select value={draft} disabled={!editable || busy} onChange={(e) => void save(e.target.value)} aria-label={def.label}>
-            <option value="true">On</option>
-            <option value="false">Off</option>
-          </Select>
+          <Checkbox
+            label={draft === "true" ? "On" : "Off"}
+            aria-label={def.label}
+            checked={draft === "true"}
+            disabled={!editable || busy}
+            onChange={(e) => void save(e.target.checked ? "true" : "false")}
+          />
+        ) : def.kind.type === "folder" ? (
+          <FolderInput def={def} draft={draft} value={value} setDraft={setDraft} editable={editable} busy={busy} save={save} />
         ) : def.kind.type === "choice" ? (
           <Select value={draft} disabled={!editable || busy} onChange={(e) => void save(e.target.value)} aria-label={def.label}>
             {def.kind.options.map((o) => (
@@ -75,34 +80,65 @@ function SettingRow({ def, value, editable, onSaved }: { def: SettingDefinition;
   );
 }
 
+/** Folder path with Save and Open; empty uses the default folder. */
+function FolderInput({ def, draft, value, setDraft, editable, busy, save }: { def: SettingDefinition; draft: string; value: string; setDraft: (v: string) => void; editable: boolean; busy: boolean; save: (v: string) => Promise<void> }) {
+  const folders = usePolling(() => api.fileFolders(), 0, [value]);
+  const which = def.key === "files.snapshot_dir" ? "snapshots" : "clips";
+  const fallback = which === "snapshots" ? folders.data?.default_snapshots : folders.data?.default_clips;
+  return (
+    <div className="flex gap-1.5">
+      <Input aria-label={def.label} value={draft} placeholder={fallback ?? "Default folder"} disabled={!editable || busy} spellCheck={false} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === "Enter" && draft !== value && void save(draft.trim())} />
+      {draft !== value && (
+        <Button variant="primary" busy={busy} onClick={() => void save(draft.trim())}>
+          Save
+        </Button>
+      )}
+      {draft === value && value !== "" && editable && <Button onClick={() => void save("")}>Default</Button>}
+      <Button icon={<FolderOpen size={14} />} onClick={() => void attempt(() => api.openFolder(which))}>
+        Open
+      </Button>
+    </div>
+  );
+}
+
 function GeneralTab() {
   const can = useApp((s) => s.can);
   const loadSettings = useApp((s) => s.loadSettings);
   const view = usePolling(() => api.getSettings(), 0);
   if (!view.data) return view.error ? <div className="p-4"><Notice tone="crit">{view.error}</Notice></div> : <Spinner />;
   const editable = can("settings.manage");
-  const categories = Array.from(new Set(view.data.definitions.map((d) => d.category)));
+  // Technical settings last, folded away.
+  const categories = Array.from(new Set(view.data.definitions.map((d) => d.category))).sort((a, b) => Number(a === "Advanced") - Number(b === "Advanced"));
+  const rows = (c: string) =>
+    view.data!.definitions
+      .filter((d) => d.category === c)
+      .map((d) => (
+        <SettingRow
+          key={`${d.key}:${view.data!.values[d.key]}`}
+          def={d}
+          value={view.data!.values[d.key]}
+          editable={editable}
+          onSaved={() => {
+            void view.reload();
+            void loadSettings();
+          }}
+        />
+      ));
   return (
     <div className="flex-1 space-y-4 overflow-auto p-5">
-      {!editable && <Notice>You can view these settings. Changing them requires the "Change application and network settings" permission.</Notice>}
-      {categories.map((c) => (
-        <Card key={c} title={c}>
-          {view.data!.definitions
-            .filter((d) => d.category === c)
-            .map((d) => (
-              <SettingRow
-                key={`${d.key}:${view.data!.values[d.key]}`}
-                def={d}
-                value={view.data!.values[d.key]}
-                editable={editable}
-                onSaved={() => {
-                  void view.reload();
-                  void loadSettings();
-                }}
-              />
-            ))}
-        </Card>
-      ))}
+      {!editable && <Notice>View only: you cannot change these settings.</Notice>}
+      {categories.map((c) =>
+        c === "Advanced" ? (
+          <details key={c} className="rounded-lg border border-line bg-surface">
+            <summary className="cursor-pointer px-4 py-3 text-[13px] font-medium text-muted">Advanced</summary>
+            {rows(c)}
+          </details>
+        ) : (
+          <Card key={c} title={c === "Alerts" ? "Alerts: tick what you want to be told about" : c}>
+            {rows(c)}
+          </Card>
+        ),
+      )}
     </div>
   );
 }
@@ -119,10 +155,7 @@ function NetworkTab() {
     <div className="flex-1 space-y-4 overflow-auto p-5">
       <Card title="Networks authorised for discovery scans">
         <div className="space-y-3 p-4">
-          <p className="max-w-2xl text-xs text-muted">
-            Range scanning only runs inside the networks listed here. Add the camera VLANs and subnets that you administer. Only private address ranges, /16 or
-            smaller, can be authorised. CUL VMS never scans public addresses.
-          </p>
+          <p className="text-xs text-muted">Private ranges only, /16 or smaller.</p>
           {editable && (
             <div className="flex items-end gap-2">
               <div className="w-48">
@@ -191,13 +224,6 @@ function NetworkTab() {
           )}
         </div>
       </Card>
-      <Card title="Remote access">
-        <p className="max-w-2xl p-4 text-xs text-muted">
-          CUL VMS connects outward to cameras and recorders; it does not listen for connections from the network. To monitor from another site, connect that
-          computer to the camera network through your organisation's VPN. Do not forward camera or recorder ports to the internet. See
-          NETWORK-REQUIREMENTS.md for the ports CUL VMS uses.
-        </p>
-      </Card>
     </div>
   );
 }
@@ -230,10 +256,7 @@ function BackupTab() {
           </Button>
         }
       >
-        <p className="max-w-2xl px-4 pt-3 text-xs text-muted">
-          A backup contains devices, channels, users, permissions, layouts, events and the audit log. Device passwords inside it are encrypted for this Windows
-          account and cannot be read on another computer or account; re-enter them after restoring elsewhere. Video is not included.
-        </p>
+        <p className="px-4 pt-3 text-xs text-muted">Video is not included. Device passwords work only on this Windows account.</p>
         {backups.error && <div className="p-4"><Notice tone="crit">{backups.error}</Notice></div>}
         {!backups.data ? (
           <Spinner />
@@ -506,10 +529,6 @@ function DiagnosticsTab() {
           </Table>
         )}
       </Card>
-      <p className="text-xs text-faint">
-        Decoding runs in the display process and uses the GPU where the codec is supported; GPU load is shown in Windows Task Manager (Performance → GPU → Video
-        Decode).
-      </p>
     </div>
   );
 }
@@ -578,15 +597,7 @@ function AboutTab() {
             Developed by <span className="font-semibold">ADON DOMINIC</span>
           </p>
           <p className="text-xs text-muted">Creator, Lead Developer &amp; Maintainer</p>
-          <p className="mt-4 max-w-md text-xs text-muted">
-            Open-source software. You may use, modify and redistribute it under the terms of the Apache License, Version 2.0. Third-party components and their
-            licences are listed in THIRD_PARTY_LICENSES.md, distributed with the source code.
-          </p>
-          <p className="max-w-md text-xs text-faint">
-            This software is provided "as is", without warranty of any kind. Manufacturer names are used only to describe compatibility; CUL VMS is not
-            affiliated with or endorsed by any camera manufacturer.
-          </p>
-          <p className="text-xs text-faint">Project repository: not yet published.</p>
+          <p className="mt-4 text-xs text-faint">Open source, Apache License 2.0. Provided "as is", without warranty.</p>
         </div>
       </Card>
     </div>
@@ -621,9 +632,6 @@ function InterfaceSizeCard() {
             </option>
           ))}
         </Select>
-        <p className="text-[12px] text-muted">
-          Automatic suits normal monitors and laptops, and enlarges the interface on very wide screens such as 4K at 100% Windows scaling. Saved for this computer only.
-        </p>
       </div>
     </Card>
   );
@@ -678,7 +686,6 @@ function DisplaySection() {
                 { id: "recorder", label: "By recorder" },
               ]}
             />
-            <p className="mt-1.5 text-xs text-faint">By recorder lists each NVR / DVR with its cameras, as SmartPSS does. By place groups cameras by block, hostel, gate and so on. Both stay available in the list itself.</p>
           </div>
           <div>
             <div className="mb-1.5 text-[13px] font-medium">Show recorders as</div>
@@ -693,7 +700,6 @@ function DisplaySection() {
               ]}
             />
           </div>
-          <p className="text-xs text-faint">Applies to Live View, Playback and the View editor, for your account only.</p>
         </div>
       </Card>
     </div>
@@ -713,15 +719,15 @@ interface SectionDef {
 
 /** Sections of Settings, grouped as in SmartPSS's configuration. Exported for tests. */
 export const SECTIONS: SectionDef[] = [
-  { id: "general", label: "General", icon: <SlidersHorizontal size={16} />, group: "Settings", description: "Application settings for this computer.", show: () => true },
-  { id: "display", label: "Display", icon: <Monitor size={16} />, group: "Settings", description: "How cameras are listed, for your account.", show: (can) => can("live.view") || can("playback.view") },
-  { id: "schedule", label: "Record schedule", icon: <CalendarClock size={16} />, group: "Recording", description: "Which cameras this computer records, and when (continuously, on a weekly schedule or on demand).", show: (can) => can("recording.manage") },
-  { id: "files", label: "Recorded files", icon: <Files size={16} />, group: "Recording", description: "Recordings stored on this computer: verify, delete.", show: (can) => can("recording.manage") && can("playback.view") },
+  { id: "general", label: "General", icon: <SlidersHorizontal size={16} />, group: "Settings", show: () => true },
+  { id: "display", label: "Display", icon: <Monitor size={16} />, group: "Settings", show: (can) => can("live.view") || can("playback.view") },
+  { id: "schedule", label: "Record schedule", icon: <CalendarClock size={16} />, group: "Recording", show: (can) => can("recording.manage") },
+  { id: "files", label: "Recorded files", icon: <Files size={16} />, group: "Recording", show: (can) => can("recording.manage") && can("playback.view") },
   { id: "storage", label: "Storage", icon: <HardDrive size={16} />, group: "Recording", show: (can) => can("storage.manage") },
-  { id: "network", label: "Network", icon: <Network size={16} />, group: "System", description: "Networks CUL VMS may scan for devices.", show: (can) => can("settings.manage") || can("discovery.run") },
-  { id: "backup", label: "Backup & Restore", icon: <DatabaseBackup size={16} />, group: "System", description: "Back up and restore the CUL VMS database.", show: (can) => can("backup.manage") },
-  { id: "audit", label: "Audit Log", icon: <ScrollText size={16} />, group: "System", description: "Tamper-evident record of what was done. Also under Logs.", show: (can) => can("audit.view") },
-  { id: "diagnostics", label: "Diagnostics", icon: <Activity size={16} />, group: "System", description: "Measured health of this computer and the video engine.", show: (can) => can("settings.manage") },
+  { id: "network", label: "Network", icon: <Network size={16} />, group: "System", show: (can) => can("settings.manage") || can("discovery.run") },
+  { id: "backup", label: "Backup & Restore", icon: <DatabaseBackup size={16} />, group: "System", show: (can) => can("backup.manage") },
+  { id: "audit", label: "Audit Log", icon: <ScrollText size={16} />, group: "System", show: (can) => can("audit.view") },
+  { id: "diagnostics", label: "Diagnostics", icon: <Activity size={16} />, group: "System", show: (can) => can("settings.manage") },
   { id: "about", label: "About", icon: <Info size={16} />, group: "System", show: () => true },
 ];
 
@@ -743,7 +749,7 @@ export function SettingsPage() {
 
   return (
     <>
-      <PageHeader icon={<SettingsIcon size={22} />} title="Settings" description="Recording, storage, network, backup and system options." />
+      <PageHeader icon={<SettingsIcon size={22} />} title="Settings" />
       <div className="flex min-h-0 flex-1 gap-0 px-5 pb-5">
         <div className="flex min-h-0 flex-1 overflow-hidden rounded-lg border border-line bg-surface">
           <nav aria-label="Settings sections" className="w-56 shrink-0 overflow-auto border-r border-line p-2">

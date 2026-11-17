@@ -6,15 +6,16 @@
 
 const KEY = "culvms.interfaceSize";
 
-export type InterfaceSize = "auto" | 0.9 | 1 | 1.1 | 1.25 | 1.5 | 1.75 | 2;
-export const INTERFACE_SIZES: InterfaceSize[] = ["auto", 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+export type InterfaceSize = "auto" | 0.9 | 1 | 1.1 | 1.15 | 1.25 | 1.5 | 1.75 | 2;
+export const INTERFACE_SIZES: InterfaceSize[] = ["auto", 0.9, 1, 1.1, 1.15, 1.25, 1.5, 1.75, 2];
 
 /** Size chosen by "auto" for a screen `cssWidth` px wide (after Windows scaling). Exported for tests. */
 export function autoSize(cssWidth: number): number {
-  if (cssWidth >= 3400) return 1.75; // 4K at 100% Windows scaling
-  if (cssWidth >= 2800) return 1.5;
-  if (cssWidth >= 2300) return 1.25; // 1440p / 4K at 150%
-  return 1; // 1080p and laptops
+  if (cssWidth >= 3400) return 2; // 4K at 100% Windows scaling
+  if (cssWidth >= 2800) return 1.75;
+  if (cssWidth >= 2300) return 1.5; // 1440p / 4K at 150%
+  if (cssWidth >= 1700) return 1.15; // 1080p
+  return 1; // small laptops
 }
 
 export function loadInterfaceSize(): InterfaceSize {

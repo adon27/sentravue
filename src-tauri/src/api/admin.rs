@@ -233,6 +233,9 @@ pub async fn set_setting(core: &Core, token: &str, key: &str, value: &str) -> Ap
     let s = session(core, token)?;
     permit(core, &s, permissions::SETTINGS_MANAGE).await?;
     let before = settings::get(&core.db, key).await?;
+    if matches!(key, settings::SNAPSHOT_DIR | settings::CLIP_DIR) {
+        super::files::check_folder(&settings::validate(settings::definition(key).expect("declared"), value)?).await?;
+    }
     let stored = settings::set(&core.db, key, value).await?;
     match key {
         settings::MAX_VIEWERS => core.streams.set_max_viewers(stored.parse().unwrap_or(64)),

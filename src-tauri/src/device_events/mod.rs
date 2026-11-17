@@ -440,6 +440,15 @@ async fn handle(ctx: &Ctx<'_>, alarm: parse::RawAlarm, dedup: &mut Dedup) {
     let at = Instant::now();
     if !alarm.active {
         dedup.touch(key, at);
+        // A camera's video coming back closes its "offline" period.
+        if class.kind == kind::DEVICE_VIDEO_LOSS {
+            if let Some((channel_id, _, _)) = find_channel(ctx.db, device.id, &alarm.channel_candidates).await {
+                let now = crate::db::now();
+                if let Err(e) = ctx.events.close_open(Some(device.id), Some(channel_id), &[class.kind], &now).await {
+                    tracing::warn!(error = %e, "could not close the video loss period");
+                }
+            }
+        }
         return;
     }
     if !dedup.admit(key, at) {

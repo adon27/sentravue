@@ -31,6 +31,13 @@ export function setSessionLostHandler(h: typeof onSessionLost) {
   onSessionLost = h;
 }
 
+async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
 async function call<T>(command: string, args: Record<string, unknown> = {}, authed = true): Promise<T> {
   try {
     return await invoke<T>(command, authed ? { token, ...args } : args);
@@ -630,7 +637,15 @@ export interface Diagnostics {
 export type SettingKind =
   | { type: "int"; min: number; max: number }
   | { type: "bool" }
-  | { type: "choice"; options: string[] };
+  | { type: "choice"; options: string[] }
+  | { type: "folder" };
+
+export interface FileFolders {
+  snapshots: string;
+  clips: string;
+  default_snapshots: string;
+  default_clips: string;
+}
 
 export interface SettingDefinition {
   key: string;
@@ -827,6 +842,10 @@ export const api = {
 
   getSettings: () => call<SettingsView>("get_settings"),
   setSetting: (key: string, value: string) => call<string>("set_setting", { key, value }),
+  fileFolders: () => call<FileFolders>("file_folders"),
+  /** Saves a JPEG in the snapshot folder; returns the saved path. */
+  saveSnapshot: async (name: string, blob: Blob) => call<string>("save_snapshot", { name, data: await blobToBase64(blob) }),
+  openFolder: (which: "snapshots" | "clips") => call<void>("open_folder", { which }),
   listAudit: (query: AuditQuery) => call<AuditRecord[]>("list_audit", { query }),
   verifyAudit: () => call<ChainStatus>("verify_audit"),
   listBackups: () => call<BackupFile[]>("list_backups"),

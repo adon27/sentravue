@@ -179,7 +179,7 @@ export function CameraList({
     prefs.mode === "place" ? (
       <>
         <span className="truncate">{r.channel.name}</span>
-        <span className="truncate text-[11px] text-faint">{prefs.label === "ip" && r.host ? r.host : r.recorderName}</span>
+        <span className="truncate text-[12px] text-muted">{prefs.label === "ip" && r.host ? r.host : r.recorderName}</span>
       </>
     ) : (
       <span className="truncate">{r.channel.name}</span>
@@ -224,7 +224,7 @@ export function CameraList({
           return (
             <div key={s.key} role="treeitem" aria-expanded={open} aria-selected={false}>
               <div
-                className={cx("flex items-center gap-1.5 rounded-lg pr-2 hover:bg-c", dense ? "h-7" : "h-8", variant === "drag" && ids.length > 0 && "cursor-grab")}
+                className={cx("flex items-center gap-1.5 rounded-lg pr-2 hover:bg-c", dense ? "h-8" : "h-9", variant === "drag" && ids.length > 0 && "cursor-grab")}
                 // As in SmartPSS: drag a whole recorder onto the grid, or
                 // double-click it, to open all its cameras.
                 draggable={variant === "drag" && ids.length > 0}
@@ -238,7 +238,7 @@ export function CameraList({
                 title={variant === "drag" && ids.length > 0 ? `Drag onto the grid, or double-click, to open all ${ids.length} cameras` : undefined}
               >
                 <button type="button" onClick={() => toggle(s.key)} aria-label={`${open ? "Collapse" : "Expand"} ${s.title}`} className="flex h-full items-center pl-1 text-faint">
-                  {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                 </button>
                 {variant === "check" && (
                   <input
@@ -260,10 +260,10 @@ export function CameraList({
                   )
                 ) : null}
                 <button type="button" onClick={() => toggle(s.key)} className="flex min-w-0 flex-1 items-baseline gap-1.5 text-left">
-                  <span className="truncate text-[13px] font-medium">{s.title}</span>
-                  {s.subtitle && <span className="tabular truncate text-[11px] text-faint">{s.subtitle}</span>}
+                  <span className="truncate text-[15px] font-semibold text-fg">{s.title}</span>
+                  {s.subtitle && <span className="tabular truncate text-[12px] text-muted">{s.subtitle}</span>}
                 </button>
-                <span className="tabular text-[11px] text-faint">{s.rows.length}</span>
+                <span className="tabular text-[12px] font-medium text-muted">{s.rows.length}</span>
               </div>
               {open && (
                 <div role="group">
@@ -291,15 +291,15 @@ export function CameraList({
                           }
                         }}
                         title={c.enabled ? "Drag onto a tile, or double-click / Enter to add" : "This camera is disabled"}
-                        className={cx("flex items-center gap-2 rounded-lg pl-7 pr-2 text-[13px]", dense ? "h-7" : "h-8", c.enabled ? "cursor-grab hover:bg-c" : "opacity-50")}
+                        className={cx("flex items-center gap-2 rounded-lg pl-7 pr-2 text-[14px] text-fg", dense ? "h-8" : "h-9", c.enabled ? "cursor-grab hover:bg-c" : "opacity-50")}
                       >
-                        <Video size={13} className={inUse?.has(c.id) ? "text-accent" : "text-faint"} aria-hidden />
-                        <span className={cx("flex min-w-0 flex-1 items-baseline gap-1.5", inUse?.has(c.id) && "text-accent")}>{rowLabel(r)}</span>
-                        {c.ptz_capable && <span className="text-[10px] text-faint">PTZ</span>}
+                        <Video size={15} className={inUse?.has(c.id) ? "text-accent" : "text-muted"} aria-hidden />
+                        <span className={cx("flex min-w-0 flex-1 items-baseline gap-1.5", inUse?.has(c.id) && "font-medium")}>{rowLabel(r)}</span>
+                        {c.ptz_capable && <span className="text-[11px] text-muted">PTZ</span>}
                         <StatusDot tone={statusTone(c.enabled ? c.status : "idle")} />
                       </div>
                     ) : (
-                      <label key={c.id} className={cx("flex cursor-pointer items-center gap-2 rounded-lg pl-7 pr-2 text-[13px] hover:bg-c", dense ? "h-7" : "h-8", !c.enabled && "opacity-50")}>
+                      <label key={c.id} className={cx("flex cursor-pointer items-center gap-2 rounded-lg pl-7 pr-2 text-[14px] text-fg hover:bg-c", dense ? "h-8" : "h-9", !c.enabled && "opacity-50")}>
                         <input type="checkbox" className="h-4 w-4 accent-[var(--primary)]" disabled={!c.enabled} checked={on} onChange={(e) => onToggle?.([c.id], e.target.checked)} />
                         <span
                           className="flex min-w-0 flex-1 items-baseline gap-1.5"

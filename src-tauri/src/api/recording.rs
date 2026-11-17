@@ -551,8 +551,9 @@ pub async fn export_recording(core: &Core, token: &str, id: i64) -> AppResult<Ex
         stamp,
         crate::util::random_hex(3)
     );
-    let dest = core.paths.export_dir.join(name);
-    tokio::fs::create_dir_all(&core.paths.export_dir).await?;
+    let dir = super::files::clip_dir(core).await;
+    let dest = dir.join(name);
+    tokio::fs::create_dir_all(&dir).await?;
     let size_bytes = tokio::fs::copy(&rec.path, &dest)
         .await
         .map_err(|e| AppError::Storage(format!("the recording could not be copied: {e}")))?;

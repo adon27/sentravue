@@ -65,7 +65,7 @@ fn map_error(e: retina::Error) -> RtspError {
     if lower.contains("unauthorized") || lower.contains("401") {
         RtspError::Auth
     } else if lower.contains("404") || lower.contains("not found") {
-        RtspError::Connection("the device reports that this stream does not exist (404)".into())
+        RtspError::Connection("no video from this camera: on a recorder, the camera is disconnected from it or this stream is turned off (404)".into())
     } else {
         // Keep the first line only; details go to the debug log.
         tracing::debug!(error = %text, "rtsp error detail");

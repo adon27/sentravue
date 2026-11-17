@@ -98,6 +98,41 @@ const EVENT_KIND: Record<string, string> = {
 /** Event kinds that recorders report as alarms, in the order the Events filter lists them. */
 export const RECORDER_ALARM_KINDS = ["motion", "device_video_loss", "tamper", "alarm_input", "line_cross", "intrusion", "face", "disk_full", "disk_error", "record_failure", "illegal_access", "ip_conflict", "network_down", "alarm_subscription_refused"];
 
+/** Conditions that last (offline, no video, not recording, disk problem). */
+const LASTING_KINDS = new Set(["device_offline", "device_auth_failed", "video_loss", "stream_error", "device_video_loss", "recording_missing", "recorder_disk_error", "recorder_disk_full", "recorder_no_disk"]);
+
+/** "45 s", "43 min", "2 h 5 min", "3 d 4 h". */
+export function humanDuration(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min`;
+  if (s < 86400) {
+    const m = Math.floor((s % 3600) / 60);
+    return `${Math.floor(s / 3600)} h${m ? ` ${m} min` : ""}`;
+  }
+  const h = Math.floor((s % 86400) / 3600);
+  return `${Math.floor(s / 86400)} d${h ? ` ${h} h` : ""}`;
+}
+
+/**
+ * The period of a lasting condition, from its event or from the event that
+ * ended it: "10:02 → 10:45 (43 min)", or "since 10:02 (still)" while it lasts.
+ * Null for one-off events.
+ */
+export function eventPeriod(e: { kind: string; occurred_at: string; details: string }): string | null {
+  let d: { started_at?: string; ended_at?: string } = {};
+  try {
+    d = JSON.parse(e.details || "{}");
+  } catch {
+    // Older events may carry no JSON.
+  }
+  const span = (from: string, to: string) => `${formatDateTime(from)} → ${formatDateTime(to)} (${humanDuration(Date.parse(to) - Date.parse(from))})`;
+  if (d.started_at) return span(d.started_at, e.occurred_at);
+  if (!LASTING_KINDS.has(e.kind)) return null;
+  if (d.ended_at) return span(e.occurred_at, d.ended_at);
+  return `since ${formatDateTime(e.occurred_at)} (still ${humanDuration(Date.now() - Date.parse(e.occurred_at))})`;
+}
+
 export function eventKindLabel(kind: string): string {
   return EVENT_KIND[kind] ?? kind;
 }

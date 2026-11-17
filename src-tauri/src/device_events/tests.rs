@@ -12,6 +12,10 @@ use crate::events::Event;
 async fn core() -> (Arc<Core>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let db = crate::db::open_in_memory().await.unwrap();
+    // These tests cover every alarm type, including those off by default.
+    for (key, _) in crate::events::ALERT_GROUPS {
+        crate::settings::set(&db, key, "true").await.unwrap();
+    }
     let core = Core::start_with_db(db, crate::app::AppPaths::new(dir.path())).await.unwrap();
     core.device_events.set_timing(fast());
     (core, dir)
