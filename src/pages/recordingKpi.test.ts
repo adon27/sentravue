@@ -32,6 +32,12 @@ describe("Recording to NVR / DVR card", () => {
     expect(k.checking).toBe(true);
   });
 
+  it("says the check is starting when no recorder has been reached yet", () => {
+    const k = recordingKpi(report([dev("pending", 345)], 0, 0, 345));
+    expect(k.value).toBe("Checking…");
+    expect(k.sub).toBe("starting the check of 345 cameras");
+  });
+
   it("shows the count once done, and recorders skipped as not checkable", () => {
     const k = recordingKpi(report([dev("ok", 340), dev("not_checked", 5)], 340, 0, 5));
     expect(k.value).toBe("340 / 345");

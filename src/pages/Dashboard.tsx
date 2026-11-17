@@ -247,7 +247,12 @@ export function recordingKpi(r: RecordingHealthReport | null): { value: string; 
   const pending = r.devices.filter((d) => d.state === "pending").reduce((n, d) => n + d.channels.length, 0);
   const missing = s.channels_missing > 0 ? `${s.channels_missing} not recording` : "";
   if (pending > 0 && s.channels_missing === 0)
-    return { value: "Checking…", sub: `${total - pending} of ${total} cameras checked so far, all recording`, checking: true };
+    return {
+      value: "Checking…",
+      // Nothing checked yet: say so, rather than "0 checked, all recording".
+      sub: total - pending === 0 ? `starting the check of ${total} cameras` : `${total - pending} of ${total} cameras checked so far, all recording`,
+      checking: true,
+    };
   const unknown = s.channels_unknown - pending;
   const parts = [missing, unknown > 0 ? `${unknown} could not be checked` : "", pending > 0 ? `${pending} still to check` : ""].filter(Boolean);
   return {
