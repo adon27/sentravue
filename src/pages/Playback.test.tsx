@@ -248,7 +248,7 @@ describe("Multi-camera playback (as in SmartPSS's playback grid)", () => {
       fireEvent.click(bar, { clientX: 400 }); // 09:36
     });
     const opened = invoke.mock.calls.filter((c) => c[0] === "open_device_playback").map((c) => (c[1] as { request: { channel_id: number; profile: string } }).request);
-    expect(opened.map((r) => r.profile)).toEqual(["sub"]); // grids play sub streams
+    expect(opened.map((r) => r.profile)).toEqual(["main"]); // recorders record the main stream only
     expect(opened.map((r) => r.channel_id)).toEqual([100]);
   });
 });

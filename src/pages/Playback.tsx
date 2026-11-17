@@ -819,7 +819,7 @@ export function PlaybackPage() {
               {`Recorder clock ${activeDevice.skew > 0 ? "+" : "−"}${Math.abs(activeDevice.skew)} s, corrected`}
             </Badge>
           )}
-          {nvr ? (
+          {source === "nvr" ? (
             <div role="group" aria-label="Playback windows" className="ml-auto flex items-center gap-0.5 rounded-lg border border-line p-0.5">
               {([1, 4, 9, 16] as const).map((n) => (
                 <button
@@ -875,7 +875,8 @@ export function PlaybackPage() {
                             else tileRefs.current.delete(g.channelId);
                           }}
                           channelId={g.channelId}
-                          profile="sub"
+                          // Recorders record the main stream only (a sub-stream playback is 404 on .32).
+                          profile="main"
                           onState={(st) => {
                             setTileStates((m) => ({ ...m, [g.channelId]: st }));
                             if (g.channelId === activeId) setRecState(st);
@@ -941,6 +942,8 @@ export function PlaybackPage() {
             <div className="absolute inset-0 flex items-center justify-center">
               {noCameras ? (
                 <EmptyState icon={<PlaySquare size={24} />} title="No cameras">There are no cameras you may play back.</EmptyState>
+              ) : !query ? (
+                <EmptyState icon={<PlaySquare size={24} />} title="Choose a camera">Tick a camera on the left to see its recordings. For several cameras at once, choose 4, 9 or 16 windows first.</EmptyState>
               ) : recordings.loading && !recordings.data ? (
                 <Spinner label="Searching recordings" />
               ) : list.length === 0 ? (
