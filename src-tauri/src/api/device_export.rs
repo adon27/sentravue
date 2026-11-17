@@ -69,6 +69,41 @@ pub struct ExportJob {
     pub requested_by: String,
 }
 
+/// Finished export jobs kept in the list (oldest dropped first).
+const KEEP_JOBS: usize = 200;
+
+/// Deletes part files (`*.partN.tmp`) an export left in `dir` when the
+/// application closed mid-export. Only files older than an hour, so a
+/// running export in another window is never touched.
+pub async fn remove_leftover_parts(dir: PathBuf) {
+    let removed = tokio::task::spawn_blocking(move || {
+        let Ok(entries) = std::fs::read_dir(&dir) else { return 0 };
+        let mut removed = 0;
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let is_part = name.ends_with(".tmp")
+                && name.rsplit_once(".part").is_some_and(|(_, rest)| {
+                    rest.strip_suffix(".tmp").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                });
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age >= std::time::Duration::from_secs(3600));
+            if is_part && old && std::fs::remove_file(e.path()).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
+    })
+    .await
+    .unwrap_or(0);
+    if removed > 0 {
+        tracing::info!(removed, "left-over export part files deleted");
+    }
+}
+
 /// Export jobs of this application run.
 #[derive(Default)]
 pub struct Exports {
@@ -215,7 +250,12 @@ struct ClipWriter {
     first_pts: Option<i64>,
     last_pts: i64,
     pending: Vec<Arc<Frame>>,
+    pending_bytes: usize,
 }
+
+/// Caps on one fragment's buffered frames, as for recordings.
+const CLIP_MAX_PENDING_FRAMES: usize = 1500;
+const CLIP_MAX_PENDING_BYTES: usize = 32 * 1024 * 1024;
 
 fn ticks(pts_us: i64, first: i64) -> u64 {
     ((pts_us - first).max(0) as u64) * 9 / 100
@@ -232,6 +272,7 @@ impl ClipWriter {
             first_pts: None,
             last_pts: 0,
             pending: Vec::new(),
+            pending_bytes: 0,
         };
         w.write(&mp4::init_segment(&config.sample_entry, config.width, config.height)).await?;
         Ok(w)
@@ -257,12 +298,15 @@ impl ClipWriter {
         let last = samples.last().expect("non-empty").time;
         let end = match next_pts {
             Some(p) => ticks(p, first),
-            None => last + samples.len().checked_sub(2).map(|i| last - samples[i].time).unwrap_or(3600).max(1),
+            None => {
+                last + samples.len().checked_sub(2).map(|i| last.saturating_sub(samples[i].time)).unwrap_or(3600).max(1)
+            }
         };
         self.sequence += 1;
         let fragment = mp4::fragment(self.sequence, &samples, end);
         drop(samples);
         self.pending.clear();
+        self.pending_bytes = 0;
         self.write(&fragment).await
     }
 
@@ -274,10 +318,17 @@ impl ClipWriter {
                 return Ok(false);
             }
             self.first_pts = Some(frame.pts_us);
-        } else if frame.key {
+        } else if frame.key
+            || self.pending.len() >= CLIP_MAX_PENDING_FRAMES
+            || self.pending_bytes >= CLIP_MAX_PENDING_BYTES
+        {
+            // A fragment per picture group; a very long group (smart codecs,
+            // or a stream that stops sending key frames) is cut early so the
+            // buffer stays bounded, as recordings do.
             self.flush(Some(frame.pts_us)).await?;
         }
         self.last_pts = frame.pts_us;
+        self.pending_bytes += frame.data().len();
         self.pending.push(frame);
         Ok(true)
     }
@@ -373,7 +424,22 @@ pub async fn export_device_clip(core: &Core, token: &str, req: ExportRequest) ->
         message: String::new(),
         requested_by: s.username.clone(),
     };
-    exports.jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(id, job.clone());
+    {
+        let mut jobs = exports.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        jobs.insert(id, job.clone());
+        // Keep the list from growing over weeks: drop the oldest finished
+        // jobs beyond the most recent KEEP_JOBS (running ones always stay).
+        let excess = jobs.len().saturating_sub(KEEP_JOBS);
+        let old: Vec<u32> = jobs
+            .iter()
+            .filter(|(_, j)| matches!(j.state, JobState::Done | JobState::Failed | JobState::Cancelled))
+            .map(|(k, _)| *k)
+            .take(excess)
+            .collect();
+        for k in old {
+            jobs.remove(&k);
+        }
+    }
     let (cancel_tx, cancel_rx) = watch::channel(false);
     exports.cancels.lock().unwrap_or_else(|e| e.into_inner()).insert(id, cancel_tx);
     audit_ok(
@@ -471,16 +537,20 @@ async fn run_job(
     };
     let Some((Ok(_t), Ok(_d))) = slots else {
         exports.update(id, |j| j.state = JobState::Cancelled);
+        exports.cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         return;
     };
     exports.update(id, |j| j.state = JobState::Running);
-    let job = exports.get(id).expect("job exists");
+    let Some(job) = exports.get(id) else { return };
     let result = pull(core, id, &job, profile, (start, end, scale), skew, target, &mut cancel).await;
     let (state, outcome) = match &result {
         Ok(_) => (JobState::Done, Outcome::Success),
         Err(e) if e == "cancelled" => (JobState::Cancelled, Outcome::Failure),
         Err(_) => (JobState::Failed, Outcome::Failure),
     };
+    // The finished job as it is now: once marked finished it may be pruned
+    // from the list by another export starting, so it is not read back.
+    let mut finished = job;
     exports.update(id, |j| {
         j.state = state.clone();
         match &result {
@@ -490,9 +560,10 @@ async fn run_job(
             }
             Err(e) => j.message = e.clone(),
         }
+        finished = j.clone();
     });
     exports.cancels.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-    let job = exports.get(id).expect("job exists");
+    let job = finished;
     tracing::info!(job = id, state = ?job.state, bytes = job.bytes, "recorder export finished");
     core.audit
         .record_best_effort(
@@ -1221,5 +1292,25 @@ mod tests {
         std::fs::write(dir.path().join("a.mp4"), b"x").unwrap();
         assert_eq!(unique_path(dir.path(), "a.mp4"), dir.path().join("a-2.mp4"));
         assert_eq!(unique_path(dir.path(), "b.mp4"), dir.path().join("b.mp4"));
+    }
+
+    #[tokio::test]
+    async fn leftover_part_files_are_removed_at_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+        for name in ["Gate_x.part0.tmp", "Gate_x.part3.tmp", "notes.tmp", "Gate_x.mp4"] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+            std::fs::File::options().write(true).open(dir.path().join(name)).unwrap().set_modified(old).unwrap();
+        }
+        std::fs::write(dir.path().join("Gate_y.part1.tmp"), b"running").unwrap();
+        remove_leftover_parts(dir.path().to_path_buf()).await;
+        let mut left: Vec<String> =
+            std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["Gate_x.mp4", "Gate_y.part1.tmp", "notes.tmp"],
+            "old parts only; a running export's part stays"
+        );
     }
 }

@@ -86,6 +86,7 @@ pub struct DvripState {
     /// Where [`DvripState::works`] is kept across restarts; without it a
     /// channel would wait for two RTSP time-outs again after every start.
     file: Option<std::path::PathBuf>,
+    save_lock: Mutex<()>,
 }
 
 /// How long a channel that gave no video over the private protocol is not
@@ -113,9 +114,13 @@ impl DvripState {
         DvripState { works: Mutex::new(works), file: Some(file), ..Default::default() }
     }
 
-    fn save(&self, works: &HashSet<i64>) {
+    /// Writes the current list. Called without `works` held, so stream
+    /// workers checking it never wait on the disk; `save_lock` keeps two
+    /// writes from interleaving, and each writes the list as it is then.
+    fn save(&self) {
         let Some(file) = &self.file else { return };
-        let mut ids: Vec<i64> = works.iter().copied().collect();
+        let _one_writer = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ids: Vec<i64> = self.works.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
         ids.sort_unstable();
         let tmp = file.with_extension("json.tmp");
         let written = serde_json::to_string(&ids)
@@ -128,19 +133,17 @@ impl DvripState {
     }
 
     pub fn remember(&self, channel_id: i64) {
-        {
-            let mut works = self.works.lock().unwrap_or_else(|e| e.into_inner());
-            if works.insert(channel_id) {
-                self.save(&works);
-            }
+        let added = self.works.lock().unwrap_or_else(|e| e.into_inner()).insert(channel_id);
+        if added {
+            self.save();
         }
         self.no_video.lock().unwrap_or_else(|e| e.into_inner()).remove(&channel_id);
     }
 
     pub fn forget(&self, channel_id: i64) {
-        let mut works = self.works.lock().unwrap_or_else(|e| e.into_inner());
-        if works.remove(&channel_id) {
-            self.save(&works);
+        let removed = self.works.lock().unwrap_or_else(|e| e.into_inner()).remove(&channel_id);
+        if removed {
+            self.save();
         }
     }
 

@@ -72,6 +72,8 @@ export class Player {
   /** Paused: pictures are kept instead of drawn. */
   private holding = false;
   private ahead: VideoFrame[] = [];
+  /** Pictures kept ahead while paused, for the current picture size. */
+  private aheadLimit = HOLD_AHEAD;
   private behind: VideoFrame[] = [];
   private shown: VideoFrame | null = null;
 
@@ -92,20 +94,28 @@ export class Player {
     this.ws = ws;
     ws.onmessage = (ev) => {
       if (this.closed) return;
-      if (typeof ev.data === "string") {
-        const s = parseState(ev.data);
-        if (s) {
-          if (s.state !== "live") this.needKey = true;
-          if (s.state === "live") this.lastProblem = "";
-          else if (s.message) this.lastProblem = s.message;
-          post({ type: "state", id: this.id, state: s.state, message: s.message, ...(s.code ? { code: s.code } : {}) });
+      // An error here would reach the worker's global handler, which
+      // restarts the whole worker and every stream on it; contain it to
+      // this stream (skip to the next key frame).
+      try {
+        if (typeof ev.data === "string") {
+          const s = parseState(ev.data);
+          if (s) {
+            if (s.state !== "live") this.needKey = true;
+            if (s.state === "live") this.lastProblem = "";
+            else if (s.message) this.lastProblem = s.message;
+            post({ type: "state", id: this.id, state: s.state, message: s.message, ...(s.code ? { code: s.code } : {}) });
+          }
+          return;
         }
-        return;
+        const msg = parseMessage(ev.data as ArrayBuffer);
+        if (!msg) return;
+        if (msg.kind === "config") void this.configure(msg).catch((e) => console.warn("configure failed", e));
+        else this.onFrame(msg.key, msg.timestamp, msg.payload);
+      } catch (e) {
+        this.needKey = true;
+        console.warn("stream message failed", e);
       }
-      const msg = parseMessage(ev.data as ArrayBuffer);
-      if (!msg) return;
-      if (msg.kind === "config") void this.configure(msg);
-      else this.onFrame(msg.key, msg.timestamp, msg.payload);
     };
     ws.onclose = (ev) => {
       if (this.closed) return;
@@ -187,6 +197,12 @@ export class Player {
     try {
       decoder.configure(chosen);
     } catch (e) {
+      // Release the decoder now: it may hold one of the few hardware slots.
+      try {
+        decoder.close();
+      } catch {
+        // already closed
+      }
       post({ type: "state", id: this.id, state: "unsupported", message: `${label} decoder could not be started: ${String(e)}` });
       return;
     }
@@ -215,7 +231,7 @@ export class Player {
     }
     const decoder = this.decoder;
     if (!decoder || decoder.state !== "configured") return;
-    if (this.holding && this.ahead.length + decoder.decodeQueueSize >= HOLD_AHEAD) return;
+    if (this.holding && this.ahead.length + decoder.decodeQueueSize >= this.aheadLimit) return;
     if (decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
       // The decoder cannot keep up. Skip to the next key frame instead of
       // letting latency and memory grow.
@@ -303,7 +319,7 @@ export class Player {
     if (this.shown) {
       if (dir === 1) {
         this.behind.push(this.shown);
-        if (this.behind.length > HOLD_BEHIND) this.behind.shift()!.close();
+        if (this.behind.length > holdLimit(HOLD_BEHIND, this.shown)) this.behind.shift()!.close();
       } else {
         this.ahead.unshift(this.shown);
       }
@@ -318,7 +334,10 @@ export class Player {
     if (this.holding && !this.closed) {
       // Paused: keep the picture for next-frame steps (decoding counts as output).
       this.fedSinceOutput = 0;
-      if (this.ahead.length < HOLD_AHEAD) {
+      // The decoder is fed only up to this many (see onFrame), so a paused
+      // window of large pictures stops decoding instead of discarding.
+      this.aheadLimit = holdLimit(HOLD_AHEAD, frame);
+      if (this.ahead.length < this.aheadLimit) {
         this.ahead.push(frame);
         return;
       }
@@ -339,6 +358,10 @@ export class Player {
         this.starvedNotified = false;
         post({ type: "state", id: this.id, state: "live", message: "" });
       }
+    } catch (e) {
+      // Called by the decoder: an error must not reach the worker's
+      // global handler (that restarts every stream on this worker).
+      console.warn("drawing a picture failed", e);
     } finally {
       frame.close();
     }
@@ -351,18 +374,19 @@ export class Player {
       return;
     }
     this.jpegBusy = true;
+    let bitmap: ImageBitmap | null = null;
     try {
-      const bitmap = await createImageBitmap(new Blob([payload.slice()], { type: "image/jpeg" }));
+      bitmap = await createImageBitmap(new Blob([payload.slice()], { type: "image/jpeg" }));
       if (!this.closed && this.ctx) {
         this.serveSnapshots(bitmap, bitmap.width, bitmap.height);
         this.draw(bitmap, bitmap.width, bitmap.height);
         this.reportFrame(pts);
         this.rendered++;
       }
-      bitmap.close();
     } catch {
       this.dropped++;
     } finally {
+      bitmap?.close();
       this.jpegBusy = false;
     }
   }
@@ -448,7 +472,27 @@ export class Player {
       }
       this.ws = null;
     }
+    // Free the canvas's backing store now rather than at garbage
+    // collection: tours create a new canvas per camera every few seconds.
+    this.ctx = null;
+    this.canvas.width = 0;
+    this.canvas.height = 0;
   }
+}
+
+/** Most bytes of decoded pictures one paused window keeps (both directions). */
+const HOLD_BYTES = 192 * 1024 * 1024;
+
+/**
+ * How many pictures like `frame` may be kept: `count`, or fewer for large
+ * pictures (a 4K frame is about 12 MB, so 43 of them would be 0.5 GB per
+ * window).
+ */
+function holdLimit(count: number, frame: VideoFrame | null): number {
+  if (!frame) return count;
+  const bytes = Math.max(1, frame.codedWidth * frame.codedHeight * 1.5);
+  const share = count / (HOLD_AHEAD + HOLD_BEHIND);
+  return Math.max(2, Math.min(count, Math.floor((HOLD_BYTES * share) / bytes)));
 }
 
 const players = new Map<number, Player>();

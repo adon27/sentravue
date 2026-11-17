@@ -61,12 +61,19 @@ pub struct PlaybackEntry {
 #[derive(Default)]
 pub struct PlaybackRegistry {
     entries: std::sync::Mutex<std::collections::HashMap<u32, PlaybackEntry>>,
+    /// When each entry was added, so the reaper can drop entries whose
+    /// ticket was never used (expired, refused, viewer limit reached).
+    born: std::sync::Mutex<std::collections::HashMap<u32, std::time::Instant>>,
     next: std::sync::atomic::AtomicU32,
 }
 
 impl PlaybackRegistry {
     fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<u32, PlaybackEntry>> {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn born(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<u32, std::time::Instant>> {
+        self.born.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn insert(&self, entry: PlaybackEntry) -> u32 {
@@ -78,7 +85,17 @@ impl PlaybackRegistry {
             }
         };
         self.lock().insert(id, entry);
+        self.born().insert(id, std::time::Instant::now());
         id
+    }
+
+    /// Removes entries older than `grace` that `in_use` does not claim.
+    pub fn retain_in_use(&self, grace: std::time::Duration, in_use: impl Fn(u32) -> bool) {
+        let stale: Vec<u32> =
+            self.born().iter().filter(|(id, at)| at.elapsed() >= grace && !in_use(**id)).map(|(id, _)| *id).collect();
+        for id in stale {
+            self.remove(id);
+        }
     }
 
     pub fn get(&self, id: u32) -> Option<PlaybackEntry> {
@@ -101,6 +118,7 @@ impl PlaybackRegistry {
 
     pub fn remove(&self, id: u32) {
         self.lock().remove(&id);
+        self.born().remove(&id);
     }
 
     pub fn len(&self) -> usize {

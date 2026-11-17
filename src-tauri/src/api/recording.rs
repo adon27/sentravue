@@ -112,25 +112,24 @@ pub async fn list_locations(core: &Core, token: &str) -> AppResult<Vec<StorageLo
     )
     .fetch_all(&core.db)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| {
-            let space = sysinfo::disk_space(Path::new(&r.path));
-            StorageLocation {
-                id: r.id,
-                name: r.name,
-                path: r.path,
-                enabled: r.enabled,
-                min_free_gb: r.min_free_gb,
-                retention_days: r.retention_days,
-                total_bytes: space.map(|s| s.total_bytes),
-                free_bytes: space.map(|s| s.free_bytes),
-                recordings: r.recordings,
-                recorded_bytes: r.recorded_bytes,
-                oldest_recording: r.oldest_recording,
-            }
-        })
-        .collect())
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let space = sysinfo::disk_space_async(Path::new(&r.path)).await;
+        out.push(StorageLocation {
+            id: r.id,
+            name: r.name,
+            path: r.path,
+            enabled: r.enabled,
+            min_free_gb: r.min_free_gb,
+            retention_days: r.retention_days,
+            total_bytes: space.map(|s| s.total_bytes),
+            free_bytes: space.map(|s| s.free_bytes),
+            recordings: r.recordings,
+            recorded_bytes: r.recorded_bytes,
+            oldest_recording: r.oldest_recording,
+        });
+    }
+    Ok(out)
 }
 
 pub async fn add_location(core: &Core, token: &str, input: LocationInput) -> AppResult<i64> {

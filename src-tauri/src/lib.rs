@@ -221,8 +221,18 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let core = tauri::async_runtime::block_on(Core::start(paths))?;
-    tauri::async_runtime::spawn(forward_events(app.handle().clone(), core.clone()));
-    tauri::async_runtime::spawn(forward_status(app.handle().clone(), core.clone()));
+    // Restarted if they panic: without them the window gets no events or
+    // status changes for the rest of the run.
+    {
+        let (handle, c) = (app.handle().clone(), core.clone());
+        tauri::async_runtime::spawn(async move {
+            app::spawn_supervised("event forwarder", move || forward_events(handle.clone(), c.clone()));
+        });
+        let (handle, c) = (app.handle().clone(), core.clone());
+        tauri::async_runtime::spawn(async move {
+            app::spawn_supervised("status forwarder", move || forward_status(handle.clone(), c.clone()));
+        });
+    }
     // After the event forwarder, so a warning reaches the window.
     {
         let core = core.clone();

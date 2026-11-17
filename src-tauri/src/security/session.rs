@@ -97,6 +97,9 @@ pub struct SessionManager {
 
 pub const DEFAULT_IDLE_LOCK_SECS: u64 = 15 * 60;
 
+/// A locked session not used for this long is removed at the next sign-in.
+const ABANDONED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
 fn new_token() -> String {
     crate::util::random_hex(32)
 }
@@ -137,7 +140,20 @@ impl SessionManager {
             locked: false,
         };
         let info = self.info(&token, &session);
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(token, session);
+        let idle = self.idle_lock();
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        // Each sign-in (and each window reload that signs in again) adds a
+        // session; one that was locked and then left for a day is dropped
+        // here, so they do not pile up over weeks of running.
+        // Sessions lock lazily, so "locked" also covers idle past the lock
+        // time. With idle locking off nothing is dropped: a wall display may
+        // go a long time without a touching request.
+        sessions.retain(|_, s| {
+            let lockable = s.locked || (!idle.is_zero() && s.last_activity.elapsed() >= idle);
+            !(lockable && s.last_activity.elapsed() >= ABANDONED_AFTER)
+        });
+        sessions.insert(token, session);
+        drop(sessions);
         info
     }
 
@@ -298,6 +314,34 @@ mod tests {
             permissions: perms.iter().map(|s| s.to_string()).collect(),
             must_change_password: false,
         }
+    }
+
+    /// Moves a session's last activity into the past.
+    fn age(m: &SessionManager, token: &str, by: Duration) {
+        let mut sessions = m.sessions.lock().unwrap();
+        let s = sessions.get_mut(token).unwrap();
+        s.last_activity = Instant::now().checked_sub(by).unwrap();
+    }
+
+    #[test]
+    fn abandoned_sessions_are_dropped_at_the_next_sign_in() {
+        let m = SessionManager::new(Duration::from_secs(15 * 60));
+        let old = m.create(new("Viewer", &[])).token;
+        let recent = m.create(new("Viewer", &[])).token;
+        age(&m, &old, ABANDONED_AFTER + Duration::from_secs(60));
+        age(&m, &recent, Duration::from_secs(16 * 60));
+        m.create(new("Viewer", &[]));
+        assert!(matches!(m.authenticate(&old), Err(AppError::Unauthenticated)), "a day-old idle session is gone");
+        assert!(matches!(m.authenticate(&recent), Err(AppError::Locked(_))), "a recently locked one stays to unlock");
+    }
+
+    #[test]
+    fn without_idle_locking_no_session_is_dropped() {
+        let m = SessionManager::new(Duration::ZERO);
+        let wall = m.create(new("Viewer", &[])).token;
+        age(&m, &wall, ABANDONED_AFTER * 3);
+        m.create(new("Viewer", &[]));
+        assert!(m.authenticate(&wall).is_ok(), "a wall display that rarely touches its session keeps it");
     }
 
     #[test]

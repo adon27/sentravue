@@ -16,7 +16,7 @@ pub struct Memory {
     pub process_bytes: u64,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct DiskSpace {
     pub total_bytes: u64,
     pub free_bytes: u64,
@@ -115,12 +115,78 @@ pub fn disk_space(_path: &Path) -> Option<DiskSpace> {
     None
 }
 
+/// Longest wait for [`disk_space_async`]; a network share that is down can
+/// otherwise block for the SMB time-out (tens of seconds).
+const DISK_SPACE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// After a time-out the path is reported unavailable without asking again
+/// for this long, so an outage does not pile up blocked threads.
+const DISK_SPACE_COOL_OFF: std::time::Duration = std::time::Duration::from_secs(30);
+
+static SLOW_PATHS: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, std::time::Instant>>> =
+    std::sync::Mutex::new(None);
+
+/// What a free-space check found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpaceCheck {
+    Known(DiskSpace),
+    /// The volume answered that it is not there (missing drive, bad path).
+    Unavailable,
+    /// The volume did not answer in time (or timed out recently). Not
+    /// proof that it is gone: a busy NAS can be slow for a moment, and
+    /// recording to it must not stop for that.
+    Slow,
+}
+
+impl SpaceCheck {
+    pub fn known(self) -> Option<DiskSpace> {
+        match self {
+            SpaceCheck::Known(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+/// [`disk_space`] off the async threads, with a time limit.
+pub async fn disk_space_checked(path: &Path) -> SpaceCheck {
+    let key = path.to_path_buf();
+    {
+        let slow = SLOW_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+        if slow.as_ref().and_then(|m| m.get(&key)).is_some_and(|t| t.elapsed() < DISK_SPACE_COOL_OFF) {
+            return SpaceCheck::Slow;
+        }
+    }
+    let p = key.clone();
+    match tokio::time::timeout(DISK_SPACE_TIMEOUT, tokio::task::spawn_blocking(move || disk_space(&p))).await {
+        Ok(Ok(space)) => {
+            if let Some(m) = SLOW_PATHS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                m.remove(&key);
+            }
+            space.map_or(SpaceCheck::Unavailable, SpaceCheck::Known)
+        }
+        Ok(Err(_)) => SpaceCheck::Unavailable,
+        Err(_) => {
+            tracing::warn!(path = %key.display(), "the storage volume did not answer in time");
+            SLOW_PATHS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(Default::default)
+                .insert(key, std::time::Instant::now());
+            SpaceCheck::Slow
+        }
+    }
+}
+
+/// Free space for display: `None` when unavailable or not answering.
+pub async fn disk_space_async(path: &Path) -> Option<DiskSpace> {
+    disk_space_checked(path).await.known()
+}
+
 pub fn logical_cpus() -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
 }
 
 #[cfg(all(test, windows))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -136,6 +202,25 @@ mod tests {
         let d = disk_space(&std::env::temp_dir()).unwrap();
         assert!(d.total_bytes > 0 && d.free_bytes <= d.total_bytes);
         assert!(disk_space(Path::new("Q:\\definitely\\missing\\volume")).is_none());
+    }
+
+    /// Marks `path` as having timed out just now (tests).
+    pub(crate) fn mark_slow(path: &Path) {
+        SLOW_PATHS
+            .lock()
+            .unwrap()
+            .get_or_insert_with(Default::default)
+            .insert(path.to_path_buf(), std::time::Instant::now());
+    }
+
+    #[tokio::test]
+    async fn slow_missing_and_known_volumes_are_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(disk_space_checked(dir.path()).await, SpaceCheck::Known(_)));
+        assert_eq!(disk_space_checked(Path::new("Q:\\definitely\\missing\\volume")).await, SpaceCheck::Unavailable);
+        mark_slow(dir.path());
+        assert_eq!(disk_space_checked(dir.path()).await, SpaceCheck::Slow, "no new call during the cool-off");
+        assert!(disk_space_async(dir.path()).await.is_none(), "shown as unavailable");
     }
 
     #[test]

@@ -139,7 +139,11 @@ impl StreamManager {
             loop {
                 tick.tick().await;
                 let Some(manager) = weak.upgrade() else { return };
-                manager.reap();
+                // A panic in one pass must not end the reaper: idle
+                // recorder connections would then never be closed.
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| manager.reap())).is_err() {
+                    tracing::error!("stream reaper pass panicked; continuing");
+                }
             }
         });
     }
@@ -176,7 +180,15 @@ impl StreamManager {
             self.finish(&s);
         }
         let now = Instant::now();
-        self.tickets.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, t| t.expires > now);
+        let mut in_use: std::collections::HashSet<u32> = {
+            let mut tickets = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
+            tickets.retain(|_, t| t.expires > now);
+            tickets.values().map(|t| t.key.playback).collect()
+        };
+        in_use.extend(self.sessions().keys().map(|k| k.playback));
+        // A playback whose ticket was never redeemed has no session to
+        // remove it; drop it once its ticket would have expired.
+        self.shared.playbacks.retain_in_use(self.ticket_ttl * 2, |id| in_use.contains(&id));
     }
 
     pub fn events(&self) -> broadcast::Receiver<EngineEvent> {
@@ -435,5 +447,27 @@ mod tests {
         assert_eq!(m.session_count(), 0);
         let ended = tokio::time::timeout(Duration::from_secs(5), async { while sub.next().await.is_some() {} }).await;
         assert!(ended.is_ok(), "subscription must end after stop");
+    }
+
+    /// A recorder playback whose ticket is never used (expired, refused)
+    /// has no session to clean it up; the reaper drops it.
+    #[tokio::test]
+    async fn unused_playback_entries_are_dropped() {
+        let m = manager(8, 1000);
+        let entry = || crate::stream::types::PlaybackEntry {
+            channel_id: 1,
+            device_start: chrono::NaiveDate::from_ymd_opt(2026, 11, 17).unwrap().and_hms_opt(10, 0, 0).unwrap(),
+            device_end: chrono::NaiveDate::from_ymd_opt(2026, 11, 17).unwrap().and_hms_opt(10, 5, 0).unwrap(),
+            played: Duration::ZERO,
+            scale: 1.0,
+            download: false,
+        };
+        let abandoned = m.playbacks().insert(entry());
+        let waiting = m.playbacks().insert(entry());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _ticket = m.issue_ticket(StreamKey { channel_id: 1, profile: StreamProfile::Main, playback: waiting });
+        m.reap();
+        assert!(m.playbacks().get(abandoned).is_none(), "never used: dropped");
+        assert!(m.playbacks().get(waiting).is_some(), "a ticket still waits for it: kept");
     }
 }

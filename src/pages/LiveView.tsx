@@ -64,6 +64,8 @@ const DEFAULT_WORKING: Working = { rows: 2, cols: 2, tiles: [null, null, null, n
 
 /** Grids above this many tiles ask first (8×8 is the largest preset). */
 const BIG_GRID = 64;
+/** How long a camera stays on main after sub-stream time-outs (no 404) before sub is tried again. */
+const GUESSED_NO_SUB_MS = 10 * 60_000;
 
 /** Plain words for a tile's stream state, for its accessible name. */
 const STATE_WORDS: Record<string, string> = {
@@ -240,6 +242,12 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   const fellBack = useRef(new Set<number>());
   // Cameras whose sub stream the recorder refuses: shown on the main stream.
   const [noSub, setNoSub] = useState<Set<number>>(() => loadNoSub());
+  /** Cameras moved to main after sub-stream time-outs only, with the timer that moves them back. */
+  const guessedNoSub = useRef(new Map<number, number>());
+  useEffect(() => {
+    const timers = guessedNoSub.current;
+    return () => timers.forEach((t) => window.clearTimeout(t));
+  }, []);
   const [showInfo, setShowInfo] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
   const [panelOpen, setPanelOpen] = useState(true);
@@ -1017,17 +1025,34 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
                       name={ch.name}
                       active={streamsActive}
                       showInfo={showInfo}
-                      onSubMissing={() => {
+                      onSubMissing={(definite) => {
                         // Try the main stream; remembered only once it plays (a camera that is
                         // simply offline must not move to the heavier stream for good).
                         if (overrides[id] === "sub" || noSub.has(id)) return;
+                        if (!definite) {
+                          // Time-outs only (a slow or rebooting recorder): use main for a while,
+                          // then try the sub stream again. Never remembered across restarts.
+                          guessedNoSub.current.set(
+                            id,
+                            window.setTimeout(() => {
+                              guessedNoSub.current.delete(id);
+                              setNoSub((s) => {
+                                const n = new Set(s);
+                                n.delete(id);
+                                return n;
+                              });
+                            }, GUESSED_NO_SUB_MS),
+                          );
+                        }
                         setNoSub((s) => new Set(s).add(id));
                       }}
                       onInfo={(info) => {
                         setTileStatus((s) => (s[id] === info.state ? s : { ...s, [id]: info.state }));
                         if (info.state !== "live" || !noSub.has(id)) return;
                         const profile = profileFor(index, ch);
-                        if (profile === "main") rememberNoSub(id);
+                        if (profile === "main") {
+                          if (!guessedNoSub.current.has(id)) rememberNoSub(id);
+                        }
                         else if (profile === "sub") {
                           // The sub stream plays again (chosen from the tile menu): forget the fallback.
                           forgetNoSub(id);

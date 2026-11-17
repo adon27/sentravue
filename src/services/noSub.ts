@@ -7,6 +7,8 @@
 
 const KEY = "culvms.noSubStream";
 const KEEP_MS = 7 * 24 * 3600 * 1000;
+/** A stored entry younger than this is not rewritten. */
+const REFRESH_MS = 24 * 3600 * 1000;
 
 type Stored = Record<string, number>;
 
@@ -41,6 +43,10 @@ export function loadNoSub(now = Date.now()): Set<number> {
 /** Remembers `id` (its main stream played after the sub stream failed). */
 export function rememberNoSub(id: number, now = Date.now()) {
   const s = read();
+  // Called on every status update of a live tile: write only when the
+  // entry is new or a day old, not every few seconds.
+  const at = s[String(id)];
+  if (typeof at === "number" && now - at >= 0 && now - at < REFRESH_MS) return;
   s[String(id)] = now;
   write(s);
 }
@@ -48,6 +54,7 @@ export function rememberNoSub(id: number, now = Date.now()) {
 /** Forgets `id` (its sub stream played). */
 export function forgetNoSub(id: number) {
   const s = read();
+  if (!(String(id) in s)) return;
   delete s[String(id)];
   write(s);
 }

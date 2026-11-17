@@ -30,6 +30,8 @@ use crate::sysinfo;
 
 /// A fragment is flushed at each key frame, or earlier when this much data
 /// is pending (very long GOPs).
+/// Longest wait for all recordings to close when stopping them together.
+const STOP_ALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
 const MAX_PENDING_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PENDING_FRAMES: usize = 1500;
 
@@ -103,13 +105,21 @@ pub async fn usable_location(db: &Db) -> AppResult<Location> {
     if locations.is_empty() {
         return Err(AppError::Storage("no storage location is configured; add one under Storage".into()));
     }
+    // A location that is only slow to answer (busy NAS) is used when no
+    // other is known to be fine: recordings must not stop for a slow reply.
+    let mut slow = None;
     for l in locations {
-        match sysinfo::disk_space(Path::new(&l.path)) {
-            Some(space) if space.free_bytes > (l.min_free_gb.max(0) as u64) << 30 => return Ok(l),
+        match sysinfo::disk_space_checked(Path::new(&l.path)).await {
+            sysinfo::SpaceCheck::Known(space) if space.free_bytes > (l.min_free_gb.max(0) as u64) << 30 => {
+                return Ok(l)
+            }
+            sysinfo::SpaceCheck::Slow if slow.is_none() => slow = Some(l),
             _ => continue,
         }
     }
-    Err(AppError::Storage("every storage location is unavailable or below its free-space reserve".into()))
+    slow.ok_or_else(|| {
+        AppError::Storage("every storage location is unavailable or below its free-space reserve".into())
+    })
 }
 
 /// Path of a new segment: `<location>/<channel>/<yyyy-mm-dd>/<hhmmss>-<random>.mp4`.
@@ -162,7 +172,9 @@ impl Segment {
         let end = match next_pts {
             Some(p) => to_ticks(p, self.first_pts),
             // Unknown: repeat the previous picture's duration (or 1/25 s).
-            None => last + samples.len().checked_sub(2).map(|i| last - samples[i].time).unwrap_or(3600).max(1),
+            None => {
+                last + samples.len().checked_sub(2).map(|i| last.saturating_sub(samples[i].time)).unwrap_or(3600).max(1)
+            }
         };
         self.sequence += 1;
         let fragment = mp4::fragment(self.sequence, &samples, end);
@@ -240,7 +252,14 @@ impl RecordingManager {
         let manager = self.clone();
         let task_state = state.clone();
         let task = tokio::spawn(async move {
-            let reason = manager.record(channel_id, profile, trigger, stop_rx, &task_state).await;
+            use futures_util::FutureExt;
+            // A panic is reported like an error, so a stopped manual
+            // recording never disappears without an alert.
+            let reason =
+                std::panic::AssertUnwindSafe(manager.record(channel_id, profile, trigger, stop_rx, &task_state))
+                    .catch_unwind()
+                    .await
+                    .unwrap_or_else(|_| Err(AppError::Internal("the recording task failed unexpectedly".into())));
             if let Err(e) = reason {
                 tracing::error!(channel = channel_id, error = %e, "recording stopped with an error");
                 *task_state.lock().unwrap_or_else(|p| p.into_inner()) = format!("stopped: {e}");
@@ -277,10 +296,13 @@ impl RecordingManager {
         self.stop_all().await;
     }
 
+    /// Stops every recording at once, within one overall time limit, so
+    /// closing the application never waits 10 s per channel on slow storage.
     pub async fn stop_all(&self) {
         let ids: Vec<i64> = self.active().keys().copied().collect();
-        for id in ids {
-            self.stop(id).await;
+        let all = futures_util::future::join_all(ids.into_iter().map(|id| self.stop(id)));
+        if tokio::time::timeout(STOP_ALL_LIMIT, all).await.is_err() {
+            tracing::warn!("some recordings did not finish closing in time");
         }
     }
 
@@ -534,7 +556,13 @@ impl RecordingManager {
 
             // 2. Free-space reserve: delete the oldest recordings first.
             let reserve = (l.min_free_gb.max(0) as u64) << 30;
-            let mut space = sysinfo::disk_space(Path::new(&l.path));
+            let check = sysinfo::disk_space_checked(Path::new(&l.path)).await;
+            if check == sysinfo::SpaceCheck::Slow {
+                // No answer in time: neither delete nor raise an alarm on a
+                // guess; the next pass (5 minutes) asks again.
+                continue;
+            }
+            let mut space = check.known();
             let mut guard = 0;
             while space.map(|s| s.free_bytes < reserve).unwrap_or(false) && guard < 500 {
                 guard += 1;
@@ -546,7 +574,11 @@ impl RecordingManager {
                 .await?;
                 let Some((id, path)) = oldest else { break };
                 removed += self.remove_recording(id, &path).await as u64;
-                space = sysinfo::disk_space(Path::new(&l.path));
+                match sysinfo::disk_space_checked(Path::new(&l.path)).await {
+                    // Slow now: stop deleting; keep the last known figure.
+                    sysinfo::SpaceCheck::Slow => break,
+                    c => space = c.known(),
+                }
             }
 
             // 3. Events, raised once per transition.
@@ -693,6 +725,32 @@ mod tests {
         assert!(schedule_active(&json, at(2026, 11, 21, 23, 59)), "Saturday");
         assert!(!schedule_active("not json", at(2026, 11, 16, 9, 0)));
         assert!(!schedule_active("[]", at(2026, 11, 16, 9, 0)));
+    }
+
+    /// A storage share that is only slow to answer keeps being recorded to;
+    /// one that is missing is not.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn slow_storage_is_still_used_but_missing_storage_is_not() {
+        let db = crate::db::open_in_memory().await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let add = |name: &'static str, path: String| {
+            let db = db.clone();
+            async move {
+                sqlx::query("INSERT INTO storage_locations (name, path, min_free_gb, created_at) VALUES (?, ?, 0, ?)")
+                    .bind(name)
+                    .bind(path)
+                    .bind(crate::db::now())
+                    .execute(&db)
+                    .await
+                    .unwrap();
+            }
+        };
+        add("Missing", "Q:\\definitely\\missing\\volume".into()).await;
+        assert!(usable_location(&db).await.is_err());
+        add("NAS", dir.path().to_string_lossy().into_owned()).await;
+        crate::sysinfo::tests::mark_slow(dir.path());
+        assert_eq!(usable_location(&db).await.unwrap().name, "NAS", "slow is not gone");
     }
 
     #[test]

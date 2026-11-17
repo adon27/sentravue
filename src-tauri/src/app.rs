@@ -583,6 +583,13 @@ impl Core {
         spawn_supervised("device events", move || crate::device_events::run(w.clone()));
         let w = weak.clone();
         spawn_supervised("recording health", move || crate::recording_health::run(w.clone()));
+        let w = weak.clone();
+        tokio::spawn(async move {
+            let Some(core) = w.upgrade() else { return };
+            let dir = crate::api::files::clip_dir(&core).await;
+            drop(core);
+            crate::api::device_export::remove_leftover_parts(dir).await;
+        });
         Ok(core)
     }
 

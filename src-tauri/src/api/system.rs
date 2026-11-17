@@ -94,21 +94,19 @@ pub async fn storage_usage(core: &Core) -> AppResult<Vec<StorageUsage>> {
         sqlx::query_as("SELECT name, path FROM storage_locations WHERE enabled = 1 ORDER BY name")
             .fetch_all(&core.db)
             .await?;
-    let mut out: Vec<StorageUsage> = rows
-        .into_iter()
-        .map(|(name, path)| {
-            let space = sysinfo::disk_space(std::path::Path::new(&path));
-            StorageUsage {
-                name,
-                path,
-                total_bytes: space.map(|s| s.total_bytes),
-                free_bytes: space.map(|s| s.free_bytes),
-                available: space.is_some(),
-            }
-        })
-        .collect();
+    let mut out: Vec<StorageUsage> = Vec::with_capacity(rows.len() + 1);
+    for (name, path) in rows {
+        let space = sysinfo::disk_space_async(std::path::Path::new(&path)).await;
+        out.push(StorageUsage {
+            name,
+            path,
+            total_bytes: space.map(|s| s.total_bytes),
+            free_bytes: space.map(|s| s.free_bytes),
+            available: space.is_some(),
+        });
+    }
     // The application data volume is always reported.
-    let space = sysinfo::disk_space(&core.paths.data_dir);
+    let space = sysinfo::disk_space_async(&core.paths.data_dir).await;
     out.insert(
         0,
         StorageUsage {

@@ -208,7 +208,7 @@ impl DeviceEvents {
             if subs.contains_key(&id) {
                 continue;
             }
-            let task = tokio::spawn(run_device(Arc::downgrade(core), id, timing, self.status.clone()));
+            let task = tokio::spawn(run_device_restarting(Arc::downgrade(core), id, timing, self.status.clone()));
             subs.insert(id, Subscription { fingerprint: fp, task });
         }
         Ok(subs.len())
@@ -284,6 +284,27 @@ fn set_status(status: &StatusMap, device_id: i64, state: &'static str, detail: i
     }
     entry.state = state;
     entry.detail = detail.into();
+}
+
+/// Runs [`run_device`], starting it again after a panic (in the HTTP or XML
+/// libraries, say), so one bad reply cannot end a recorder's alarms for the
+/// rest of the run. A normal return (device gone, login refused) is final:
+/// restarting then would retry a refused login and risk an account lockout.
+async fn run_device_restarting(core: Weak<Core>, device_id: i64, timing: Timing, status: StatusMap) {
+    use futures_util::FutureExt;
+    let mut panics = 0u32;
+    loop {
+        let run = std::panic::AssertUnwindSafe(run_device(core.clone(), device_id, timing, status.clone()))
+            .catch_unwind()
+            .await;
+        if run.is_ok() {
+            return;
+        }
+        panics += 1;
+        tracing::error!(device_id, panics, "alarm subscription panicked; restarting it");
+        set_status(&status, device_id, "waiting", "internal error; restarting");
+        tokio::time::sleep(timing.backoff_max.min(timing.backoff_base.saturating_mul(panics))).await;
+    }
 }
 
 /// The subscription loop for one device. Ends when the device is gone or

@@ -150,9 +150,20 @@ const KEEP_ALIVE_MS = 60_000;
 
 // ---- small pieces ------------------------------------------------------------
 
+/** One audio context for every alert tone: a new one per alert piles up when they start suspended (no user gesture yet) and never end. */
+let alertAudio: AudioContext | null = null;
+
 function playAlert() {
   try {
-    const ctx = new AudioContext();
+    alertAudio ??= new AudioContext();
+    const ctx = alertAudio;
+    if (ctx.state !== "running") {
+      // Not allowed to play yet (no click in the window so far): ask, and
+      // skip this tone rather than queue it, or queued tones would all sound
+      // together, loudly, when audio starts.
+      void ctx.resume().catch(() => undefined);
+      return;
+    }
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.frequency.value = 880;
@@ -162,7 +173,10 @@ function playAlert() {
     osc.connect(gain).connect(ctx.destination);
     osc.start();
     osc.stop(ctx.currentTime + 0.36);
-    osc.onended = () => void ctx.close();
+    osc.onended = () => {
+      osc.disconnect();
+      gain.disconnect();
+    };
   } catch {
     // Audio is optional.
   }

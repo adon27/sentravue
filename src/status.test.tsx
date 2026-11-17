@@ -225,6 +225,73 @@ describe("media stopped because the session ended", () => {
     });
     expect(opens).toBeGreaterThan(1);
   });
+
+  const openCounting = () => {
+    const counter = { opens: 0 };
+    invoke.mockImplementation((cmd: string) => {
+      if (cmd === "open_stream") {
+        counter.opens++;
+        return Promise.resolve({ url: "ws://x", channel_id: 1, profile: "main" });
+      }
+      return pending();
+    });
+    return counter;
+  };
+
+  it("tries a stream the decoder gave up on again after a while", async () => {
+    vi.useFakeTimers();
+    const c = openCounting();
+    render(<VideoTile channelId={1} profile="main" name="Gate" active showInfo={false} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    act(() => pool.handlers[0]({ type: "state", id: 1, state: "unsupported", message: "The video decoder is not producing pictures." }));
+    expect(screen.getByRole("button", { name: "Retry now" })).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+    expect(c.opens).toBe(2);
+  });
+
+  it("does not reopen a stream whose pictures came back", async () => {
+    vi.useFakeTimers();
+    const c = openCounting();
+    render(<VideoTile channelId={1} profile="main" name="Gate" active showInfo={false} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    act(() => {
+      pool.handlers[0]({ type: "state", id: 1, state: "unsupported", message: "The video decoder is not producing pictures." });
+      pool.handlers[0]({ type: "state", id: 1, state: "live", message: "" });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(c.opens).toBe(1);
+  });
+
+  it("keeps one pending retry when a close follows a decoder stall", async () => {
+    vi.useFakeTimers();
+    const c = openCounting();
+    render(<VideoTile channelId={1} profile="main" name="Gate" active showInfo={false} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    act(() => {
+      pool.handlers[0]({ type: "state", id: 1, state: "unsupported", message: "The video decoder is not producing pictures." });
+      pool.handlers[0]({ type: "closed", id: 1, reason: "channel stopped" });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(c.opens).toBe(2);
+    act(() => pool.handlers[1]({ type: "state", id: 2, state: "live", message: "" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(c.opens).toBe(2);
+    expect(pool.closed).not.toContain(2);
+  });
 });
 
 describe("backend requires a password change", () => {

@@ -200,7 +200,7 @@ impl StreamSession {
             old.abort();
         }
         let session = self.clone();
-        *task = Some(tokio::spawn(async move { worker(session, shared).await }));
+        *task = Some(tokio::spawn(async move { worker_restarting(session, shared).await }));
     }
 
     /// Stops the connection and ends every subscription.
@@ -382,6 +382,26 @@ async fn connect_once(
         Ok(()) => r,
     }
 }
+
+/// Runs [`worker`], starting it again if it panics (a malformed packet in
+/// the RTSP library, say). Without this the channel would stay "live" with
+/// no video and its recording would wait forever.
+async fn worker_restarting(session: Arc<StreamSession>, shared: Arc<EngineShared>) {
+    use futures_util::FutureExt;
+    let mut panics = 0u32;
+    loop {
+        let run = std::panic::AssertUnwindSafe(worker(session.clone(), shared.clone())).catch_unwind().await;
+        if run.is_ok() {
+            return;
+        }
+        panics += 1;
+        tracing::error!(channel = session.key.channel_id, panics, "stream worker panicked; restarting it");
+        session.set_state(&shared, SessionState::Reconnecting("internal error; reconnecting".into()));
+        tokio::time::sleep(PANIC_RESTART_DELAY.saturating_mul(panics.min(12))).await;
+    }
+}
+
+const PANIC_RESTART_DELAY: Duration = if cfg!(test) { Duration::from_millis(10) } else { Duration::from_secs(5) };
 
 async fn worker(session: Arc<StreamSession>, shared: Arc<EngineShared>) {
     let mut backoff = Backoff::default();
