@@ -491,8 +491,14 @@ impl Core {
         sessions.set_idle_lock(Duration::from_secs(idle as u64 * 60));
 
         let events = Arc::new(EventEngine::new(db.clone()));
-        if let Err(e) = events.close_past_periods().await {
-            tracing::warn!(error = %e, "could not close past event periods");
+        // In the background: start-up does not wait for it.
+        {
+            let events = events.clone();
+            tokio::spawn(async move {
+                if let Err(e) = events.close_past_periods().await {
+                    tracing::warn!(error = %e, "could not close past event periods");
+                }
+            });
         }
         let segment_secs = settings::get_i64(&db, settings::SEGMENT_SECONDS).await? as u64;
         let recorder = RecordingManager::new(db.clone(), streams.clone(), events.clone(), segment_secs);

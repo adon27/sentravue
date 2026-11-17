@@ -299,7 +299,7 @@ impl EventEngine {
     ) -> AppResult<Option<String>> {
         let scope = |qb: &mut sqlx::QueryBuilder<sqlx::Sqlite>| {
             qb.push(" device_id IS ").push_bind(device_id).push(" AND channel_id IS ").push_bind(channel_id);
-            qb.push(" AND json_extract(details, '$.ended_at') IS NULL AND kind IN ");
+            qb.push(" AND json_extract(CASE WHEN json_valid(details) THEN details ELSE '{}' END, '$.ended_at') IS NULL AND kind IN ");
             push_kinds(qb, kinds);
         };
         let mut qb = sqlx::QueryBuilder::new("SELECT MAX(id), MAX(occurred_at) FROM events WHERE");
@@ -318,6 +318,8 @@ impl EventEngine {
     /// Gives events stored before periods were tracked their end: the next
     /// ending event of the same device and camera. Safe to run at every start.
     pub async fn close_past_periods(&self) -> AppResult<()> {
+        // Recent events only: older ones are history and the scan stays short.
+        let since = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         for (end, starts) in ENDS {
             let mut qb = sqlx::QueryBuilder::new(
                 "UPDATE events SET details = json_set(CASE WHEN json_valid(details) THEN details ELSE '{}' END, '$.ended_at', \
@@ -325,7 +327,10 @@ impl EventEngine {
             );
             qb.push_bind(end.to_string());
             qb.push(" AND x.id > events.id AND x.device_id IS events.device_id AND x.channel_id IS events.channel_id)) \
-                     WHERE json_extract(CASE WHEN json_valid(details) THEN details ELSE '{}' END, '$.ended_at') IS NULL AND kind IN ");
+                     WHERE occurred_at >= ",
+            );
+            qb.push_bind(since.clone());
+            qb.push(" AND json_extract(CASE WHEN json_valid(details) THEN details ELSE '{}' END, '$.ended_at') IS NULL AND kind IN ");
             push_kinds(&mut qb, starts);
             qb.push(" AND EXISTS (SELECT 1 FROM events x WHERE x.kind = ").push_bind(end.to_string());
             qb.push(" AND x.id > events.id AND x.device_id IS events.device_id AND x.channel_id IS events.channel_id)");

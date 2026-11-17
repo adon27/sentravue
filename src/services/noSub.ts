@@ -1,38 +1,53 @@
-// Cameras whose recorder refuses the sub stream (404 or no answer). They are
-// shown on the main stream from the start, so a 4x4 grid does not spend
-// seconds rediscovering this after every restart. Kept per computer: it is a
-// property of the recorders this computer reaches.
+// Cameras whose recorder refuses the sub stream (404 or no answer) while the
+// main stream plays. They are shown on the main stream from the start, so a
+// 4x4 grid does not spend seconds rediscovering this after every restart.
+// Kept per computer: it is a property of the recorders this computer reaches.
+// Each entry expires after a week, so a sub stream that is switched on again
+// at the recorder is used again.
 
 const KEY = "culvms.noSubStream";
+const KEEP_MS = 7 * 24 * 3600 * 1000;
 
-export function loadNoSub(): Set<number> {
+type Stored = Record<string, number>;
+
+function read(): Stored {
   try {
-    const ids = JSON.parse(window.localStorage.getItem(KEY) ?? "[]");
-    return new Set(Array.isArray(ids) ? ids.filter((n): n is number => Number.isInteger(n)) : []);
+    const raw = JSON.parse(window.localStorage.getItem(KEY) ?? "{}");
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Stored) : {};
   } catch {
-    return new Set();
+    return {};
   }
 }
 
-function save(ids: Set<number>) {
+function write(s: Stored) {
   try {
-    window.localStorage.setItem(KEY, JSON.stringify([...ids]));
+    window.localStorage.setItem(KEY, JSON.stringify(s));
   } catch {
     // Storage unavailable: remembered for this session only.
   }
 }
 
-/** Returns a new set with `id` added, saved. */
-export function markNoSub(ids: Set<number>, id: number): Set<number> {
-  const next = new Set(ids).add(id);
-  save(next);
-  return next;
+/** Cameras known to have no usable sub stream, as of `now`. */
+export function loadNoSub(now = Date.now()): Set<number> {
+  const s = read();
+  return new Set(
+    Object.entries(s)
+      .filter(([, at]) => typeof at === "number" && now - at < KEEP_MS)
+      .map(([id]) => Number(id))
+      .filter(Number.isInteger),
+  );
 }
 
-/** Returns a new set without `id` (its sub stream played), saved. */
-export function clearNoSub(ids: Set<number>, id: number): Set<number> {
-  const next = new Set(ids);
-  next.delete(id);
-  save(next);
-  return next;
+/** Remembers `id` (its main stream played after the sub stream failed). */
+export function rememberNoSub(id: number, now = Date.now()) {
+  const s = read();
+  s[String(id)] = now;
+  write(s);
+}
+
+/** Forgets `id` (its sub stream played). */
+export function forgetNoSub(id: number) {
+  const s = read();
+  delete s[String(id)];
+  write(s);
 }

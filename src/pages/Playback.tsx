@@ -490,13 +490,16 @@ export function PlaybackPage() {
   // window that drifts (recorders stream at slightly different rates, or one
   // reconnected) is put back to the same moment.
   const tilePos = useRef(new Map<number, number>());
-  const recPosRef = useRef<number | null>(null);
-  recPosRef.current = recPos;
+  // Latest values for the timer, which must not restart on every position
+  // update (several a second) or it would never fire.
+  const syncRef = useRef({ recPos, gridGroups, activeId, tileStates, recSpeed });
+  syncRef.current = { recPos, gridGroups, activeId, tileStates, recSpeed };
   useEffect(() => {
     if (!grid) return;
     const timer = window.setInterval(() => {
-      const at = recPosRef.current;
-      if (at === null) return;
+      const { recPos: at, gridGroups, activeId, tileStates, recSpeed } = syncRef.current;
+      // Only while the selected window itself is playing.
+      if (at === null || activeId === null || tileStates[activeId] !== "playing") return;
       for (const g of gridGroups) {
         if (g.channelId === activeId || tileStates[g.channelId] !== "playing") continue;
         const pos = tilePos.current.get(g.channelId);
@@ -507,7 +510,7 @@ export function PlaybackPage() {
       }
     }, SYNC_CHECK_MS);
     return () => window.clearInterval(timer);
-  }, [grid, gridGroups, activeId, tileStates, recSpeed]);
+  }, [grid]);
 
   // Instant playback: play from the requested time as soon as the recordings are listed.
   useEffect(() => {

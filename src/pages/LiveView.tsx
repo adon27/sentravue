@@ -37,7 +37,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } fro
 import { api, errorMessage, type Layout, type StreamProfile, type TreeChannel } from "../services/api";
 import { formatBitrate, safeFileName } from "../services/format";
 import { saveSnapshot } from "../services/snapshot";
-import { clearNoSub, loadNoSub, markNoSub } from "../services/noSub";
+import { forgetNoSub, loadNoSub, rememberNoSub } from "../services/noSub";
 import { attempt, useApp } from "../services/store";
 import { loadLivePrefs, patchLivePrefs, startupView } from "../services/livePrefs";
 import { useHotkeys, usePageActive, usePolling } from "../hooks";
@@ -748,12 +748,24 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
                       active={streamsActive}
                       showInfo={showInfo}
                       onSubMissing={() => {
+                        // Try the main stream; remembered only once it plays (a camera that is
+                        // simply offline must not move to the heavier stream for good).
                         if (overrides[index] === "sub" || noSub.has(id)) return;
-                        setNoSub((s) => markNoSub(s, id));
+                        setNoSub((s) => new Set(s).add(id));
                       }}
                       onInfo={(info) => {
-                        // The sub stream plays again (chosen from the tile menu): forget the fallback.
-                        if (info.state === "live" && profileFor(index, ch) === "sub" && noSub.has(id)) setNoSub((s) => clearNoSub(s, id));
+                        if (info.state !== "live" || !noSub.has(id)) return;
+                        const profile = profileFor(index, ch);
+                        if (profile === "main") rememberNoSub(id);
+                        else if (profile === "sub") {
+                          // The sub stream plays again (chosen from the tile menu): forget the fallback.
+                          forgetNoSub(id);
+                          setNoSub((s) => {
+                            const n = new Set(s);
+                            n.delete(id);
+                            return n;
+                          });
+                        }
                       }}
                       onUnsupported={() => {
                         // An undecodable main stream falls back to the sub stream, once (VID-07).

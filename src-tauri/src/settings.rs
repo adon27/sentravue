@@ -345,7 +345,9 @@ pub fn validate(def: &Definition, value: &str) -> AppResult<String> {
             } else if value.len() > 240 || value.chars().any(char::is_control) || !path.is_absolute() {
                 Err(AppError::invalid(format!("{} must be a full folder path, such as D:\\CCTV\\Snapshots", def.label)))
             } else {
-                Ok(value.trim_end_matches(['\\', '/']).to_string())
+                // Keep the slash of a drive root: "D:" alone means the current folder on D.
+                let trimmed = value.trim_end_matches(['\\', '/']);
+                Ok(if trimmed.ends_with(':') { value.to_string() } else { trimmed.to_string() })
             }
         }
         Kind::Choice { options } => {
@@ -392,6 +394,21 @@ pub async fn all(db: &Db) -> AppResult<BTreeMap<String, String>> {
         out.insert(def.key.to_string(), get(db, def.key).await?);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[test]
+    fn folder_paths_are_checked_and_drive_roots_kept() {
+        let def = definition(SNAPSHOT_DIR).unwrap();
+        assert_eq!(validate(def, "").unwrap(), "");
+        assert_eq!(validate(def, "D:\\CCTV\\Snapshots\\").unwrap(), "D:\\CCTV\\Snapshots");
+        assert_eq!(validate(def, "D:\\").unwrap(), "D:\\");
+        assert!(validate(def, "Snapshots").is_err(), "relative path");
+        assert!(validate(def, "D:\\a\u{7}b").is_err(), "control character");
+    }
 }
 
 #[cfg(test)]

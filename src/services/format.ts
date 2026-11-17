@@ -101,6 +101,9 @@ export const RECORDER_ALARM_KINDS = ["motion", "device_video_loss", "tamper", "a
 /** Conditions that last (offline, no video, not recording, disk problem). */
 const LASTING_KINDS = new Set(["device_offline", "device_auth_failed", "video_loss", "stream_error", "device_video_loss", "recording_missing", "recorder_disk_error", "recorder_disk_full", "recorder_no_disk"]);
 
+/** Conditions the backend keeps checking, so an open one is really still going on. */
+const WATCHED_KINDS = new Set(["device_offline", "device_auth_failed", "recording_missing", "recorder_disk_error", "recorder_disk_full", "recorder_no_disk"]);
+
 /** "45 s", "43 min", "2 h 5 min", "3 d 4 h". */
 export function humanDuration(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -130,6 +133,9 @@ export function eventPeriod(e: { kind: string; occurred_at: string; details: str
   if (d.started_at) return span(d.started_at, e.occurred_at);
   if (!LASTING_KINDS.has(e.kind)) return null;
   if (d.ended_at) return span(e.occurred_at, d.ended_at);
+  // "Still" only where CUL VMS keeps checking; a camera's video loss is seen
+  // only while it is shown, so its end may simply not have been watched.
+  if (!WATCHED_KINDS.has(e.kind)) return `from ${formatDateTime(e.occurred_at)}`;
   return `since ${formatDateTime(e.occurred_at)} (still ${humanDuration(Date.now() - Date.parse(e.occurred_at))})`;
 }
 

@@ -403,6 +403,14 @@ export class Player {
    * no picture arrives in time, e.g. a paused or stalled stream.
    */
   snapshot(): Promise<Blob | null> {
+    // Paused on a stepped picture: that picture, at full size.
+    const held = this.holding ? this.shown : null;
+    if (held) {
+      return new Promise((resolve) => {
+        this.snapshotWaiters.push(resolve);
+        this.serveSnapshots(held, held.displayWidth, held.displayHeight);
+      });
+    }
     return new Promise((resolve) => {
       let settled = false;
       const done = (b: Blob | null) => {
