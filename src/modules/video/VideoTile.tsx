@@ -8,6 +8,7 @@ import { api, errorMessage, type StreamProfile } from "../../services/api";
 import { useApp } from "../../services/store";
 import { cx, StatusDot, statusTone } from "../../components/ui";
 import { playerPool } from "./pool";
+import { useDigitalZoom } from "./zoom";
 import type { FromWorker, HardwarePreference } from "./player.worker";
 
 export interface TileHandle {
@@ -45,6 +46,9 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
   const unsupportedRef = useRef(onUnsupported);
   unsupportedRef.current = onUnsupported;
   const host = useRef<HTMLDivElement>(null);
+  /** Holds the picture; scaled and moved by the digital zoom. */
+  const layer = useRef<HTMLDivElement>(null);
+  const zoom = useDigitalZoom();
   const streamId = useRef<number | null>(null);
   const [state, setState] = useState("connecting");
   const [message, setMessage] = useState("");
@@ -123,12 +127,12 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
       setMessage("");
       try {
         const ticket = await api.openStream(channelId, profile);
-        if (cancelled || !host.current) return;
+        if (cancelled || !host.current || !layer.current) return;
         // A canvas can be transferred to a worker only once, so each
         // connection gets a fresh one.
         canvas = document.createElement("canvas");
         canvas.className = "absolute inset-0 h-full w-full object-contain";
-        host.current.appendChild(canvas);
+        layer.current.appendChild(canvas);
         streamId.current = playerPool.open(ticket.url, canvas.transferControlToOffscreen(), hardware, onMessage);
         sendSize();
       } catch (e) {
@@ -172,7 +176,22 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
   const tone = statusTone(state === "paused" ? "idle" : state);
 
   return (
-    <div ref={host} className="relative h-full w-full overflow-hidden bg-video">
+    <div ref={host} className="relative h-full w-full overflow-hidden bg-video" {...(live ? zoom.handlers : {})}>
+      <div ref={layer} aria-hidden className="absolute inset-0" style={zoom.style} />
+      {live && zoom.zoom.s > 1 && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            zoom.reset();
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="tabular absolute bottom-1.5 right-1.5 z-30 rounded-md bg-black/70 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-black/85"
+          title="Back to the whole picture"
+        >
+          {zoom.zoom.s.toFixed(1)}× · Reset
+        </button>
+      )}
       {!live && state !== "paused" && (
         <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-video/80 p-3 text-center">
           {state === "connecting" && <Loader2 size={22} className="spin text-muted" aria-hidden />}

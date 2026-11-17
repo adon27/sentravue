@@ -9,6 +9,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "re
 import { api, errorMessage, type StreamProfile } from "../../services/api";
 import { useApp } from "../../services/store";
 import { playerPool } from "../../modules/video/pool";
+import { useDigitalZoom } from "../../modules/video/zoom";
 import type { FromWorker, HardwarePreference } from "../../modules/video/player.worker";
 import { toLocalInput } from "./search";
 
@@ -26,6 +27,9 @@ export const RecorderPlayer = forwardRef<
   { channelId: number; profile: StreamProfile; onState: (s: RecorderState, message: string) => void; onPosition: (ms: number | null) => void }
 >(function RecorderPlayer({ channelId, profile, onState, onPosition }, ref) {
   const host = useRef<HTMLDivElement>(null);
+  /** Holds the picture; scaled and moved by the digital zoom. */
+  const layer = useRef<HTMLDivElement>(null);
+  const zoom = useDigitalZoom();
   const stream = useRef<number | null>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const generation = useRef(0);
@@ -63,10 +67,10 @@ export const RecorderPlayer = forwardRef<
     cb.current.onPosition(ms);
     try {
       const ticket = await api.openDevicePlayback(channelId, profile, toLocalInput(ms), undefined, speed);
-      if (mine !== generation.current || !host.current) return;
+      if (mine !== generation.current || !host.current || !layer.current) return;
       const c = document.createElement("canvas");
       c.className = "absolute inset-0 h-full w-full object-contain";
-      host.current.appendChild(c);
+      layer.current.appendChild(c);
       canvas.current = c;
       const id = playerPool.open(ticket.url, c.transferControlToOffscreen(), hardware, (m: FromWorker) => {
         if (mine !== generation.current) return;
@@ -128,7 +132,22 @@ export const RecorderPlayer = forwardRef<
   );
 
   return (
-    <div ref={host} className="relative h-full w-full overflow-hidden bg-video">
+    <div ref={host} className="relative h-full w-full overflow-hidden bg-video" {...(state === "playing" ? zoom.handlers : {})}>
+      <div ref={layer} aria-hidden className="absolute inset-0" style={zoom.style} />
+      {state === "playing" && zoom.zoom.s > 1 && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            zoom.reset();
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="tabular absolute bottom-2 right-2 z-30 rounded-md bg-black/70 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-black/85"
+          title="Back to the whole picture"
+        >
+          {zoom.zoom.s.toFixed(1)}× · Reset
+        </button>
+      )}
       {state === "opening" && (
         <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 text-center">
           <Loader2 size={22} className="spin text-muted" aria-hidden />
