@@ -540,3 +540,25 @@ fn empty_channel_is_paused_and_cleared_when_it_plays() {
     s.remember(7);
     assert!(!s.recently_empty(7) && s.works(7));
 }
+
+#[test]
+fn channels_using_the_private_protocol_are_remembered_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("dvrip-channels.json");
+    let s = DvripState::persistent(file.clone());
+    assert!(!s.works(3), "nothing remembered on the first run");
+    s.remember(3);
+    s.remember(5);
+    s.remember(5);
+    drop(s);
+
+    let s = DvripState::persistent(file.clone());
+    assert!(s.works(3) && s.works(5), "used first again after a restart");
+    s.note_no_video(3);
+    drop(s);
+    let s = DvripState::persistent(file.clone());
+    assert!(!s.works(3) && s.works(5), "a channel that stopped working is forgotten for good");
+
+    std::fs::write(&file, "not json").unwrap();
+    assert!(!DvripState::persistent(file).works(5), "a damaged file is ignored");
+}

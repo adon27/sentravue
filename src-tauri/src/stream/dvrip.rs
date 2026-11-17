@@ -83,6 +83,9 @@ pub struct DvripState {
     /// Channels for which the private protocol gave no video (an empty
     /// recorder channel answers the request but sends nothing), with when.
     no_video: Mutex<HashMap<i64, Instant>>,
+    /// Where [`DvripState::works`] is kept across restarts; without it a
+    /// channel would wait for two RTSP time-outs again after every start.
+    file: Option<std::path::PathBuf>,
 }
 
 /// How long a channel that gave no video over the private protocol is not
@@ -95,13 +98,50 @@ impl DvripState {
         self.works.lock().unwrap_or_else(|e| e.into_inner()).contains(&channel_id)
     }
 
+    /// State that keeps the channels using the private protocol in `file`
+    /// (a JSON list of channel ids), read now and written on each change.
+    pub fn persistent(file: std::path::PathBuf) -> DvripState {
+        let works: HashSet<i64> = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Vec<i64>>(&t).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        if !works.is_empty() {
+            tracing::info!(channels = works.len(), "channels that use the private protocol first, from the last run");
+        }
+        DvripState { works: Mutex::new(works), file: Some(file), ..Default::default() }
+    }
+
+    fn save(&self, works: &HashSet<i64>) {
+        let Some(file) = &self.file else { return };
+        let mut ids: Vec<i64> = works.iter().copied().collect();
+        ids.sort_unstable();
+        let tmp = file.with_extension("json.tmp");
+        let written = serde_json::to_string(&ids)
+            .map_err(std::io::Error::other)
+            .and_then(|text| std::fs::write(&tmp, text))
+            .and_then(|_| std::fs::rename(&tmp, file));
+        if let Err(e) = written {
+            tracing::warn!(error = %e, file = %file.display(), "could not save the private-protocol channel list");
+        }
+    }
+
     pub fn remember(&self, channel_id: i64) {
-        self.works.lock().unwrap_or_else(|e| e.into_inner()).insert(channel_id);
+        {
+            let mut works = self.works.lock().unwrap_or_else(|e| e.into_inner());
+            if works.insert(channel_id) {
+                self.save(&works);
+            }
+        }
         self.no_video.lock().unwrap_or_else(|e| e.into_inner()).remove(&channel_id);
     }
 
     pub fn forget(&self, channel_id: i64) {
-        self.works.lock().unwrap_or_else(|e| e.into_inner()).remove(&channel_id);
+        let mut works = self.works.lock().unwrap_or_else(|e| e.into_inner());
+        if works.remove(&channel_id) {
+            self.save(&works);
+        }
     }
 
     /// Records that the private protocol gave no video for `channel_id`.

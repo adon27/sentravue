@@ -502,6 +502,7 @@ impl Core {
         let config = EngineConfig {
             max_viewers: settings::get_i64(&db, settings::MAX_VIEWERS).await? as usize,
             max_connecting: settings::get_i64(&db, settings::MAX_CONNECTING).await? as usize,
+            dvrip_memory: Some(paths.data_dir.join("dvrip-channels.json")),
             ..EngineConfig::default()
         };
         let streams = StreamManager::with_playbacks(config, resolver, playbacks);

@@ -575,6 +575,9 @@ mod tests {
         let mut input = dahua(port);
         input.username = "admin".into();
         input.password = Some("pw".into());
+        // Disabled, so the background supervisor (first pass after 3 s, and
+        // a loaded test run can take longer) never adds its own requests.
+        input.enabled = false;
         let d = repo::create_device(&core.db, input).await.unwrap();
         let first = check(&core, &d).await;
         assert_eq!(first.status, "online", "{}", first.detail);

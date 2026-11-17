@@ -199,6 +199,17 @@ impl ByteStream {
         (200..300).contains(&self.status)
     }
 
+    /// The start of the body of a refused request, for the log: one line,
+    /// at most `max` characters, empty when nothing arrives within 2 s.
+    pub async fn snippet(mut self, max: usize) -> String {
+        let Ok(Ok(Some(bytes))) = tokio::time::timeout(Duration::from_secs(2), self.resp.chunk()).await else {
+            return String::new();
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let one_line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        one_line.chars().take(max).collect()
+    }
+
     /// The next chunk, `None` at the end of the stream. Silence longer than
     /// `idle` is an error: the device or the network has gone away.
     pub async fn next_chunk(&mut self, idle: Duration) -> AppResult<Option<bytes::Bytes>> {
@@ -381,8 +392,12 @@ pub mod testserver {
                         return;
                     }
                     if req_path != path {
+                        // As a Dahua recorder answers a request it does not take.
                         let _ = sock
-                            .write_all(b"HTTP/1.1 404 X\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found")
+                            .write_all(
+                                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 20\r\nConnection: close\r\n\r\n\
+                                  Error\r\nBad Request!\r\n",
+                            )
                             .await;
                         return;
                     }

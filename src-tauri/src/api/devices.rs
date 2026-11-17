@@ -1529,6 +1529,9 @@ pub(crate) mod tests {
         let port = crate::devices::drivers::http::testserver::start(vec![], None).await;
         let mut dev = input("Wrong box", "127.0.0.1", "dahua");
         dev.http_port = port as i64;
+        // Disabled, so the import and health check that adding a device
+        // starts in the background cannot overwrite the status under test.
+        dev.enabled = false;
         let d = create_device(&f.core, t, dev).await.unwrap();
         assert!(import_from_device(&f.core, d.id).await.is_err());
         let d = repo::get_device(&f.core.db, d.id).await.unwrap();

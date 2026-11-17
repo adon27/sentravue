@@ -293,6 +293,44 @@ async fn quiet_dahua_stream_without_heartbeats_is_kept_open() {
     assert_eq!(core.device_events.status_of(d.id).unwrap().state, "connected");
 }
 
+/// A recorder that answers the full request with 400 is asked without the
+/// heartbeat parameter next, and its alarms arrive; the log says what the
+/// recorder replied.
+#[tokio::test]
+async fn dahua_recorder_refusing_the_heartbeat_form_is_asked_plainly() {
+    let (core, _dir) = core().await;
+    let script = Script {
+        content_type: "multipart/x-mixed-replace; boundary=myboundary",
+        chunks: vec![(0, dahua_part("Code=VideoBlind;action=Start;index=0"))],
+        hold_open: true,
+    };
+    let (port, _) = testserver::start_streaming(DAHUA_PATH_PLAIN, None, script).await;
+    let d = repo::create_device(&core.db, device("dahua", port)).await.unwrap();
+    let ch = add_channel(&core, d.id, 1, "Gate").await;
+    core.device_events.sync(&core).await.unwrap();
+    let got = wait_for(&core, 1).await;
+    assert_eq!(got.len(), 1, "alarms arrive over the plain form");
+    assert_eq!((got[0].kind.as_str(), got[0].channel_id), (kind::TAMPER, Some(ch)));
+}
+
+#[tokio::test]
+async fn refused_alarm_request_reports_what_the_recorder_said() {
+    let script = Script { content_type: "text/plain", chunks: vec![], hold_open: false };
+    let (port, _) = testserver::start_streaming("/elsewhere", None, script).await;
+    let (core, _dir) = core().await;
+    let d = repo::create_device(&core.db, device("dahua", port)).await.unwrap();
+    core.device_events.sync(&core).await.unwrap();
+    let mut detail = String::new();
+    for _ in 0..60 {
+        if let Some(s) = core.device_events.status_of(d.id).filter(|s| s.state == "waiting") {
+            detail = s.detail;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(detail.contains("HTTP 400") && detail.contains("Bad Request!"), "{detail}");
+}
+
 /// Once a stream has sent a heartbeat, silence still means it is dead.
 #[tokio::test]
 async fn dahua_stream_that_stops_its_heartbeats_is_reopened() {

@@ -47,6 +47,9 @@ use crate::events::{kind, EventEngine, NewEvent};
 use crate::settings;
 
 pub const DAHUA_PATH: &str = "/cgi-bin/eventManager.cgi?action=attach&codes=[All]&heartbeat=5";
+/// The same subscription without the heartbeat parameter, tried after a
+/// recorder answers the full form with HTTP 400.
+pub const DAHUA_PATH_PLAIN: &str = "/cgi-bin/eventManager.cgi?action=attach&codes=[All]";
 pub const HIKVISION_PATH: &str = "/ISAPI/Event/notification/alertStream";
 
 /// Timings, adjustable for tests.
@@ -289,6 +292,8 @@ fn set_status(status: &StatusMap, device_id: i64, state: &'static str, detail: i
 async fn run_device(core: Weak<Core>, device_id: i64, timing: Timing, status: StatusMap) {
     let mut failures = 0u32;
     let mut dedup = Dedup::new(timing.dedup_window);
+    // Dahua: request without the heartbeat parameter (after a 400).
+    let mut plain = false;
     loop {
         let Some(c) = core.upgrade() else { return };
         let (db, events) = (c.db.clone(), c.events.clone());
@@ -316,7 +321,7 @@ async fn run_device(core: Weak<Core>, device_id: i64, timing: Timing, status: St
         set_status(&status, device_id, "connecting", "");
         let started = Instant::now();
         let ctx = Ctx { db: &db, events: &events, device: &device, status: &status };
-        let err = match subscribe(&ctx, &timing, &mut dedup).await {
+        let err = match subscribe(&ctx, &timing, &mut dedup, &mut plain).await {
             Ok(never) => match never {},
             Err(e) => e,
         };
@@ -374,19 +379,29 @@ struct Ctx<'a> {
 }
 
 /// Opens the stream and records alarms until it fails.
-async fn subscribe(ctx: &Ctx<'_>, timing: &Timing, dedup: &mut Dedup) -> AppResult<Never> {
+async fn subscribe(ctx: &Ctx<'_>, timing: &Timing, dedup: &mut Dedup, plain: &mut bool) -> AppResult<Never> {
     let device = ctx.device;
     let creds = repo::credentials(ctx.db, device.id).await?;
     let (path, idle) = match device.driver.as_str() {
+        "dahua" if *plain => (DAHUA_PATH_PLAIN, timing.idle_dahua),
         "dahua" => (DAHUA_PATH, timing.idle_dahua),
         "hikvision" => (HIKVISION_PATH, timing.idle_hikvision),
         other => return Err(AppError::Unsupported(format!("no alarm stream for '{other}' devices"))),
     };
     let http = DeviceHttp::streaming(&creds, timing.connect_timeout)?;
-    let mut stream = http.get_stream(path, timing.header_timeout).await?;
+    let stream = http.get_stream(path, timing.header_timeout).await?;
     if !stream.ok() {
-        return Err(AppError::Device(format!("the recorder did not open the alarm stream (HTTP {})", stream.status)));
+        let status = stream.status;
+        let said = stream.snippet(160).await;
+        // A Dahua recorder that rejects the request (400) gets the other
+        // form next time: some firmware refuses the heartbeat parameter.
+        if status == 400 && device.driver == "dahua" {
+            *plain = !*plain;
+        }
+        let said = if said.is_empty() { String::new() } else { format!(": \"{said}\"") };
+        return Err(AppError::Device(format!("the recorder did not open the alarm stream (HTTP {status}){said}")));
     }
+    let mut stream = stream;
     let hik = device.driver == "hikvision";
     // Older Dahua firmware never sends a heartbeat; until one arrives the
     // stream may be quiet for long stretches.

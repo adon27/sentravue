@@ -26,6 +26,9 @@ pub struct EngineConfig {
     /// layouts without reconnecting).
     pub linger: Duration,
     pub ticket_ttl: Duration,
+    /// File that keeps the channels using the private protocol (port 37777)
+    /// across restarts; `None` keeps them in memory only.
+    pub dvrip_memory: Option<std::path::PathBuf>,
 }
 
 impl Default for EngineConfig {
@@ -35,6 +38,7 @@ impl Default for EngineConfig {
             max_connecting: 8,
             linger: Duration::from_secs(8),
             ticket_ttl: Duration::from_secs(30),
+            dvrip_memory: None,
         }
     }
 }
@@ -94,7 +98,10 @@ impl StreamManager {
             events,
             epoch: Instant::now(),
             playbacks,
-            dvrip: Default::default(),
+            dvrip: Arc::new(match &config.dvrip_memory {
+                Some(file) => super::dvrip::DvripState::persistent(file.clone()),
+                None => super::dvrip::DvripState::default(),
+            }),
         });
         Arc::new(StreamManager {
             shared,
@@ -329,6 +336,7 @@ mod tests {
                 max_connecting: 2,
                 linger: Duration::from_millis(linger_ms),
                 ticket_ttl: Duration::from_millis(80),
+                dvrip_memory: None,
             },
             unreachable_resolver(),
         )
