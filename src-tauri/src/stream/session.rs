@@ -375,15 +375,15 @@ async fn connect_once(
         "RTSP refused this recorder channel; trying the Dahua private protocol (port {})",
         t.port
     );
-    let d = dvrip::run(
-        t,
-        &source.username,
-        &source.password,
-        &shared.dvrip,
-        shared.epoch,
-        &mut sink,
-        playing(session, shared, permit, live_at),
-    )
+    // Remembered as soon as video flows, not when the stream ends: a camera
+    // still playing when the application closes must use 37777 first next
+    // time too.
+    let dvrip_state = shared.dvrip.clone();
+    let mut on_playing = playing(session, shared, permit, live_at);
+    let d = dvrip::run(t, &source.username, &source.password, &shared.dvrip, shared.epoch, &mut sink, move || {
+        on_playing();
+        dvrip_state.remember(channel_id);
+    })
     .await;
     if live_at.is_some() {
         shared.dvrip.remember(channel_id);

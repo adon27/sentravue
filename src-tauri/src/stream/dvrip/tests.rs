@@ -543,7 +543,10 @@ async fn engine_falls_back_when_rtsp_refuses_the_credentials() {
             })
         })
     });
-    let m = StreamManager::new(EngineConfig::default(), resolver);
+    let dir = tempfile::tempdir().unwrap();
+    let memory = dir.path().join("dvrip-channels.json");
+    let m =
+        StreamManager::new(EngineConfig { dvrip_memory: Some(memory.clone()), ..EngineConfig::default() }, resolver);
     let mut sub = m.subscribe(StreamKey { channel_id: 63, profile: StreamProfile::Main, playback: 0 });
     let mut states = Vec::new();
     let mut frames = 0;
@@ -562,6 +565,8 @@ async fn engine_falls_back_when_rtsp_refuses_the_credentials() {
     assert!(states.contains(&SessionState::Live), "{states:?}");
     assert!(!states.contains(&SessionState::AuthFailed), "viewers do not see the RTSP refusal: {states:?}");
     assert_eq!(fake.seen.logins.load(Ordering::SeqCst), 1, "one login on 37777");
+    // Saved while the video still plays, so a restart goes to 37777 first.
+    assert_eq!(std::fs::read_to_string(&memory).unwrap(), "[63]");
 }
 
 /// An empty recorder channel accepts the request and sends nothing: that
