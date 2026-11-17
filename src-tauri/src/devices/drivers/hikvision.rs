@@ -252,7 +252,7 @@ pub fn replace_name(xml: &str, name: &str) -> Option<String> {
 /// renamed there: writing their settings back can disturb the NVR's link to
 /// the camera, so they are renamed in CUL VMS only.
 pub async fn rename_channel(http: &DeviceHttp, number: i64, name: &str) -> AppResult<()> {
-    if number < 1 || number > IP_CHANNEL_OFFSET {
+    if !(1..=IP_CHANNEL_OFFSET).contains(&number) {
         return Err(AppError::Unsupported(
             "IP cameras behind a Hikvision NVR are renamed in CUL VMS only; rename them on the NVR to change it there".into(),
         ));

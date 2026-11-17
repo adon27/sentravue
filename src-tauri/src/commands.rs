@@ -366,6 +366,11 @@ async fn list_device_exports(core: Ctx<'_>, token: String) -> AppResult<Vec<crat
 }
 
 #[tauri::command]
+async fn reveal_device_export(core: Ctx<'_>, token: String, id: u32) -> AppResult<()> {
+    crate::api::device_export::reveal_device_export(&core, &token, id).await
+}
+
+#[tauri::command]
 async fn cancel_device_export(core: Ctx<'_>, token: String, id: u32) -> AppResult<()> {
     crate::api::device_export::cancel_device_export(&core, &token, id).await
 }
@@ -692,6 +697,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         export_device_clip,
         list_device_exports,
         cancel_device_export,
+        reveal_device_export,
         enable_device_ntp,
         camera_tree,
         open_stream,

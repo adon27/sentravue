@@ -4,11 +4,11 @@
 // at about real time; jobs are kept by the backend until the app restarts
 // (the files stay).
 
-import { Download, X } from "lucide-react";
+import { Download, FolderOpen, X } from "lucide-react";
 import { useState } from "react";
 import { api, errorMessage, type DeviceExportJob, type StreamProfile } from "../../services/api";
 import { formatBytes, formatDuration } from "../../services/format";
-import { useApp } from "../../services/store";
+import { attempt, useApp } from "../../services/store";
 import { Button, EmptyState, Field, Modal, Notice, SegmentedControl, Status } from "../../components/ui";
 import { fromLocalInput, toLocalInput } from "./search";
 
@@ -47,7 +47,6 @@ export function ExportClipDialog({ channelId, camera, initial, onQueued, onClose
   const [start, setStart] = useState(toLocalInput(initial.start));
   const [end, setEnd] = useState(toLocalInput(initial.end));
   const [profile, setProfile] = useState<StreamProfile>("main");
-  const [speed, setSpeed] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const s = fromLocalInput(start);
@@ -62,7 +61,7 @@ export function ExportClipDialog({ channelId, camera, initial, onQueued, onClose
       const path = await askWhereToSave(suggestedClipName(camera, s, e));
       if (path === null) return; // cancelled in the dialog
       const target = path && !/\.mp4$/i.test(path) ? `${path}.mp4` : path;
-      const job = await api.exportDeviceClip(channelId, toLocalInput(s), toLocalInput(e), profile, speed, target ?? undefined);
+      const job = await api.exportDeviceClip(channelId, toLocalInput(s), toLocalInput(e), profile, 1, target ?? undefined);
       onQueued(job);
     } catch (err) {
       setError(errorMessage(err));
@@ -90,8 +89,8 @@ export function ExportClipDialog({ channelId, camera, initial, onQueued, onClose
     >
       <div className="grid gap-3">
         <p className="text-[13px] text-muted">
-          Camera <b className="font-medium text-fg">{camera}</b>. The clip is copied from the recorder into this computer's exports folder, with a report (SHA-256, camera,
-          recorder, period, clock offset, user) beside it.
+          <b className="font-medium text-fg">{camera}</b>
+          {!invalid && ` · ${formatDuration((e - s) / 1000)}`}
         </p>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Start" required>
@@ -113,22 +112,6 @@ export function ExportClipDialog({ channelId, camera, initial, onQueued, onClose
             ]}
           />
         </div>
-        <div>
-          <div className="mb-1.5 text-xs font-medium text-muted">Copy speed</div>
-          <SegmentedControl
-            label="Copy speed"
-            size="sm"
-            value={String(speed)}
-            onChange={(v) => setSpeed(Number(v))}
-            options={["1", "2", "4", "8"].map((v) => ({ id: v, label: `${v}×` }))}
-          />
-        </div>
-        {!invalid && (
-          <Notice tone="neutral">
-            At {speed}× this {formatDuration((e - s) / 1000)} clip takes about {formatDuration((e - s) / 1000 / speed)} to copy
-            {speed > 1 ? ", if the recorder supports faster copying; otherwise it runs at real time" : ""}. It continues in the background; follow it under Exports.
-          </Notice>
-        )}
         {error && <Notice tone="crit">Not started: {error}</Notice>}
       </div>
     </Modal>
@@ -187,8 +170,13 @@ export function ExportsPanel({ jobs, error, onCancel, onClose }: { jobs: DeviceE
                   </div>
                 )}
                 {j.file && j.state === "done" && (
-                  <div data-selectable className="mt-1.5 truncate font-mono text-[11px] text-faint" title={j.file}>
-                    {j.file}
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <span data-selectable className="min-w-0 flex-1 truncate font-mono text-[11px] text-faint" title={j.file}>
+                      {j.file}
+                    </span>
+                    <Button size="sm" variant="tonal" icon={<FolderOpen size={13} />} onClick={() => void attempt(() => api.revealDeviceExport(j.id))}>
+                      Open folder
+                    </Button>
                   </div>
                 )}
                 {j.message && <div className={j.state === "failed" ? "mt-1 text-xs text-crit" : "mt-1 text-xs text-warn"}>{j.message}</div>}

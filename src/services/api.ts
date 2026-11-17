@@ -895,6 +895,8 @@ export const api = {
     call<DeviceExportJob>("export_device_clip", { request: { channel_id: channelId, profile, start, end, speed, path } }),
   listDeviceExports: () => call<DeviceExportJob[]>("list_device_exports"),
   cancelDeviceExport: (id: number) => call<void>("cancel_device_export", { id }),
+  /** Opens Explorer with the exported file selected. */
+  revealDeviceExport: (id: number) => call<void>("reveal_device_export", { id }),
   syncDeviceTime: (ids: number[]) => call<TimeSyncReport>("sync_device_time", { ids }),
   enableDeviceNtp: (ids: number[], server: string, intervalMinutes?: number) =>
     call<NtpOutcome[]>("enable_device_ntp", { request: { ids, server, interval_minutes: intervalMinutes } }),

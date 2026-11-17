@@ -395,6 +395,26 @@ pub async fn list_device_exports(core: &Core, token: &str) -> AppResult<Vec<Expo
     Ok(core.exports.list().into_iter().filter(|j| may_see_job(&s, &scope, j)).collect())
 }
 
+/// Opens Explorer at a finished export with its file selected. Only a job's
+/// own file can be shown, never a path from the caller.
+pub async fn reveal_device_export(core: &Core, token: &str, id: u32) -> AppResult<()> {
+    let s = session(core, token)?;
+    super::permit(core, &s, p::EXPORT_VIDEO).await?;
+    let scope = super::channel_scope(core, &s).await?;
+    let job =
+        core.exports.get(id).filter(|j| may_see_job(&s, &scope, j)).ok_or_else(|| AppError::not_found("export"))?;
+    let file = PathBuf::from(&job.file);
+    if job.file.is_empty() || !file.exists() {
+        return Err(AppError::invalid("the exported file is no longer there"));
+    }
+    #[cfg(windows)]
+    std::process::Command::new("explorer.exe")
+        .arg(format!("/select,{}", file.display()))
+        .spawn()
+        .map_err(|e| AppError::internal(format!("Explorer could not be opened: {e}")))?;
+    Ok(())
+}
+
 pub async fn cancel_device_export(core: &Core, token: &str, id: u32) -> AppResult<()> {
     let s = session(core, token)?;
     super::permit(core, &s, p::EXPORT_VIDEO).await?;
@@ -480,20 +500,6 @@ async fn pull(
     target: Option<PathBuf>,
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<String, String> {
-    let shift = chrono::Duration::seconds(skew);
-    let playback = core.streams.playbacks().insert(PlaybackEntry {
-        channel_id: job.channel_id,
-        device_start: start + shift,
-        device_end: end + shift,
-        played: Duration::ZERO,
-        scale,
-        download: true,
-    });
-    let key = StreamKey { channel_id: job.channel_id, profile, playback };
-    let mut sub = core.streams.subscribe(key);
-    let range_secs = (end - start).num_seconds().max(1) as f64;
-    // Recorders send at normal speed; allow for reconnections.
-    let deadline = Instant::now() + Duration::from_secs_f64(range_secs * 2.0 + 120.0);
     let path = match target {
         // The chosen file; an existing one is never overwritten (an earlier
         // export may be evidence): "-2" is added instead.
@@ -508,6 +514,24 @@ async fn pull(
             unique_path(&clip_dir, &clip_name(&job.camera, start, end))
         }
     };
+    let range_secs = (end - start).num_seconds().max(1) as f64;
+    let parts = part_count((end - start).num_seconds());
+    if parts > 1 {
+        return pull_parts(core, id, job, profile, (start, end, scale), skew, path, cancel, parts).await;
+    }
+    let shift = chrono::Duration::seconds(skew);
+    let playback = core.streams.playbacks().insert(PlaybackEntry {
+        channel_id: job.channel_id,
+        device_start: start + shift,
+        device_end: end + shift,
+        played: Duration::ZERO,
+        scale,
+        download: true,
+    });
+    let key = StreamKey { channel_id: job.channel_id, profile, playback };
+    let mut sub = core.streams.subscribe(key);
+    // Recorders may send at normal speed; allow for reconnections.
+    let deadline = Instant::now() + Duration::from_secs_f64(range_secs * 2.0 + 120.0);
     let mut writer: Option<ClipWriter> = None;
     let mut config: Option<Arc<VideoConfig>> = None;
     let mut note = String::new();
@@ -586,6 +610,33 @@ async fn pull(
         return Err(e);
     }
     let (bytes, sha) = finished?;
+    let gaps = GapSummary { count: gaps.count, missing_us: gaps.missing_us, reconnects: gaps.reconnects, unverified_joints: 0 };
+    write_report(core, id, job, &path, (bytes, sha), media, note, gaps, skew, range_secs).await
+}
+
+/// Gap and joint figures for the report.
+#[derive(Debug, Default, Clone, Copy)]
+struct GapSummary {
+    count: u32,
+    missing_us: i64,
+    reconnects: u32,
+    unverified_joints: u32,
+}
+
+/// Writes the JSON report beside the clip and finishes the job record.
+#[allow(clippy::too_many_arguments)]
+async fn write_report(
+    core: &Arc<Core>,
+    id: u32,
+    job: &ExportJob,
+    path: &Path,
+    (bytes, sha): (u64, String),
+    media: f64,
+    mut note: String,
+    gaps: GapSummary,
+    skew: i64,
+    range_secs: f64,
+) -> Result<String, String> {
     if note.is_empty() && media + 2.0 < range_secs {
         note = format!("the recorder had video for {:.0} s of the {:.0} s requested", media, range_secs);
     }
@@ -594,6 +645,14 @@ async fn pull(
         let gap_note =
             format!("{} gap(s) in the video, {:.1} s missing in total", gaps.count, gaps.missing_us as f64 / 1e6);
         note = if note.is_empty() { gap_note } else { format!("{note}; {gap_note}") };
+    }
+    if gaps.unverified_joints > 0 {
+        let j = format!(
+            "{} joint(s) between the parts copied in parallel could not be matched exactly; \
+             a second or two may repeat or be missing there",
+            gaps.unverified_joints
+        );
+        note = if note.is_empty() { j } else { format!("{note}; {j}") };
     }
     if gaps.reconnects > 0 {
         let r = format!(
@@ -616,6 +675,7 @@ async fn pull(
         "media_seconds": (media * 10.0).round() / 10.0,
         "gaps": gaps.count,
         "reconnects": gaps.reconnects,
+        "unverified_joints": gaps.unverified_joints,
         "gap_seconds": (gaps.missing_us as f64 / 1e5).round() / 10.0,
         "exported_by": job.requested_by,
         "exported_at": crate::db::now(),
@@ -634,9 +694,329 @@ async fn pull(
     Ok(note)
 }
 
+// ---- parallel copy (like a download manager) ---------------------------------
+//
+// A long clip is split into parts copied at the same time over separate
+// playback connections, then joined into one MP4. The operator sees one job.
+// Each part but the last runs PART_OVERLAP_SECS into the next one. Both come
+// from the same recording on the recorder, so the next part's first key frame
+// is byte-identical to a key frame in this part's tail: finding it gives the
+// exact joint (no repeated or missing video). A joint that cannot be matched
+// is joined end to end and named in the report.
+
+/// Clips this long or longer are copied in parts.
+const PART_MIN_SECS: i64 = 10 * 60;
+/// Each part is at least this long.
+const PART_LEN_SECS: i64 = 5 * 60;
+const MAX_PARTS: i64 = 4;
+const PART_OVERLAP_SECS: i64 = 15;
+
+/// Parts for a clip of `secs` seconds (1: copied in one go).
+fn part_count(secs: i64) -> usize {
+    if secs < PART_MIN_SECS {
+        return 1;
+    }
+    (secs / PART_LEN_SECS).clamp(1, MAX_PARTS) as usize
+}
+
+/// `n` ranges covering [start, end); all but the last run on by the overlap.
+fn split_parts(start: NaiveDateTime, end: NaiveDateTime, n: usize) -> Vec<(NaiveDateTime, NaiveDateTime)> {
+    let total = (end - start).num_seconds();
+    let step = total / n as i64;
+    (0..n as i64)
+        .map(|i| {
+            let s = start + chrono::Duration::seconds(step * i);
+            let e = if i + 1 == n as i64 {
+                end
+            } else {
+                (start + chrono::Duration::seconds(step * (i + 1) + PART_OVERLAP_SECS)).min(end)
+            };
+            (s, e)
+        })
+        .collect()
+}
+
+fn hash32(data: &[u8]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&Sha256::digest(data));
+    out
+}
+
+/// One copied part: its frames in a temporary file.
+struct Part {
+    path: PathBuf,
+    config: Option<Arc<VideoConfig>>,
+    first_key: Option<[u8; 32]>,
+    first_pts: i64,
+    frames: u64,
+    gaps: GapTracker,
+}
+
+/// Temporary frame file: per frame, key (u8), pts (i64), length (u32), data.
+struct PartReader {
+    r: tokio::io::BufReader<tokio::fs::File>,
+}
+
+impl PartReader {
+    async fn open(path: &Path) -> std::io::Result<PartReader> {
+        Ok(PartReader { r: tokio::io::BufReader::new(tokio::fs::File::open(path).await?) })
+    }
+
+    async fn next(&mut self) -> std::io::Result<Option<(bool, i64, Vec<u8>)>> {
+        use tokio::io::AsyncReadExt;
+        let key = match self.r.read_u8().await {
+            Ok(k) => k != 0,
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let pts = self.r.read_i64().await?;
+        let len = self.r.read_u32().await? as usize;
+        let mut data = vec![0u8; len];
+        self.r.read_exact(&mut data).await?;
+        Ok(Some((key, pts, data)))
+    }
+}
+
+/// Copies one part into `path`; `done_us` follows its media time.
+#[allow(clippy::too_many_arguments)]
+async fn copy_part(
+    core: Arc<Core>,
+    channel_id: i64,
+    profile: StreamProfile,
+    (start, end, scale): (NaiveDateTime, NaiveDateTime, f32),
+    skew: i64,
+    path: PathBuf,
+    mut cancel: watch::Receiver<bool>,
+    done_us: Arc<std::sync::atomic::AtomicI64>,
+) -> Result<Part, String> {
+    let shift = chrono::Duration::seconds(skew);
+    let playback = core.streams.playbacks().insert(PlaybackEntry {
+        channel_id,
+        device_start: start + shift,
+        device_end: end + shift,
+        played: Duration::ZERO,
+        scale,
+        download: true,
+    });
+    let mut sub = core.streams.subscribe(StreamKey { channel_id, profile, playback });
+    let span_us = (end - start).num_seconds().max(1) * 1_000_000;
+    let deadline = Instant::now() + Duration::from_secs_f64(span_us as f64 / 1e6 * 2.0 + 120.0);
+    let file = tokio::fs::File::create(&path).await.map_err(|e| format!("cannot write a temporary file: {e}"))?;
+    let mut out = tokio::io::BufWriter::new(file);
+    let mut part = Part { path: path.clone(), config: None, first_key: None, first_pts: 0, frames: 0, gaps: GapTracker::default() };
+    let result: Result<(), String> = async {
+        loop {
+            let packet = tokio::select! {
+                _ = cancel.wait_for(|c| *c) => return Err("cancelled".to_string()),
+                _ = tokio::time::sleep_until(deadline.into()) => {
+                    return Err("the recorder did not deliver the clip in time".to_string())
+                }
+                p = sub.next() => p,
+            };
+            match packet {
+                None => break,
+                Some(Packet::Config(c)) => {
+                    if c.sample_entry.is_empty() {
+                        return Err(format!("{} video cannot be written to MP4", c.codec.label()));
+                    }
+                    if part.frames > 0 && part.config.as_ref().is_some_and(|old| old.sample_entry != c.sample_entry) {
+                        break; // the format changed: this part ends there
+                    }
+                    part.config = Some(c);
+                }
+                Some(Packet::Frame(f)) => {
+                    if part.config.is_none() || (part.frames == 0 && !f.key) {
+                        continue;
+                    }
+                    let data = f.data();
+                    if part.frames == 0 {
+                        part.first_pts = f.pts_us;
+                        part.first_key = Some(hash32(data));
+                    }
+                    part.gaps.observe(f.pts_us);
+                    let io = async {
+                        out.write_u8(f.key as u8).await?;
+                        out.write_i64(f.pts_us).await?;
+                        out.write_u32(data.len() as u32).await?;
+                        out.write_all(data).await
+                    };
+                    io.await.map_err(|e| format!("cannot write a temporary file: {e}"))?;
+                    part.frames += 1;
+                    let media = f.pts_us - part.first_pts;
+                    done_us.store(media.min(span_us), Ordering::Relaxed);
+                    if media >= span_us {
+                        break;
+                    }
+                }
+                Some(Packet::State(SessionState::Stopped)) => break,
+                Some(Packet::State(SessionState::Error(m))) => return Err(m),
+                Some(Packet::State(SessionState::AuthFailed)) => {
+                    return Err("the recorder rejected the user name or password".into())
+                }
+                Some(Packet::State(SessionState::Reconnecting(_))) => part.gaps.reconnected(),
+                Some(Packet::State(_)) => {}
+            }
+        }
+        Ok(())
+    }
+    .await;
+    drop(sub);
+    out.flush().await.map_err(|e| format!("cannot write a temporary file: {e}"))?;
+    result.map(|()| part)
+}
+
+/// Copies the clip in `n` parts at once and joins them into `path`.
+#[allow(clippy::too_many_arguments)]
+async fn pull_parts(
+    core: &Arc<Core>,
+    id: u32,
+    job: &ExportJob,
+    profile: StreamProfile,
+    (start, end, scale): (NaiveDateTime, NaiveDateTime, f32),
+    skew: i64,
+    path: PathBuf,
+    cancel: &mut watch::Receiver<bool>,
+    n: usize,
+) -> Result<String, String> {
+    let range_secs = (end - start).num_seconds().max(1) as f64;
+    let ranges = split_parts(start, end, n);
+    let total_us: i64 = ranges.iter().map(|(s, e)| (*e - *s).num_seconds() * 1_000_000).sum();
+    let done: Vec<Arc<std::sync::atomic::AtomicI64>> =
+        (0..n).map(|_| Arc::new(std::sync::atomic::AtomicI64::new(0))).collect();
+    let temp = |i: usize| path.with_extension(format!("part{i}.tmp"));
+    let mut tasks = tokio::task::JoinSet::new();
+    for (i, (s, e)) in ranges.iter().copied().enumerate() {
+        let (core, c, d, tmp, channel_id) = (core.clone(), cancel.clone(), done[i].clone(), temp(i), job.channel_id);
+        tasks.spawn(async move { (i, copy_part(core, channel_id, profile, (s, e, scale), skew, tmp, c, d).await) });
+    }
+    let mut parts: Vec<Option<Part>> = (0..n).map(|_| None).collect();
+    let mut failure: Option<String> = None;
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    loop {
+        tokio::select! {
+            r = tasks.join_next() => match r {
+                None => break,
+                Some(Ok((i, Ok(p)))) => parts[i] = Some(p),
+                Some(Ok((_, Err(e)))) => {
+                    if failure.is_none() {
+                        failure = Some(e);
+                        tasks.abort_all();
+                    }
+                }
+                Some(Err(e)) => {
+                    if failure.is_none() && !e.is_cancelled() {
+                        failure = Some(e.to_string());
+                    }
+                }
+            },
+            _ = tick.tick() => {
+                let copied: i64 = done.iter().map(|d| d.load(Ordering::Relaxed)).sum();
+                let p = (copied as f64 / total_us.max(1) as f64 * 0.95) as f32;
+                core.exports.update(id, |j| {
+                    j.progress = p.min(0.95);
+                    j.file = path.display().to_string();
+                });
+            }
+        }
+    }
+    let cleanup = || async {
+        for i in 0..n {
+            let _ = tokio::fs::remove_file(temp(i)).await;
+        }
+    };
+    if let Some(e) = failure {
+        cleanup().await;
+        return Err(e);
+    }
+    let parts: Vec<Part> = parts.into_iter().flatten().filter(|p| p.frames > 0).collect();
+    let Some(cfg) = parts.first().and_then(|p| p.config.clone()) else {
+        cleanup().await;
+        return Err("the recorder has no video in this range".into());
+    };
+    let joined = join_parts(&parts, &cfg, &path).await;
+    cleanup().await;
+    let (bytes, sha, media, mut gaps, note) = match joined {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(e);
+        }
+    };
+    for p in &parts {
+        gaps.count += p.gaps.count;
+        gaps.missing_us += p.gaps.missing_us;
+        gaps.reconnects += p.gaps.reconnects;
+    }
+    write_report(core, id, job, &path, (bytes, sha), media, note, gaps, skew, range_secs).await
+}
+
+/// Joins the parts in order at their matching key frames.
+async fn join_parts(
+    parts: &[Part],
+    cfg: &Arc<VideoConfig>,
+    path: &Path,
+) -> Result<(u64, String, f64, GapSummary, String), String> {
+    let io = |e: std::io::Error| format!("cannot write the file: {e}");
+    let mut writer = ClipWriter::create(path, cfg).await.map_err(io)?;
+    let mut gaps = GapSummary::default();
+    let mut note = String::new();
+    let mut offset = 0i64;
+    for (i, part) in parts.iter().enumerate() {
+        if part.config.as_ref().is_some_and(|c| c.sample_entry != cfg.sample_entry) {
+            note = "the stream format changed; the clip ends there".into();
+            break;
+        }
+        let next = parts.get(i + 1);
+        let mut reader = PartReader::open(&part.path).await.map_err(io)?;
+        let mut last_out: Option<i64> = None;
+        let mut spacing = 40_000i64;
+        let mut joint: Option<i64> = None;
+        while let Some((key, pts, data)) = reader.next().await.map_err(io)? {
+            let out = pts + offset;
+            if key && i > 0 && last_out.is_none() {
+                // First frame of a joined part: already placed by `offset`.
+            } else if key && next.is_some_and(|n| n.first_key == Some(hash32(&data))) {
+                joint = Some(out);
+                break;
+            }
+            if let Some(l) = last_out {
+                spacing = (out - l).clamp(1, 1_000_000);
+            }
+            last_out = Some(out);
+            writer.push(Arc::new(Frame::new(&data, out, key))).await.map_err(io)?;
+        }
+        if let Some(n) = next {
+            offset = match joint {
+                Some(at) => at - n.first_pts,
+                None => {
+                    gaps.unverified_joints += 1;
+                    last_out.unwrap_or(0) + spacing - n.first_pts
+                }
+            };
+        }
+    }
+    let media = writer.media_secs();
+    let (bytes, sha) = writer.finish().await.map_err(|e| format!("cannot finish the file: {e}"))?;
+    Ok((bytes, sha, media, gaps, note))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_clips_are_split_into_overlapping_parts() {
+        let t = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap();
+        assert_eq!(part_count(5 * 60), 1);
+        assert_eq!(part_count(9 * 60 + 59), 1);
+        assert_eq!(part_count(10 * 60), 2);
+        assert_eq!(part_count(2 * 3600), 4);
+        let parts = split_parts(t("2026-11-17 10:00:00"), t("2026-11-17 12:00:00"), 4);
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[0], (t("2026-11-17 10:00:00"), t("2026-11-17 10:30:15")));
+        assert_eq!(parts[1].0, t("2026-11-17 10:30:00"));
+        assert_eq!(parts[3], (t("2026-11-17 11:30:00"), t("2026-11-17 12:00:00")));
+    }
 
     #[test]
     fn clip_names_are_safe_and_readable() {
