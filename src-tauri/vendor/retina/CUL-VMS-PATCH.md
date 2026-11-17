@@ -36,6 +36,10 @@ playback.
   Dahua private-protocol source (`src-tauri/src/stream/dvrip.rs`) gets its
   parameter sets in-band and needs the same decoder configuration that
   RTSP video gets.
+- `src/codec/h265.rs` (`push_inner`): RTP packets whose payload is shorter
+  than a NAL header, and aggregated units of that size, are skipped instead
+  of failing with "Short NAL". Hikvision DS-7A08HQHI-K1 DVRs send them, and
+  each one ended the session (test `short_packets_are_skipped`).
 
 ## Keeping it current
 

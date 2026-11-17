@@ -117,6 +117,25 @@ fn is_due(state: Option<&DeviceState>, device: &Device, now: Instant) -> bool {
     s.next_due.is_none_or(|t| t <= now)
 }
 
+/// Signed-in health checks of a device that offers only Basic login (its
+/// password crosses the network base64-encoded at each one) are this far
+/// apart; 1,423 were sent to .63 on 17 Nov 2026 at the normal interval.
+pub const BASIC_SIGNED_IN_EVERY: Duration = Duration::from_secs(15 * 60);
+
+/// When each device last had a signed-in check (process lifetime).
+static SIGNED_IN_AT: std::sync::Mutex<Option<HashMap<i64, Instant>>> = std::sync::Mutex::new(None);
+
+fn signed_in_check_due(device_id: i64, now: Instant) -> bool {
+    let map = SIGNED_IN_AT.lock().unwrap_or_else(|e| e.into_inner());
+    map.as_ref()
+        .and_then(|m| m.get(&device_id))
+        .is_none_or(|t| now.saturating_duration_since(*t) >= BASIC_SIGNED_IN_EVERY)
+}
+
+fn note_signed_in_check(device_id: i64, now: Instant) {
+    SIGNED_IN_AT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(device_id, now);
+}
+
 /// Checks one device without changing anything.
 pub async fn check(core: &Core, device: &Device) -> Outcome {
     if drivers::supports(&device.driver) {
@@ -124,7 +143,22 @@ pub async fn check(core: &Core, device: &Device) -> Outcome {
             Ok(c) => c,
             Err(e) => return Outcome { status: "error", detail: e.to_string(), skew: None },
         };
-        return match drivers::check(&creds).await {
+        // A device that offers only Basic login gets the signed-in check
+        // every BASIC_SIGNED_IN_EVERY; in between, a connection to its HTTP
+        // port (no credentials) shows whether it is still there.
+        if drivers::http::offers_only_basic(&creds)
+            && device.status != "auth_failed"
+            && !signed_in_check_due(device.id, Instant::now())
+        {
+            return if probe_reachable(&device.host, device.http_port as u16).await {
+                Outcome { status: "online", detail: device.status_detail.clone(), skew: None }
+            } else {
+                Outcome { status: "offline", detail: "no response on the HTTP port".into(), skew: None }
+            };
+        }
+        let result = drivers::check(&creds).await;
+        note_signed_in_check(device.id, Instant::now());
+        return match result {
             Ok(skew) => Outcome::online(skew),
             Err(e) => outcome_for_error(&e),
         };
@@ -459,6 +493,37 @@ mod tests {
         let before = hits.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(pass(&core, &mut states).await.unwrap(), 0);
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), before);
+    }
+
+    /// .63 on 17 Nov 2026: a recorder that offers only Basic login got the
+    /// password base64-encoded on the wire at every health check.
+    #[tokio::test]
+    async fn basic_only_device_is_signed_in_to_every_15_minutes_only() {
+        let (core, _dir) = core().await;
+        let (port, hits) = testserver::start_counted(
+            vec![("/cgi-bin/global.cgi?action=getCurrentTime", 200, "result=2026-11-17 12:00:00\r\n")],
+            Some("basic:Device_CGI"),
+        )
+        .await;
+        let mut input = dahua(port);
+        input.username = "admin".into();
+        input.password = Some("pw".into());
+        let d = repo::create_device(&core.db, input).await.unwrap();
+        let first = check(&core, &d).await;
+        assert_eq!(first.status, "online", "{}", first.detail);
+        let signed_in = hits.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(signed_in >= 2, "challenge and Basic request");
+
+        let d = repo::get_device(&core.db, d.id).await.unwrap();
+        for _ in 0..3 {
+            assert_eq!(check(&core, &d).await.status, "online");
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), signed_in, "no request (no password) in between");
+
+        // Due again after the period.
+        note_signed_in_check(d.id, Instant::now() - BASIC_SIGNED_IN_EVERY);
+        assert_eq!(check(&core, &d).await.status, "online");
+        assert!(hits.load(std::sync::atomic::Ordering::SeqCst) > signed_in);
     }
 
     #[tokio::test]
