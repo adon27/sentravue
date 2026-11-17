@@ -440,6 +440,30 @@ impl Depacketizer {
                         access_unit.in_fu = !end;
                     }
                     (false, true) => {
+                        // CUL VMS: some Dahua recorders (seen 17 Nov 2026) send filler
+                        // data (FD_NUT, all 0xFF) as continuation fragments of an IDR
+                        // FU. Appending those bytes corrupts the key frame and the
+                        // hardware decoder rejects it, leaving the tile black. Drop a
+                        // fragment that is labelled FD and really is filler; anything
+                        // else is appended as before.
+                        let in_progress = self.nals.last().map(|n| n.hdr.unit_type());
+                        if fu_type == nal::UnitType::FdNut
+                            && in_progress.is_some_and(|t| t != nal::UnitType::FdNut)
+                            && is_filler(&payload, 3, usize::from(payload_len))
+                        {
+                            if end {
+                                let pieces = u32::try_from(self.pieces.len())
+                                    .map_err(|_| "more than u32::MAX pieces!".to_string())?;
+                                let nal = self
+                                    .nals
+                                    .last_mut()
+                                    .ok_or("nals non-empty while in fu".to_string())?;
+                                nal.next_piece_idx = pieces;
+                                access_unit.in_fu = false;
+                            } else if mark {
+                                return Err("FU has MARK and no END".into());
+                            }
+                        } else {
                         let pieces = self.add_piece(BufRange {
                             pos: payload_pos + 3,
                             len: frag_len,
@@ -463,6 +487,7 @@ impl Depacketizer {
                             access_unit.in_fu = false;
                         } else if mark {
                             return Err("FU has MARK and no END".into());
+                        }
                         }
                     }
                     (false, false) => {
@@ -1828,5 +1853,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.generic_parameters.pixel_dimensions(), (1280, 720));
+    }
+}
+
+/// True if bytes `from..len` of a packet are H.265 filler data: all 0xFF,
+/// optionally ending with the 0x80 trailing byte (ITU-T H.265 7.3.2.8).
+/// Empty fragments count as filler. Added for CUL VMS (see the FU branch).
+fn is_filler<'i, I: crate::inputs::Input<'i>>(p: &I, from: usize, len: usize) -> bool {
+    (from..len).all(|i| {
+        let b = p.byte_at(i);
+        b == 0xFF || (i + 1 == len && b == 0x80)
+    })
+}
+
+#[cfg(test)]
+mod cul_vms_filler_tests {
+    #[test]
+    fn filler_bytes_are_recognised() {
+        let f: &[u8] = &[0x4c, 0x01, 0x26, 0xff, 0xff, 0xff, 0x80];
+        assert!(super::is_filler(&f, 3, f.len()));
+        let slice: &[u8] = &[0x4c, 0x01, 0x26, 0xff, 0x12, 0xff];
+        assert!(!super::is_filler(&slice, 3, slice.len()), "real slice data is kept");
     }
 }
