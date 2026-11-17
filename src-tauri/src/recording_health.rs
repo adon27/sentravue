@@ -381,6 +381,9 @@ struct DeviceEntry {
     disk: Option<DiskReport>,
     channels: HashMap<i64, ChannelHealth>,
     reported: Reported,
+    /// `reported` was loaded from the alerts still open in the database
+    /// (after a restart), so a recovery closes them.
+    seeded: bool,
 }
 
 /// In-memory state of the check, held by [`Core`].
@@ -552,6 +555,7 @@ pub async fn pass(core: &Arc<Core>, force: bool) -> AppResult<usize> {
     }
     while let Some(joined) = tasks.join_next().await {
         let Ok((d, result)) = joined else { continue };
+        seed_reported(core, d.id).await;
         let pending = apply(core, &d, result, cfg);
         for p in pending {
             core.events
@@ -568,6 +572,49 @@ pub async fn pass(core: &Arc<Core>, force: bool) -> AppResult<usize> {
         }
     }
     Ok(checked)
+}
+
+/// Once per device after start: what is still reported (open alerts in the
+/// database), so a camera that records again, or disks that recover while
+/// CUL VMS was closed, close their alert instead of leaving it open.
+async fn seed_reported(core: &Core, device_id: i64) {
+    if core.recording_health.lock().get(&device_id).is_some_and(|e| e.seeded) {
+        return;
+    }
+    let missing: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT channel_id FROM events WHERE device_id = ? AND kind = ? AND channel_id IS NOT NULL          AND json_extract(CASE WHEN json_valid(details) THEN details ELSE '{}' END, '$.ended_at') IS NULL",
+    )
+    .bind(device_id)
+    .bind(kind::RECORDING_MISSING)
+    .fetch_all(&core.db)
+    .await
+    .unwrap_or_default();
+    let disk: Option<String> = sqlx::query_scalar(
+        "SELECT kind FROM events WHERE device_id = ? AND kind IN (?, ?, ?)          AND json_extract(CASE WHEN json_valid(details) THEN details ELSE '{}' END, '$.ended_at') IS NULL ORDER BY id DESC LIMIT 1",
+    )
+    .bind(device_id)
+    .bind(kind::RECORDER_NO_DISK)
+    .bind(kind::RECORDER_DISK_ERROR)
+    .bind(kind::RECORDER_DISK_FULL)
+    .fetch_optional(&core.db)
+    .await
+    .ok()
+    .flatten();
+    let mut state = core.recording_health.lock();
+    let entry = state.entry(device_id).or_default();
+    if entry.seeded {
+        return;
+    }
+    entry.seeded = true;
+    entry.reported.missing.extend(missing);
+    if entry.reported.disk.is_none() {
+        entry.reported.disk = match disk.as_deref() {
+            Some(k) if k == kind::RECORDER_NO_DISK => Some(DiskStatus::NoDisk),
+            Some(k) if k == kind::RECORDER_DISK_ERROR => Some(DiskStatus::Error),
+            Some(k) if k == kind::RECORDER_DISK_FULL => Some(DiskStatus::Full),
+            _ => None,
+        };
+    }
 }
 
 /// Stores one device's result and returns the events to record.

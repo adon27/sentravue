@@ -125,6 +125,12 @@ const ENDS: &[(&str, &[&str])] = &[
     (kind::RECORDER_DISK_OK, &[kind::RECORDER_DISK_ERROR, kind::RECORDER_DISK_FULL, kind::RECORDER_NO_DISK]),
 ];
 
+/// A condition that lasts until an ending event (or the recorder's own end
+/// signal) closes it: raised once per outage.
+fn is_lasting(kind: &str) -> bool {
+    kind == kind::DEVICE_VIDEO_LOSS || ENDS.iter().any(|(_, starts)| starts.contains(&kind))
+}
+
 /// "45 s", "43 min", "2 h 5 min", "3 d 4 h".
 pub fn human_duration(secs: i64) -> String {
     let s = secs.max(0);
@@ -253,6 +259,13 @@ impl EventEngine {
     pub async fn record(&self, ev: NewEvent) -> AppResult<Event> {
         let severity = if SEVERITIES.contains(&ev.severity) { ev.severity } else { "info" };
         let source = if ev.source.is_empty() { "system" } else { ev.source };
+        // One alert per outage: a condition that is already open for this
+        // device / camera (for example after a restart) is not raised again.
+        if is_lasting(ev.kind) {
+            if let Some(open) = self.open_condition(ev.device_id, ev.channel_id, ev.kind).await? {
+                return Ok(open);
+            }
+        }
         let at = now();
         let mut message = ev.message;
         let mut details = if ev.details.is_object() { ev.details } else { serde_json::json!({}) };
@@ -337,6 +350,23 @@ impl EventEngine {
             qb.build().execute(&self.db).await?;
         }
         Ok(())
+    }
+
+    /// The open (not yet ended) event of `kind` for this device / camera, if any.
+    async fn open_condition(&self, device_id: Option<i64>, channel_id: Option<i64>, kind: &str) -> AppResult<Option<Event>> {
+        let id: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(id) FROM events WHERE device_id IS ? AND channel_id IS ? AND kind = ? \
+             AND json_extract(CASE WHEN json_valid(details) THEN details ELSE '{}' END, '$.ended_at') IS NULL",
+        )
+        .bind(device_id)
+        .bind(channel_id)
+        .bind(kind)
+        .fetch_one(&self.db)
+        .await?;
+        match id {
+            Some(id) => Ok(Some(self.get(id).await?)),
+            None => Ok(None),
+        }
     }
 
     /// Kinds the operator switched off in Settings > Alerts.
@@ -548,8 +578,8 @@ mod tests {
     #[tokio::test]
     async fn acknowledgement() {
         let e = engine().await;
-        let a = e.record(ev(kind::VIDEO_LOSS, "warning", "a")).await.unwrap();
-        let b = e.record(ev(kind::VIDEO_LOSS, "critical", "b")).await.unwrap();
+        let a = e.record(ev(kind::DEVICE_EVENT, "warning", "a")).await.unwrap();
+        let b = e.record(ev(kind::DEVICE_EVENT, "critical", "b")).await.unwrap();
         let c = e.counts().await.unwrap();
         assert_eq!((c.unacknowledged, c.unacknowledged_critical, c.last_24h), (2, 1, 2));
         // No users exist in this database, so acknowledge without a user id
@@ -558,7 +588,7 @@ mod tests {
         let uid = crate::security::users::create_first_admin(&e.db, "admin", "", "first-password-1").await.unwrap();
         let acked = e.acknowledge(a.id, uid).await.unwrap();
         assert!(acked.acknowledged_at.is_some());
-        let later = e.record(ev(kind::VIDEO_LOSS, "warning", "c")).await.unwrap();
+        let later = e.record(ev(kind::DEVICE_EVENT, "warning", "c")).await.unwrap();
         assert_eq!(e.acknowledge_all(uid, b.id).await.unwrap(), 1);
         let open = e.list(&EventFilter { unacknowledged_only: true, ..Default::default() }, None).await.unwrap();
         assert_eq!(open.len(), 1);
@@ -610,6 +640,24 @@ mod tests {
         assert_eq!(e.list(&EventFilter::default(), None).await.unwrap().len(), 2);
         crate::settings::set(&e.db, crate::settings::ALERT_OFFLINE, "false").await.unwrap();
         assert_eq!(e.counts().await.unwrap().unacknowledged, 1);
+    }
+
+    #[tokio::test]
+    async fn one_alert_per_outage() {
+        let e = engine().await;
+        let first = e.record(ev(kind::DEVICE_OFFLINE, "critical", "NVR 1 is offline")).await.unwrap();
+        // Raised again (a restart, a second check): the open alert stands.
+        let again = e.record(ev(kind::DEVICE_OFFLINE, "critical", "NVR 1 is offline")).await.unwrap();
+        assert_eq!(again.id, first.id);
+        assert_eq!(e.list(&EventFilter::default(), None).await.unwrap().len(), 1);
+        // After it ends, a new outage is a new alert.
+        e.record(ev(kind::DEVICE_ONLINE, "info", "NVR 1 is back online")).await.unwrap();
+        let next = e.record(ev(kind::DEVICE_OFFLINE, "critical", "NVR 1 is offline")).await.unwrap();
+        assert_ne!(next.id, first.id);
+        // One-off events are never folded.
+        let a = e.record(ev(kind::MOTION, "info", "motion")).await.unwrap();
+        let b = e.record(ev(kind::MOTION, "info", "motion")).await.unwrap();
+        assert_ne!(a.id, b.id);
     }
 
     #[test]

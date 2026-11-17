@@ -112,9 +112,13 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
             retryDelay = RETRY_MIN;
             everLive = true;
           }
-          if (profile === "sub" && !everLive && m.state === "reconnecting" && /(404)|timed out/.test(m.message)) {
-            subFailures += 1;
-            if (subFailures === 2) subMissingRef.current?.();
+          if (profile === "sub" && !everLive && m.state === "reconnecting" && /\(404\)|timed out/.test(m.message)) {
+            // A 404 is definite (switch at once); a time-out may be a passing network problem (switch on the second).
+            subFailures += /\(404\)/.test(m.message) ? 2 : 1;
+            if (subFailures >= 2 && subFailures < 4) {
+              subFailures = 4; // once
+              subMissingRef.current?.();
+            }
           }
           if (m.state === "unsupported") unsupportedRef.current?.(m.message);
           break;

@@ -612,7 +612,7 @@ export function DevicesPage() {
                                 {place || <span className="text-faint">—</span>}
                               </td>
                             )}
-                            {show("serial") && <td className="px-3 font-mono text-[12px] whitespace-nowrap text-muted">{d.serial_number || <span className="font-sans text-faint">—</span>}</td>}
+                            {show("serial") && <td className="max-w-[150px] truncate px-3 font-mono text-[12px] whitespace-nowrap text-muted" title={d.serial_number || undefined}>{d.serial_number || <span className="font-sans text-faint">—</span>}</td>}
                             {show("clock") && (
                               <td className={cx("tabular hidden px-3 whitespace-nowrap min-[1600px]:table-cell", skew?.warn ? "text-warn" : "text-faint")} title={skew ? (skew.warn ? "Device clock differs from this computer by 30 s or more" : "Device clock offset") : "Not checked"}>
                                 {skew ? (

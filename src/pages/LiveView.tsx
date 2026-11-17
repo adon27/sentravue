@@ -797,7 +797,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
         </div>
 
         {!fullscreen && (
-          <div className="flex h-[46px] shrink-0 items-center gap-1 border-t border-line bg-surface px-2" role="toolbar" aria-label="Live view controls">
+          <div className="flex h-[46px] min-w-0 shrink-0 items-center gap-1 overflow-x-auto border-t border-line bg-surface px-2 [scrollbar-width:thin]" role="toolbar" aria-label="Live view controls">
             {!panelOpen && (
               <IconButton label="Show camera list" size="md" className="!h-8 !w-8" onClick={() => setPanelOpen(true)}>
                 <PanelLeftOpen size={17} />

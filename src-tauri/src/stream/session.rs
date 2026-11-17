@@ -47,6 +47,10 @@ pub const BACKOFF_MAX: Duration = Duration::from_secs(30);
 /// handful of failed logins.
 pub const AUTH_RETRY: Duration = Duration::from_secs(300);
 pub const ERROR_RETRY: Duration = Duration::from_secs(60);
+/// Retry interval when the device says the stream does not exist (404). The
+/// answer is definite, and each attempt is a signed-in request to a recorder
+/// that may count it, so it is not repeated every few seconds.
+pub const NOT_FOUND_RETRY: Duration = Duration::from_secs(120);
 /// A playback interrupted with less than this left is treated as ended.
 const PLAYBACK_TAIL: Duration = Duration::from_secs(2);
 /// A connection that stayed up this long resets the backoff.
@@ -248,6 +252,7 @@ pub fn after_failure(result: &Result<(), RtspError>, backoff: &mut Backoff) -> (
         Err(e @ (RtspError::Unsupported(_) | RtspError::BadAddress(_))) => {
             (SessionState::Error(e.to_string()), ERROR_RETRY)
         }
+        Err(e) if e.to_string().ends_with("(404)") => (SessionState::Reconnecting(e.to_string()), NOT_FOUND_RETRY),
         Err(e) => (SessionState::Reconnecting(e.to_string()), backoff.next_delay()),
     }
 }
@@ -363,6 +368,9 @@ mod tests {
         let (s, d) = after_failure(&Err(RtspError::Auth), &mut b);
         assert_eq!(s, SessionState::AuthFailed);
         assert_eq!(d, AUTH_RETRY, "auth failures must not be retried quickly");
+        let missing = Err(crate::stream::rtsp::RtspError::Connection("no video from this camera (404)".into()));
+        let (_, d) = after_failure(&missing, &mut b);
+        assert_eq!(d, NOT_FOUND_RETRY, "a stream the device says does not exist is not retried quickly");
         let (s, d) = after_failure(&Err(RtspError::Unsupported("x".into())), &mut b);
         assert!(matches!(s, SessionState::Error(_)));
         assert_eq!(d, ERROR_RETRY);

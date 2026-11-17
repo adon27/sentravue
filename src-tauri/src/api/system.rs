@@ -57,6 +57,8 @@ pub struct Health {
     pub version: &'static str,
 }
 
+const CHANNEL_STATUS_SQL: &str = "SELECT CASE        WHEN c.status IN ('offline', 'auth_failed', 'error') THEN 'offline'        WHEN d.status = 'online' THEN 'online'        WHEN d.status IN ('offline', 'auth_failed', 'error') THEN 'offline'        ELSE 'unknown' END AS s, COUNT(*)      FROM channels c JOIN devices d ON d.id = c.device_id      WHERE c.enabled = 1 AND d.enabled = 1 GROUP BY s";
+
 async fn status_counts(core: &Core, sql: &'static str) -> AppResult<Counts> {
     let rows: Vec<(String, i64)> = sqlx::query_as(sql).fetch_all(&core.db).await?;
     let mut c = Counts::default();
@@ -135,7 +137,10 @@ pub async fn dashboard(core: &Core, token: &str) -> AppResult<Dashboard> {
                 "SELECT status, COUNT(*) FROM devices WHERE enabled = 1 AND kind <> 'ip_camera' GROUP BY status",
             )
             .await?,
-            status_counts(core, "SELECT status, COUNT(*) FROM channels WHERE enabled = 1 GROUP BY status").await?,
+            // A camera's own status is known only once it has been shown, so it
+            // counts as online when its recorder is online and its last stream
+            // did not fail; offline when the recorder is offline or the stream failed.
+            status_counts(core, CHANNEL_STATUS_SQL).await?,
         )
     } else {
         // Scoped users get counts for their own cameras only.
@@ -265,7 +270,7 @@ mod tests {
         let d1 = dashboard(&f.core, &f.admin.token).await.unwrap();
         assert_eq!((d1.devices.total, d1.devices.offline, d1.recorders.total), (1, 1, 1));
         assert_eq!(d1.channels.total, 3);
-        assert_eq!(d1.channels.other, 3, "status unknown until a stream is opened");
+        assert_eq!(d1.channels.offline, 3, "cameras of an offline recorder count as offline");
         assert!(!d1.storage.is_empty());
     }
 

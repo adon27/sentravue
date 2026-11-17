@@ -699,10 +699,18 @@ async fn stream_event_task(core: Arc<Core>) {
             "channel status changed"
         );
         let Some((kind, severity, message)) = event else { continue };
-        if kind == kind::VIDEO_RESTORED && previous == "unknown" {
-            continue; // first connection after start is not a recovery
-        }
         let device_id = repo::get_channel(&core.db, key.channel_id).await.ok().map(|c| c.device_id);
+        if kind == kind::VIDEO_RESTORED && previous == "unknown" {
+            // The first connection after start is not reported as a recovery,
+            // but it does end a video loss still open from before the restart.
+            let now = crate::db::now();
+            if let Err(e) =
+                core.events.close_open(device_id, Some(key.channel_id), &[kind::VIDEO_LOSS, kind::STREAM_ERROR], &now).await
+            {
+                tracing::warn!(error = %e, "could not close an earlier video loss");
+            }
+            continue;
+        }
         core.events
             .record_logged(NewEvent {
                 kind,

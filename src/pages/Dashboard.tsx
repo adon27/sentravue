@@ -440,7 +440,7 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
         </div>
       )}
       <div className="grid grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <div className="grid min-w-0 content-start gap-4">
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-4">
           {/* welcome */}
           <section
             className="relative overflow-hidden rounded-xl border border-[#2a4c8f] px-8 py-6"
@@ -548,7 +548,7 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
           </div>
         </div>
 
-        <div className="grid min-w-0 content-start gap-4">
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-4">
           {/* overview */}
           <section className="rounded-xl border border-line bg-surface p-4" aria-label="System overview">
             <h2 className="mb-3 text-[17px] font-semibold">System overview</h2>
