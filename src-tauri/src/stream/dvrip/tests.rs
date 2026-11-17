@@ -189,11 +189,13 @@ struct FakeConfig {
     code: u16,
     /// Closes the connection on the classic realm request.
     netsdk_only: bool,
+    /// Accepts the video request but sends nothing (an empty channel).
+    silent: bool,
 }
 
 impl Default for FakeConfig {
     fn default() -> Self {
-        FakeConfig { version: 5, code: LOGIN_OK, netsdk_only: false }
+        FakeConfig { version: 5, code: LOGIN_OK, netsdk_only: false, silent: false }
     }
 }
 
@@ -288,7 +290,11 @@ async fn fake_connection(mut sock: TcpStream, cfg: FakeConfig, seen: Arc<Seen>) 
         CMD_SUBCONN => {
             assert_eq!(le32(&first.header, 8), SESSION, "sub-connection names the session");
             send(&mut sock, header(CMD_SUBCONN, 0), &[]).await?;
-            stream_video(&mut sock).await;
+            if cfg.silent {
+                let _ = read_packet(&mut sock).await; // until the client closes
+            } else {
+                stream_video(&mut sock).await;
+            }
             Ok(())
         }
         CMD_TEXT => {
@@ -297,7 +303,11 @@ async fn fake_connection(mut sock: TcpStream, cfg: FakeConfig, seen: Arc<Seen>) 
             assert_eq!(kv.get("ConnectionID").map(String::as_str), Some("7"));
             let reply = "TransactionID:0\r\nParameterName:Dahua.Device.Network.ControlConnection.AckSubChannel\r\nFaultCode:OK\r\n\r\n";
             send(&mut sock, header(CMD_TEXT, reply.len()), reply.as_bytes()).await?;
-            stream_video(&mut sock).await;
+            if cfg.silent {
+                let _ = read_packet(&mut sock).await; // until the client closes
+            } else {
+                stream_video(&mut sock).await;
+            }
             Ok(())
         }
         _ => Ok(()),
@@ -503,4 +513,29 @@ async fn engine_falls_back_from_rtsp_404_to_the_private_protocol() {
         "viewers do not see the 404 when the fallback plays: {states:?}"
     );
     assert_eq!(fake.seen.logins.load(Ordering::SeqCst), 1);
+}
+
+/// An empty recorder channel accepts the request and sends nothing: that
+/// is a time-out (which pauses the private protocol for the channel), not a
+/// refusal.
+#[tokio::test]
+async fn silent_channel_times_out() {
+    let fake = fake_recorder(FakeConfig { silent: true, version: 6, ..Default::default() }).await;
+    let (mut rx, t) = start(target(fake.port, 13, true), PASS, Arc::default());
+    let r = tokio::time::timeout(Duration::from_secs(20), t).await.unwrap().unwrap();
+    assert!(matches!(r, Err(RtspError::Timeout(_))), "{r:?}");
+    assert!(rx.try_recv().is_err(), "no video, no playing signal");
+    assert_eq!(fake.seen.logins.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn empty_channel_is_paused_and_cleared_when_it_plays() {
+    let s = DvripState::default();
+    s.remember(7);
+    s.note_no_video(7);
+    assert!(s.recently_empty(7) && !s.works(7), "no video: paused and not used first");
+    assert!(!s.recently_empty(8));
+    assert!(!s.recently_empty_within(7, Duration::ZERO), "the pause ends");
+    s.remember(7);
+    assert!(!s.recently_empty(7) && s.works(7));
 }

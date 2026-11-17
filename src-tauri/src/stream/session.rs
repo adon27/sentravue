@@ -315,9 +315,12 @@ async fn connect_once(
             playing(session, shared, permit, live_at),
         )
         .await;
-        if live_at.is_none() && !matches!(r, Err(RtspError::Auth)) {
+        match (&r, live_at.is_some()) {
+            (_, true) | (Err(RtspError::Auth), _) => {}
+            // The recorder accepted the request and sent nothing.
+            (Err(RtspError::Timeout(_)), false) => shared.dvrip.note_no_video(channel_id),
             // No video this time: RTSP gets the next attempt again.
-            shared.dvrip.forget(channel_id);
+            _ => shared.dvrip.forget(channel_id),
         }
         return r;
     }
@@ -329,7 +332,11 @@ async fn connect_once(
         _ => 0,
     };
     let Some(t) = target else { return r };
-    if live_at.is_some() || !wants_dvrip(&r, *rtsp_timeouts) || shared.dvrip.blocked(&t.host) {
+    if live_at.is_some()
+        || !wants_dvrip(&r, *rtsp_timeouts)
+        || shared.dvrip.blocked(&t.host)
+        || shared.dvrip.recently_empty(channel_id)
+    {
         return r;
     }
     tracing::info!(
@@ -358,7 +365,18 @@ async fn connect_once(
         // A refused login sets the longer wait.
         Err(RtspError::Auth) => d,
         Err(e) => {
-            tracing::info!(channel = channel_id, error = %e, "the private protocol gave no video either");
+            // Accepted but nothing sent (an empty recorder channel): not tried
+            // again over 37777 for a while; RTSP retries go on.
+            let empty = matches!(e, RtspError::Timeout(_));
+            if empty {
+                shared.dvrip.note_no_video(channel_id);
+            }
+            tracing::info!(
+                channel = channel_id,
+                error = %e,
+                private_protocol_paused_s = if empty { dvrip::NO_VIDEO_RETRY.as_secs() } else { 0 },
+                "the private protocol gave no video either"
+            );
             r
         }
         Ok(()) => r,

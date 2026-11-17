@@ -80,7 +80,15 @@ pub struct DvripState {
     /// One login at a time per recorder, so that a refused login stops the
     /// others before they are sent.
     login_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Channels for which the private protocol gave no video (an empty
+    /// recorder channel answers the request but sends nothing), with when.
+    no_video: Mutex<HashMap<i64, Instant>>,
 }
+
+/// How long a channel that gave no video over the private protocol is not
+/// tried over it again. Each try is a login; an empty channel would
+/// otherwise cost one at every RTSP retry (seconds apart after time-outs).
+pub const NO_VIDEO_RETRY: Duration = Duration::from_secs(600);
 
 impl DvripState {
     pub fn works(&self, channel_id: i64) -> bool {
@@ -89,10 +97,28 @@ impl DvripState {
 
     pub fn remember(&self, channel_id: i64) {
         self.works.lock().unwrap_or_else(|e| e.into_inner()).insert(channel_id);
+        self.no_video.lock().unwrap_or_else(|e| e.into_inner()).remove(&channel_id);
     }
 
     pub fn forget(&self, channel_id: i64) {
         self.works.lock().unwrap_or_else(|e| e.into_inner()).remove(&channel_id);
+    }
+
+    /// Records that the private protocol gave no video for `channel_id`.
+    pub fn note_no_video(&self, channel_id: i64) {
+        self.forget(channel_id);
+        self.no_video.lock().unwrap_or_else(|e| e.into_inner()).insert(channel_id, Instant::now());
+    }
+
+    /// True while a no-video result for `channel_id` is more recent than
+    /// [`NO_VIDEO_RETRY`].
+    pub fn recently_empty(&self, channel_id: i64) -> bool {
+        self.recently_empty_within(channel_id, NO_VIDEO_RETRY)
+    }
+
+    fn recently_empty_within(&self, channel_id: i64, window: Duration) -> bool {
+        let map = self.no_video.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&channel_id).is_some_and(|t| t.elapsed() < window)
     }
 
     /// True while a login refused by `host` is more recent than
