@@ -189,6 +189,23 @@ pub async fn check(creds: &DeviceCredentials) -> AppResult<Option<i64>> {
     Ok(Some(skew_secs(clock, chrono::Local::now().naive_local())))
 }
 
+/// Tries one user name and password with a single request. `Ok(true)`:
+/// accepted. `Ok(false)`: rejected, and the device has counted one failed
+/// login. `Err`: the device could not be asked (unreachable, timed out).
+pub async fn verify_login(creds: &DeviceCredentials, timeout: Duration) -> AppResult<bool> {
+    let path = match creds.driver.as_str() {
+        "dahua" => "/cgi-bin/magicBox.cgi?action=getDeviceType",
+        "hikvision" => "/ISAPI/System/deviceInfo",
+        other => return Err(AppError::Unsupported(format!("no vendor driver for '{other}'"))),
+    };
+    match http::DeviceHttp::new(creds, timeout)?.get(path).await {
+        // Any answer after the Digest handshake means the login was accepted.
+        Ok(_) => Ok(true),
+        Err(AppError::DeviceAuth) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Sets the device clock to this computer's local time.
 pub async fn set_time(creds: &DeviceCredentials) -> AppResult<()> {
     let http = http::DeviceHttp::new(creds, PROBE_TIMEOUT)?;

@@ -80,6 +80,16 @@ beforeEach(() => {
         });
       case "create_device":
         return Promise.reject({ code: "conflict", message: "a device with this address already exists" });
+      case "import_vendor_devices":
+        return Promise.resolve({
+          created: [dev(70, { name: "192.0.2.70" }), dev(63, { name: "192.0.2.63", enabled: false })],
+          skipped: [],
+          matches: [
+            { host: "192.0.2.70", name: "192.0.2.70", outcome: "matched", candidate: 2, detail: "password 2 accepted" },
+            { host: "192.0.2.63", name: "192.0.2.63", outcome: "no_match", candidate: null, detail: "none of the 3 passwords was accepted" },
+          ],
+          candidates_ignored: 0,
+        });
       default:
         return new Promise(() => undefined);
     }
@@ -130,6 +140,45 @@ describe("Device Manager", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit credentials of Block C NVR" }));
     const drawer = await screen.findByRole("dialog", { name: "Edit Block C NVR" });
     expect(document.activeElement).toBe(within(drawer).getByLabelText("User name"));
+  });
+
+  it("imports a SmartPSS list trying passwords in order, with password 1 required", async () => {
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Import" }));
+    const file = new File(['<DeviceManager version="2.0"></DeviceManager>'], "device_smartpss_list.xml", { type: "text/xml" });
+    const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(picker, { target: { files: [file] } });
+    });
+    await screen.findByLabelText("Password 1");
+    const importButton = () => screen.getAllByRole("button", { name: "Import" }).at(-1) as HTMLButtonElement;
+    expect(importButton().disabled).toBe(true);
+
+    // Passwords 2 and 3 are optional; without password 1 nothing is imported.
+    fireEvent.click(screen.getByRole("button", { name: "Add another password" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add another password" }));
+    fireEvent.change(screen.getByLabelText("Password 2"), { target: { value: "pw-2" } });
+    fireEvent.change(screen.getByLabelText("Password 3"), { target: { value: "pw-3" } });
+    expect(importButton().disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Password 1"), { target: { value: "pw-1" } });
+    expect(importButton().disabled).toBe(false);
+    // At most four passwords can be entered.
+    fireEvent.click(screen.getByRole("button", { name: "Add another password" }));
+    expect(screen.queryByRole("button", { name: "Add another password" })).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(importButton());
+    });
+    const call = invoke.mock.calls.find(([cmd]) => cmd === "import_vendor_devices");
+    const request = (call?.[1] as { request: Record<string, unknown> }).request;
+    expect(request.password).toBe("pw-1");
+    expect(request.candidates).toEqual([{ password: "pw-2" }, { password: "pw-3" }]);
+
+    // The result names the password each recorder took, never the password itself.
+    const results = await screen.findByRole("list", { name: "Password results" });
+    expect(within(results).getByText("Password 2")).toBeTruthy();
+    expect(within(results).getByText("No password worked: enter it on the device")).toBeTruthy();
+    expect(results.textContent).not.toContain("pw-");
   });
 
   it("filters by status from the header", async () => {

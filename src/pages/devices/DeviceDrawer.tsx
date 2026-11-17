@@ -5,10 +5,10 @@
 
 import { CheckCircle2, FileUp, MapPin, Plug, Plus, Trash2, Upload, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { api, errorMessage, type Device, type DeviceDriver, type DeviceGroup, type DeviceInput, type DeviceKind, type ImportResult, type TestResult, type VendorImportResult } from "../../services/api";
+import { api, errorMessage, MAX_PASSWORD_TRIES, type Device, type DeviceDriver, type DeviceGroup, type DeviceInput, type DeviceKind, type ImportResult, type TestResult, type VendorImportResult } from "../../services/api";
 import { deviceKindLabel, driverLabel } from "../../services/format";
 import { useApp } from "../../services/store";
-import { Badge, Button, Checkbox, Drawer, Field, IconButton, Input, Notice, PasswordInput, SegmentedControl, Select } from "../../components/ui";
+import { Badge, Button, Checkbox, cx, Drawer, Field, IconButton, Input, Notice, PasswordInput, SegmentedControl, Select, Status } from "../../components/ui";
 import { GroupDialog, groupOptions } from "./dialogs";
 import { validateDevice, type FormErrors } from "./model";
 
@@ -382,7 +382,8 @@ const KIND_LABEL = {
 
 function BatchImport({ groups, onImported, onClose }: { groups: DeviceGroup[]; onImported: () => void; onClose: () => void }) {
   const [file, setFile] = useState<{ name: string; size: number; text: string } | null>(null);
-  const [password, setPassword] = useState("");
+  // Password 1..4: each recorder keeps the first one it accepts.
+  const [tryPasswords, setTryPasswords] = useState<string[]>([""]);
   const [username, setUsername] = useState("admin");
   const [groupId, setGroupId] = useState<number | null>(null);
   const [overrides, setOverrides] = useState<Array<{ host: string; password: string }>>([]);
@@ -392,7 +393,8 @@ function BatchImport({ groups, onImported, onClose }: { groups: DeviceGroup[]; o
   const input = useRef<HTMLInputElement>(null);
   const kind = file ? fileKind(file.name) : null;
   const vendor = kind === "smartpss" || kind === "ivms";
-  const hasPassword = password !== "" || overrides.some((o) => o.host.trim() && o.password);
+  // Password 1 is required; passwords 2 to 4 are optional.
+  const hasPassword = (tryPasswords[0] ?? "") !== "";
   const canImport = !!file && kind !== "unknown" && (!vendor || hasPassword) && !busy;
 
   const run = async () => {
@@ -405,9 +407,17 @@ function BatchImport({ groups, onImported, onClose }: { groups: DeviceGroup[]; o
       } else {
         const passwords: Record<string, string> = {};
         for (const o of overrides) if (o.host.trim() && o.password) passwords[o.host.trim()] = o.password;
+        const given = tryPasswords.filter((p) => p !== "");
         setOutcome({
           kind: "vendor",
-          result: await api.importVendorDevices({ text: file.text, password: password || null, passwords, username: username.trim() || null, group_id: groupId }),
+          result: await api.importVendorDevices({
+            text: file.text,
+            password: given[0] ?? null,
+            candidates: given.slice(1).map((p) => ({ password: p })),
+            passwords,
+            username: username.trim() || null,
+            group_id: groupId,
+          }),
         });
       }
       onImported();
@@ -419,20 +429,51 @@ function BatchImport({ groups, onImported, onClose }: { groups: DeviceGroup[]; o
   };
 
   if (outcome) {
-    const created = outcome.kind === "vendor" ? outcome.result.created.map((d) => `${d.name} · ${d.host}`) : [];
+    const matches = outcome.kind === "vendor" ? (outcome.result.matches ?? []) : [];
+    const created = outcome.kind === "vendor" && matches.length === 0 ? outcome.result.created.map((d) => `${d.name} · ${d.host}`) : [];
     const skipped = outcome.kind === "vendor" ? outcome.result.skipped : outcome.result.errors;
+    const noMatch = matches.filter((m) => m.outcome === "no_match").length;
     return (
       <div className="grid gap-3">
         {outcome.kind === "vendor" ? (
-          <Notice tone={outcome.result.created.length > 0 ? "ok" : "warn"}>
-            {outcome.result.created.length} device(s) added, {outcome.result.skipped.length} skipped. Channels are being read in the background, one recorder after another; the
-            table updates as each finishes.
+          <Notice tone={outcome.result.created.length === 0 || noMatch > 0 ? "warn" : "ok"}>
+            {outcome.result.created.length} device(s) added, {outcome.result.skipped.length} skipped.
+            {matches.length > 0 && ` ${matches.filter((m) => m.outcome === "matched").length} matched a password${noMatch > 0 ? `, ${noMatch} need their password (added disabled)` : ""}.`}{" "}
+            Channels are being read in the background, one recorder after another; the table updates as each finishes.
+            {(outcome.result.candidates_ignored ?? 0) > 0 && ` ${outcome.result.candidates_ignored} extra password(s) were not tried (at most ${MAX_PASSWORD_TRIES}).`}
           </Notice>
         ) : (
           <Notice tone={outcome.result.errors.length > 0 ? "warn" : "ok"}>
             Imported {outcome.result.devices_created} device(s) and {outcome.result.channels_created} channel(s); {outcome.result.devices_skipped} already existed. Enter the device
             passwords to connect.
           </Notice>
+        )}
+        {matches.length > 0 && (
+          <div>
+            <h3 className="mb-1 text-xs font-medium text-muted">Passwords</h3>
+            <ul aria-label="Password results" className="max-h-64 overflow-auto rounded-[10px] border border-line text-[13px]">
+              {matches.map((m) => (
+                <li key={m.host} className="flex items-center gap-2 border-b border-line px-3 py-1.5 last:border-0">
+                  <Status
+                    status={m.outcome === "matched" || m.outcome === "override" ? "complete" : m.outcome === "no_match" ? "error" : "warning"}
+                    label=""
+                  />
+                  <span className="min-w-0 flex-1 truncate">
+                    {m.name} <span className="tabular text-faint">· {m.host}</span>
+                  </span>
+                  <span className={cx("shrink-0 text-[12px]", m.outcome === "no_match" ? "text-crit" : "text-muted")}>
+                    {m.outcome === "matched"
+                      ? `Password ${m.candidate}`
+                      : m.outcome === "override"
+                        ? "Own password"
+                        : m.outcome === "no_match"
+                          ? "No password worked: enter it on the device"
+                          : `Not checked, password ${m.candidate}`}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         {created.length > 0 && (
           <div>
@@ -499,13 +540,38 @@ function BatchImport({ groups, onImported, onClose }: { groups: DeviceGroup[]; o
 
       {vendor && (
         <>
-          <Notice tone="info">Passwords are never read from the file. Enter the password the recorders use.</Notice>
-          <Field label="Password for all devices" required={overrides.length === 0}>
-            <PasswordInput value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" placeholder="Enter password" />
-          </Field>
+          <Notice tone="info">
+            Passwords are never read from the file. Enter the passwords your recorders use: each recorder is tried with them in order and keeps the first one that works.
+            At most {MAX_PASSWORD_TRIES}, so no recorder is locked out.
+          </Notice>
+          <div className="grid gap-1.5">
+            {tryPasswords.map((p, i) => (
+              <div key={i} className="grid grid-cols-[1fr_auto] items-end gap-1.5">
+                <Field label={i === 0 ? "Password 1" : `Password ${i + 1} (optional)`} required={i === 0}>
+                  <PasswordInput
+                    aria-label={`Password ${i + 1}`}
+                    value={p}
+                    onChange={(e) => setTryPasswords((all) => all.map((x, j) => (j === i ? e.target.value : x)))}
+                    autoComplete="new-password"
+                    placeholder={i === 0 ? "Most common password" : "Another password"}
+                  />
+                </Field>
+                {i > 0 && (
+                  <IconButton label={`Remove password ${i + 1}`} size="md" onClick={() => setTryPasswords((all) => all.filter((_, j) => j !== i))}>
+                    <Trash2 size={15} />
+                  </IconButton>
+                )}
+              </div>
+            ))}
+            {tryPasswords.length < MAX_PASSWORD_TRIES && (
+              <Button variant="text" size="sm" className="justify-self-start" icon={<Plus size={13} />} onClick={() => setTryPasswords((all) => [...all, ""])}>
+                Add another password
+              </Button>
+            )}
+          </div>
           <div>
             <div className="mb-1.5 flex items-center justify-between">
-              <span className="text-xs font-medium text-muted">Different password for some addresses</span>
+              <span className="text-xs font-medium text-muted">Password for a specific address (used as given, not tried)</span>
               <Button variant="text" size="sm" icon={<Plus size={13} />} onClick={() => setOverrides((o) => [...o, { host: "", password: "" }])}>
                 Add
               </Button>
@@ -542,7 +608,7 @@ function BatchImport({ groups, onImported, onClose }: { groups: DeviceGroup[]; o
       <Button variant="filled" className="!h-10" busy={busy} disabled={!canImport} icon={<Upload size={15} />} onClick={() => void run()}>
         Import
       </Button>
-      {vendor && !hasPassword && file && <span className="-mt-1 text-xs text-faint">Enter a password to import.</span>}
+      {vendor && !hasPassword && file && <span className="-mt-1 text-xs text-faint">Enter Password 1 to import.</span>}
     </div>
   );
 }

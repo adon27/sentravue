@@ -473,6 +473,7 @@ async fn call(fx: &Fx, cmd: &str, t: &str) -> AppResult<()> {
             devices::VendorImportRequest {
                 text: String::new(),
                 password: None,
+                candidates: vec![],
                 passwords: Default::default(),
                 username: None,
                 group_id: None,

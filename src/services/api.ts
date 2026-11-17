@@ -271,17 +271,37 @@ export interface ImportResult {
 export interface VendorImportRequest {
   /** SmartPSS / KVMS Pro XML export or iVMS-4200 CSV; detected by the backend. */
   text: string;
+  /** Password 1. With `candidates`, each recorder is given the first password it accepts. */
   password: string | null;
-  /** host -> password overrides */
+  /** Passwords 2, 3 and 4, tried in order after `password`. */
+  candidates?: Array<{ username?: string | null; password: string }>;
+  /** host -> password overrides, used as given (not tried). */
   passwords: Record<string, string>;
   username: string | null;
   group_id: number | null;
+}
+
+/** Most passwords tried on one recorder (recorders lock an account after about five failed logins). */
+export const MAX_PASSWORD_TRIES = 4;
+
+export interface PasswordMatch {
+  host: string;
+  name: string;
+  /** matched | no_match (added disabled, no password) | unverified (could not be checked) | override */
+  outcome: "matched" | "no_match" | "unverified" | "override";
+  /** 1-based number of the password stored, if any. */
+  candidate: number | null;
+  detail: string;
 }
 
 export interface VendorImportResult {
   created: Device[];
   /** One line per entry not added, with the reason. */
   skipped: string[];
+  /** Per-recorder password matching (empty when one password was given). */
+  matches?: PasswordMatch[];
+  /** Passwords beyond MAX_PASSWORD_TRIES, not tried. */
+  candidates_ignored?: number;
 }
 
 export interface TimeSyncOutcome {

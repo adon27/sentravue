@@ -656,10 +656,16 @@ pub async fn export_inventory(core: &Core, token: &str) -> AppResult<String> {
 pub struct VendorImportRequest {
     /// Contents of a SmartPSS XML export or an iVMS-4200 CSV list.
     pub text: String,
-    /// Password used for every device without an override.
+    /// Password used for every device without an override. With
+    /// `candidates`, it is tried first.
     #[serde(default)]
     pub password: Option<String>,
-    /// Per-address passwords, `host → password`.
+    /// Further passwords to try on every device, in order. With two or
+    /// more passwords in all, each device is given the first one it
+    /// accepts (at most [`MAX_PASSWORD_TRIES`] tries per device).
+    #[serde(default)]
+    pub candidates: Vec<CandidateLogin>,
+    /// Per-address passwords, `host → password`. Used as given, not tried.
     #[serde(default)]
     pub passwords: std::collections::HashMap<String, String>,
     /// User name for entries whose file gives none (iVMS lists).
@@ -669,30 +675,211 @@ pub struct VendorImportRequest {
     pub group_id: Option<i64>,
 }
 
+/// One user name and password to try on the imported devices.
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+pub struct CandidateLogin {
+    /// Replaces the user name from the file when set.
+    #[serde(default)]
+    pub username: Option<String>,
+    pub password: String,
+}
+
+impl std::fmt::Debug for CandidateLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CandidateLogin").field("username", &self.username).field("password", &"…").finish()
+    }
+}
+
+/// What the import did with one device's password, when it had passwords
+/// to choose from. Never contains a password.
+#[derive(Debug, Clone, Serialize)]
+pub struct PasswordMatch {
+    pub host: String,
+    pub name: String,
+    /// `matched`, `no_match` (added disabled, without a password),
+    /// `unverified` (could not be checked; a password was stored) or
+    /// `override` (password entered for this address).
+    pub outcome: &'static str,
+    /// 1-based number of the password stored, if any.
+    pub candidate: Option<usize>,
+    pub detail: String,
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct VendorImportResult {
     pub created: Vec<Device>,
     /// One line per entry not added, with the reason.
     pub skipped: Vec<String>,
+    /// Per-device result of password matching (empty with one password).
+    pub matches: Vec<PasswordMatch>,
+    /// Passwords given beyond [`MAX_PASSWORD_TRIES`], which were not tried.
+    pub candidates_ignored: usize,
+}
+
+/// Most passwords tried on one device during an import. Dahua and
+/// Hikvision lock an account after about five failed logins, so a device
+/// that accepts none of the candidates must cost fewer than that.
+pub const MAX_PASSWORD_TRIES: usize = 4;
+const _: () = assert!(MAX_PASSWORD_TRIES < 5, "must stay below the recorders' lockout threshold");
+/// Devices checked at the same time while matching passwords.
+const MATCH_CONCURRENCY: usize = 8;
+/// Wait for one login answer while matching.
+const MATCH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Result of trying the candidate passwords on one device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginMatch {
+    /// 0-based index of the accepted candidate.
+    Matched(usize),
+    /// Every candidate tried was rejected.
+    NoMatch { tried: usize },
+    /// The device could not be asked; `at` is the candidate being tried.
+    Unverified { at: usize, reason: String },
+}
+
+/// Tries candidates `0..count` in order with `try_one`, stopping at the
+/// first accepted one, after [`MAX_PASSWORD_TRIES`] rejections, or as soon
+/// as the device cannot be asked (more attempts would only spend logins).
+pub async fn match_login<F, Fut>(count: usize, mut try_one: F) -> LoginMatch
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = AppResult<bool>>,
+{
+    let count = count.min(MAX_PASSWORD_TRIES);
+    for i in 0..count {
+        match try_one(i).await {
+            Ok(true) => return LoginMatch::Matched(i),
+            Ok(false) => {}
+            Err(e) => return LoginMatch::Unverified { at: i, reason: e.to_string() },
+        }
+    }
+    LoginMatch::NoMatch { tried: count }
+}
+
+/// What to store for one device after matching: the candidate (0-based),
+/// whether the device is enabled, and the report line. `None` is a device
+/// that was not matched because its driver has no login check (ONVIF).
+fn choose(m: Option<LoginMatch>) -> (Option<usize>, bool, &'static str, String) {
+    match m {
+        Some(LoginMatch::Matched(k)) => (Some(k), true, "matched", format!("password {} accepted", k + 1)),
+        Some(LoginMatch::NoMatch { tried }) => (
+            None,
+            false,
+            "no_match",
+            format!("none of the {tried} passwords was accepted; added disabled: enter its password to enable it"),
+        ),
+        Some(LoginMatch::Unverified { at, reason }) => (
+            Some(at),
+            true,
+            "unverified",
+            format!("could not check the password ({reason}); password {} stored", at + 1),
+        ),
+        None => (Some(0), true, "unverified", "password not checked for this kind of device; password 1 stored".into()),
+    }
+}
+
+/// The candidates to try, in order: the single `password` first, then the
+/// list, without blanks or repeats.
+fn candidate_list(single: Option<&str>, list: &[CandidateLogin]) -> Vec<CandidateLogin> {
+    let first = single.filter(|p| !p.is_empty()).map(|p| CandidateLogin { username: None, password: p.to_string() });
+    let mut out: Vec<CandidateLogin> = Vec::new();
+    for c in first.into_iter().chain(list.iter().cloned()) {
+        let c = CandidateLogin { username: c.username.filter(|u| !u.trim().is_empty()), password: c.password };
+        if !c.password.is_empty() && !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Adds the devices in a SmartPSS or iVMS-4200 export. Passwords come from
-/// the request, never the file. Each new device then reads its channels
-/// in the background, as when it is added by hand; a wrong password shows
-/// as "credentials rejected" on that device.
+/// the request, never the file. Given several passwords, each device is
+/// tried with them (all devices at once, at most [`MAX_PASSWORD_TRIES`]
+/// tries each) and keeps the first it accepts; a device that accepts none
+/// is added disabled, so it is not asked again until its password is
+/// entered. Each new enabled device then reads its channels in the
+/// background, as when it is added by hand.
 pub async fn import_vendor_devices(
     core: &Core,
     token: &str,
     req: VendorImportRequest,
 ) -> AppResult<VendorImportResult> {
-    use crate::devices::vendor_import;
+    use crate::devices::{drivers, vendor_import};
+    use std::sync::Arc;
     let s = session(core, token)?;
     permit(core, &s, p::DEVICES_MANAGE).await?;
     let parsed = vendor_import::parse_any(&req.text)?;
     let mut result = VendorImportResult { skipped: parsed.skipped, ..Default::default() };
-    for v in parsed.devices {
-        let password = req.passwords.get(&v.host).cloned().or_else(|| req.password.clone());
-        let username = if v.username.is_empty() { req.username.clone().unwrap_or_default() } else { v.username };
+
+    let all = candidate_list(req.password.as_deref(), &req.candidates);
+    result.candidates_ignored = all.len().saturating_sub(MAX_PASSWORD_TRIES);
+    let candidates: Vec<CandidateLogin> = all.into_iter().take(MAX_PASSWORD_TRIES).collect();
+    // With a single password there is nothing to choose: it is stored as
+    // given, without spending a login on each device.
+    let matching = candidates.len() >= 2;
+    let fallback_user = req.username.clone().unwrap_or_default();
+    let user_for = |file_user: &str, c: Option<&CandidateLogin>| -> String {
+        c.and_then(|c| c.username.clone()).unwrap_or_else(|| {
+            if file_user.is_empty() {
+                fallback_user.clone()
+            } else {
+                file_user.to_string()
+            }
+        })
+    };
+
+    // Match passwords on all devices at once, bounded.
+    let mut found: Vec<Option<LoginMatch>> = vec![None; parsed.devices.len()];
+    if matching {
+        let limiter = Arc::new(tokio::sync::Semaphore::new(MATCH_CONCURRENCY));
+        let mut tasks = tokio::task::JoinSet::new();
+        for (i, v) in parsed.devices.iter().enumerate() {
+            if req.passwords.contains_key(&v.host) || !drivers::supports(v.driver) {
+                continue;
+            }
+            let logins: Vec<(String, String)> =
+                candidates.iter().map(|c| (user_for(&v.username, Some(c)), c.password.clone())).collect();
+            let (limiter, driver, host) = (limiter.clone(), v.driver.to_string(), v.host.clone());
+            tasks.spawn(async move {
+                let _permit = limiter.acquire_owned().await;
+                let m = match_login(logins.len(), |k| {
+                    let creds = DeviceCredentials {
+                        device_id: 0,
+                        driver: driver.clone(),
+                        host: host.clone(),
+                        http_port: 80,
+                        rtsp_port: 554,
+                        use_https: false,
+                        username: logins[k].0.clone(),
+                        password: logins[k].1.clone(),
+                        rtsp_transport: "tcp".into(),
+                    };
+                    async move { drivers::verify_login(&creds, MATCH_TIMEOUT).await }
+                })
+                .await;
+                (i, m)
+            });
+        }
+        while let Some(joined) = tasks.join_next().await {
+            if let Ok((i, m)) = joined {
+                found[i] = Some(m);
+            }
+        }
+    }
+
+    for (i, v) in parsed.devices.into_iter().enumerate() {
+        let (username, password, enabled, report) = if let Some(p) = req.passwords.get(&v.host) {
+            let report = matching.then(|| ("override", None, "password entered for this device".to_string()));
+            (user_for(&v.username, None), Some(p.clone()), true, report)
+        } else if !matching {
+            let c = candidates.first();
+            (user_for(&v.username, c), c.map(|c| c.password.clone()), true, None)
+        } else {
+            let (k, enabled, outcome, detail) = choose(found[i].take());
+            let c = k.map(|k| &candidates[k]);
+            let report = Some((outcome, k.map(|k| k + 1), detail));
+            (user_for(&v.username, c.or(candidates.first())), c.map(|c| c.password.clone()), enabled, report)
+        };
         let input = DeviceInput {
             name: v.name.clone(),
             kind: v.kind.into(),
@@ -705,7 +892,7 @@ pub async fn import_vendor_devices(
             password,
             rtsp_transport: "tcp".into(),
             group_id: req.group_id,
-            enabled: true,
+            enabled,
             notes: String::new(),
             manufacturer: String::new(),
             model: String::new(),
@@ -715,22 +902,42 @@ pub async fn import_vendor_devices(
                 if !v.serial_number.is_empty() {
                     repo::set_device_identity(&core.db, d.id, "", "", "", &v.serial_number).await?;
                 }
+                if let Some((outcome, candidate, detail)) = report {
+                    result.matches.push(PasswordMatch {
+                        host: v.host.clone(),
+                        name: v.name.clone(),
+                        outcome,
+                        candidate,
+                        detail,
+                    });
+                }
                 result.created.push(d);
             }
             Err(AppError::Conflict(_)) => result.skipped.push(format!("{}: already added", v.host)),
             Err(e) => result.skipped.push(format!("{}: {e}", v.host)),
         }
     }
+    let count = |o: &str| result.matches.iter().filter(|m| m.outcome == o).count();
+    let (matched, no_match, unverified) = (count("matched"), count("no_match"), count("unverified"));
     audit_ok(
         core,
         &s,
         "device.import_vendor_list",
         "",
-        json!({ "created": result.created.len(), "skipped": result.skipped.len() }),
+        json!({
+            "created": result.created.len(),
+            "skipped": result.skipped.len(),
+            "passwords_tried": candidates.len(),
+            "matched": matched,
+            "no_match": no_match,
+            "unverified": unverified,
+        }),
     )
     .await;
     // Channel import, one device after another (imports are serialised).
-    let ids: Vec<i64> = result.created.iter().filter(|d| imports_channels(&d.driver)).map(|d| d.id).collect();
+    // Devices added disabled (no password matched) are left alone.
+    let ids: Vec<i64> =
+        result.created.iter().filter(|d| d.enabled && imports_channels(&d.driver)).map(|d| d.id).collect();
     if !ids.is_empty() {
         let core = core.self_arc();
         tokio::spawn(async move {
@@ -873,6 +1080,7 @@ pub(crate) mod tests {
         let req = VendorImportRequest {
             text: xml.into(),
             password: Some("shared-pass-1".into()),
+            candidates: vec![],
             passwords,
             username: None,
             group_id: None,
@@ -900,6 +1108,7 @@ pub(crate) mod tests {
             VendorImportRequest {
                 text: csv.into(),
                 password: Some("hik-pass-1".into()),
+                candidates: vec![],
                 passwords: Default::default(),
                 username: Some("viewer".into()),
                 group_id: None,
@@ -917,6 +1126,111 @@ pub(crate) mod tests {
         let audit = f.core.audit.list(Some("device.import_vendor_list"), None, None, None, 10, 0).await.unwrap();
         let text = serde_json::to_string(&audit).unwrap();
         assert!(!text.contains("shared-pass-1") && !text.contains("override-pass-2") && !text.contains("ENC1"));
+    }
+
+    #[tokio::test]
+    async fn password_matching_stops_at_the_first_accepted_and_never_exceeds_the_cap() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // Password 3 is the right one: three tries, then stop.
+        let calls = AtomicUsize::new(0);
+        let m = match_login(4, |k| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async move { Ok(k == 2) }
+        })
+        .await;
+        assert_eq!((m, calls.load(Ordering::SeqCst)), (LoginMatch::Matched(2), 3));
+
+        // Six passwords given, none right: only MAX_PASSWORD_TRIES logins
+        // reach the device, below the recorders' lockout of about five.
+        let calls = AtomicUsize::new(0);
+        let m = match_login(6, |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async { Ok(false) }
+        })
+        .await;
+        assert_eq!(m, LoginMatch::NoMatch { tried: MAX_PASSWORD_TRIES });
+        assert_eq!(calls.load(Ordering::SeqCst), MAX_PASSWORD_TRIES);
+
+        // Unreachable on the second try: stop, no more logins spent.
+        let calls = AtomicUsize::new(0);
+        let m = match_login(4, |k| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if k == 0 {
+                    Ok(false)
+                } else {
+                    Err(AppError::Timeout("device did not respond in time".into()))
+                }
+            }
+        })
+        .await;
+        assert!(matches!(m, LoginMatch::Unverified { at: 1, .. }), "{m:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn match_results_decide_what_is_stored() {
+        assert_eq!(choose(Some(LoginMatch::Matched(1))).0, Some(1));
+        let (k, enabled, outcome, _) = choose(Some(LoginMatch::NoMatch { tried: 4 }));
+        assert_eq!((k, enabled, outcome), (None, false, "no_match"), "no password and disabled: no further logins");
+        let (k, enabled, outcome, _) = choose(Some(LoginMatch::Unverified { at: 2, reason: "x".into() }));
+        assert_eq!((k, enabled, outcome), (Some(2), true, "unverified"));
+        assert_eq!(choose(None).0, Some(0));
+    }
+
+    #[test]
+    fn candidates_are_ordered_without_blanks_or_repeats() {
+        let c = |u: Option<&str>, p: &str| CandidateLogin { username: u.map(String::from), password: p.into() };
+        let list = vec![c(None, "pw-a"), c(Some(" "), "pw-b"), c(None, ""), c(Some("viewer"), "pw-b"), c(None, "pw-b")];
+        let out = candidate_list(Some("pw-a"), &list);
+        assert_eq!(out, vec![c(None, "pw-a"), c(None, "pw-b"), c(Some("viewer"), "pw-b")]);
+        assert!(!format!("{:?}", out[0]).contains("pw-a"), "Debug never shows a password");
+    }
+
+    #[tokio::test]
+    async fn login_check_against_recorders_spends_at_most_the_cap() {
+        use crate::devices::drivers::{self, http::testserver};
+        let creds = |port: u16, pw: &str| DeviceCredentials {
+            device_id: 0,
+            driver: "dahua".into(),
+            host: "127.0.0.1".into(),
+            http_port: port,
+            rtsp_port: 554,
+            use_https: false,
+            username: "admin".into(),
+            password: pw.into(),
+            rtsp_transport: "tcp".into(),
+        };
+        // A recorder that accepts the login.
+        let ok = testserver::start(
+            vec![("/cgi-bin/magicBox.cgi?action=getDeviceType", 200, "type=DH-XVR5108HS\r\n")],
+            Some("Login to 9Z0000SIMA00002"),
+        )
+        .await;
+        assert!(drivers::verify_login(&creds(ok, "pw"), MATCH_TIMEOUT).await.unwrap());
+
+        // A recorder that rejects every password: four candidates, and
+        // the device sees four login attempts (each a challenge plus one
+        // answer), never a fifth.
+        let (bad, hits) = testserver::start_counted(vec![], Some("reject")).await;
+        let m = match_login(6, |k| {
+            let c = creds(bad, &format!("pw-{k}"));
+            async move { drivers::verify_login(&c, MATCH_TIMEOUT).await }
+        })
+        .await;
+        assert_eq!(m, LoginMatch::NoMatch { tried: MAX_PASSWORD_TRIES });
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2 * MAX_PASSWORD_TRIES);
+
+        // Nothing listening: one try, reported as not checked.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let m = match_login(4, |k| {
+            let c = creds(port, &format!("pw-{k}"));
+            async move { drivers::verify_login(&c, MATCH_TIMEOUT).await }
+        })
+        .await;
+        assert!(matches!(m, LoginMatch::Unverified { at: 0, .. }), "{m:?}");
     }
 
     #[tokio::test]
