@@ -1,0 +1,274 @@
+//! Vendor drivers: open HTTP APIs used instead of the manufacturers'
+//! closed SDKs (see `AD-ASSETS/CUL-VMS-Handover.md`, sections 8 and 10).
+//!
+//! - Dahua recorders and cameras: CGI over HTTP with Digest
+//!   (`/cgi-bin/magicBox.cgi`, `configManager.cgi`, `global.cgi`).
+//! - Hikvision recorders and cameras: ISAPI over HTTP with Digest.
+//!
+//! A driver reads the device's identity, its channels (including cameras
+//! behind an NVR) and its clock. Live video still uses the RTSP address
+//! schemes in `devices::templates`. ONVIF stays available as a fallback
+//! for devices whose vendor API does not answer.
+
+pub mod dahua;
+pub mod hikvision;
+pub mod http;
+
+use std::time::Duration;
+
+use chrono::NaiveDateTime;
+
+use crate::devices::model::ChannelInput;
+use crate::devices::repo::DeviceCredentials;
+use crate::error::{AppError, AppResult};
+
+/// Identity as reported by the device.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceIdentity {
+    pub manufacturer: String,
+    pub model: String,
+    pub firmware: String,
+    pub serial_number: String,
+    /// Vendor's device class, e.g. Dahua "HCVR" / "NVR", Hikvision "DVR".
+    pub device_class: String,
+}
+
+/// A video channel found on the device. `number` is 1-based and is the
+/// number used in the vendor's RTSP address scheme.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundChannel {
+    pub number: i64,
+    pub name: String,
+}
+
+/// What a probe learned about a device.
+#[derive(Debug, Clone)]
+pub struct ProbeReport {
+    pub identity: DeviceIdentity,
+    pub channels: Vec<FoundChannel>,
+    /// Device local time minus this computer's local time, in seconds.
+    /// `None` when the clock could not be read.
+    pub clock_skew_secs: Option<i64>,
+}
+
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// True for drivers implemented in this module.
+pub fn supports(driver: &str) -> bool {
+    matches!(driver, "dahua" | "hikvision")
+}
+
+/// Reads identity, channels and clock through the vendor API.
+pub async fn probe(creds: &DeviceCredentials) -> AppResult<ProbeReport> {
+    let http = http::DeviceHttp::new(creds, PROBE_TIMEOUT)?;
+    let (identity, channels, clock) = match creds.driver.as_str() {
+        "dahua" => {
+            let identity = dahua::identity(&http).await?;
+            let channels = dahua::channels(&http).await?;
+            (identity, channels, dahua::clock(&http).await)
+        }
+        "hikvision" => {
+            let identity = hikvision::identity(&http).await?;
+            let channels = hikvision::channels(&http).await?;
+            (identity, channels, hikvision::clock(&http).await)
+        }
+        other => return Err(AppError::Unsupported(format!("no vendor driver for '{other}'"))),
+    };
+    if channels.is_empty() {
+        return Err(AppError::Device("the device reported no video channels".into()));
+    }
+    let clock_skew_secs = match clock {
+        Ok(device_time) => Some(skew_secs(device_time, chrono::Local::now().naive_local())),
+        Err(e) => {
+            tracing::debug!(device_id = creds.device_id, error = %e, "device clock not read");
+            None
+        }
+    };
+    Ok(ProbeReport { identity, channels, clock_skew_secs })
+}
+
+/// A stretch of recording on the recorder, in the recorder's clock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordSpan {
+    pub start: NaiveDateTime,
+    pub end: NaiveDateTime,
+    /// Recording type as the device names it ("timing", "event", "motion",
+    /// "alarm", "manual"...), lower case; empty when not reported.
+    pub kind: String,
+}
+
+/// Searches the recorder's storage for channel `n` (the number in the
+/// vendor's addressing), in the recorder's clock.
+pub async fn search_recordings(
+    creds: &DeviceCredentials,
+    n: i64,
+    from: NaiveDateTime,
+    to: NaiveDateTime,
+) -> AppResult<Vec<RecordSpan>> {
+    // A day of hourly files over a slow link can take a while.
+    let http = http::DeviceHttp::new(creds, Duration::from_secs(20))?;
+    let mut spans = match creds.driver.as_str() {
+        "dahua" => dahua::search(&http, n, from, to).await?,
+        "hikvision" => hikvision::search(&http, n, from, to).await?,
+        other => return Err(AppError::Unsupported(format!("recorder search is not available for '{other}' devices"))),
+    };
+    spans.sort_by_key(|s| s.start);
+    Ok(spans)
+}
+
+/// Health of one disk as the recorder reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskState {
+    /// Working (also idle or sleeping disks).
+    Ok,
+    /// Failed, missing from its bay, S.M.A.R.T. failure or similar.
+    Error,
+    /// Present but not formatted for recording.
+    Unformatted,
+    /// Being formatted or repaired: neither healthy nor failed.
+    Busy,
+    /// A status this code does not recognise.
+    Unknown,
+}
+
+/// One disk (or network storage) of a recorder.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DiskInfo {
+    pub name: String,
+    pub state: DiskState,
+    /// The status text as the device sent it, for the operator.
+    pub raw_state: String,
+    pub total_bytes: Option<u64>,
+    pub free_bytes: Option<u64>,
+}
+
+/// What a recorder says about its storage.
+///
+/// The requests and reply formats come from the vendors' published APIs
+/// and have NOT been run against the site's recorders yet, so parsing is
+/// tolerant: a missing field leaves a value unknown rather than failing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StorageStatus {
+    pub disks: Vec<DiskInfo>,
+    /// Whether the recorder overwrites the oldest footage when full;
+    /// `None` when the device did not say.
+    pub overwrite: Option<bool>,
+    /// False when the reply did not look like a storage report at all, so
+    /// an empty `disks` must not be read as "no disk".
+    pub recognised: bool,
+}
+
+/// Reads the recorder's disk list and health through the vendor API.
+pub async fn storage_status(creds: &DeviceCredentials) -> AppResult<StorageStatus> {
+    let http = http::DeviceHttp::new(creds, PROBE_TIMEOUT)?;
+    match creds.driver.as_str() {
+        "dahua" => dahua::storage(&http).await,
+        "hikvision" => hikvision::storage(&http).await,
+        other => Err(AppError::Unsupported(format!("disk status is not available for '{other}' devices"))),
+    }
+}
+
+/// Short timeout for routine health checks.
+pub const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Routine health check: one authenticated request that also reads the
+/// clock. Returns the skew in seconds (`None` when the device does not
+/// report its time but did accept the login).
+pub async fn check(creds: &DeviceCredentials) -> AppResult<Option<i64>> {
+    let http = http::DeviceHttp::new(creds, CHECK_TIMEOUT)?;
+    let clock = match creds.driver.as_str() {
+        "dahua" => dahua::clock(&http).await,
+        "hikvision" => match hikvision::clock(&http).await {
+            // Time not offered: device information proves the login works.
+            Err(AppError::Unsupported(_)) => return hikvision::identity(&http).await.map(|_| None),
+            other => other,
+        },
+        other => return Err(AppError::Unsupported(format!("no vendor driver for '{other}'"))),
+    }?;
+    Ok(Some(skew_secs(clock, chrono::Local::now().naive_local())))
+}
+
+/// Sets the device clock to this computer's local time.
+pub async fn set_time(creds: &DeviceCredentials) -> AppResult<()> {
+    let http = http::DeviceHttp::new(creds, PROBE_TIMEOUT)?;
+    let now = chrono::Local::now().naive_local();
+    match creds.driver.as_str() {
+        "dahua" => dahua::set_time(&http, now).await,
+        "hikvision" => hikvision::set_time(&http, now).await,
+        other => Err(AppError::Unsupported(format!("setting the time is not available for '{other}' devices"))),
+    }
+}
+
+/// Turns on NTP against `server`.
+pub async fn set_ntp(creds: &DeviceCredentials, server: &str, interval_minutes: u32) -> AppResult<()> {
+    let http = http::DeviceHttp::new(creds, PROBE_TIMEOUT)?;
+    match creds.driver.as_str() {
+        "dahua" => dahua::set_ntp(&http, server, interval_minutes).await,
+        "hikvision" => hikvision::set_ntp(&http, server, interval_minutes).await,
+        other => Err(AppError::Unsupported(format!("NTP settings are not available for '{other}' devices"))),
+    }
+}
+
+/// Device local time minus PC local time. Both are wall-clock times in
+/// their own zone; the site runs one zone (IST), so a difference is drift.
+pub fn skew_secs(device: NaiveDateTime, pc: NaiveDateTime) -> i64 {
+    (device - pc).num_seconds()
+}
+
+/// Channel records for the inventory, with stream addresses from the
+/// vendor's RTSP scheme. Names are the device's own channel titles.
+pub fn channel_inputs(creds: &DeviceCredentials, found: &[FoundChannel]) -> Vec<ChannelInput> {
+    found
+        .iter()
+        .filter_map(|c| {
+            let (main, sub) =
+                crate::devices::templates::stream_urls(&creds.driver, &creds.host, creds.rtsp_port, c.number)?;
+            Some(ChannelInput {
+                channel_number: c.number,
+                name: if c.name.trim().is_empty() { format!("Channel {:02}", c.number) } else { c.name.clone() },
+                enabled: true,
+                main_stream_url: main,
+                sub_stream_url: sub,
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skew_is_device_minus_pc() {
+        let t = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap();
+        // Hikvision .227 on 16 Nov: 13:45 when the PC read about 17:32.
+        assert_eq!(skew_secs(t("2026-11-16 13:45:00"), t("2026-11-16 17:32:00")), -(3 * 3600 + 47 * 60));
+        assert_eq!(skew_secs(t("2026-11-16 18:16:51"), t("2026-11-16 18:14:28")), 143);
+    }
+
+    #[test]
+    fn channel_inputs_use_vendor_scheme_and_default_names() {
+        let creds = DeviceCredentials {
+            device_id: 1,
+            driver: "dahua".into(),
+            host: "192.0.2.68".into(),
+            http_port: 80,
+            rtsp_port: 554,
+            use_https: false,
+            username: String::new(),
+            password: String::new(),
+            rtsp_transport: "tcp".into(),
+        };
+        let found = vec![
+            FoundChannel { number: 1, name: "  ".into() },
+            FoundChannel { number: 6, name: "MB Reception".into() },
+        ];
+        let inputs = channel_inputs(&creds, &found);
+        assert_eq!(inputs[0].name, "Channel 01");
+        assert_eq!(inputs[1].name, "MB Reception");
+        assert_eq!(inputs[1].main_stream_url, "rtsp://192.0.2.68:554/cam/realmonitor?channel=6&subtype=0");
+        assert_eq!(inputs[1].sub_stream_url, "rtsp://192.0.2.68:554/cam/realmonitor?channel=6&subtype=1");
+    }
+}

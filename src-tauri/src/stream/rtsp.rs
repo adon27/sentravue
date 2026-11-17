@@ -1,0 +1,208 @@
+//! RTSP connection for one stream: DESCRIBE / SETUP / PLAY and RTP
+//! depacketisation into complete access units.
+//!
+//! This is the only module that knows about the RTSP library.
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use futures_util::StreamExt;
+use retina::client::{
+    Credentials, InitialTimestampPolicy, PlayOptions, Session, SessionGroup, SessionOptions, SetupOptions, Transport,
+};
+use retina::codec::{CodecItem, FrameFormat, ParametersRef, VideoParameters};
+
+use super::types::{Codec, Frame, RtspTransport, StreamSource, VideoConfig};
+
+/// Why a connection ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RtspError {
+    /// The device rejected the credentials (RTSP 401 after authentication).
+    Auth,
+    /// The stream exists but cannot be handled (no video, unknown codec).
+    Unsupported(String),
+    /// The address is malformed.
+    BadAddress(String),
+    /// No data arrived within the allowed time.
+    Timeout(String),
+    /// Any other connection or protocol failure.
+    Connection(String),
+}
+
+impl std::fmt::Display for RtspError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RtspError::Auth => write!(f, "the device rejected the credentials"),
+            RtspError::Unsupported(m) => write!(f, "unsupported stream: {m}"),
+            RtspError::BadAddress(m) => write!(f, "invalid stream address: {m}"),
+            RtspError::Timeout(m) => write!(f, "timed out {m}"),
+            RtspError::Connection(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+/// Receives what the connection produces. Implemented by the stream
+/// session; a test implementation collects frames.
+pub trait Sink: Send {
+    fn on_config(&mut self, config: Arc<VideoConfig>);
+    fn on_frame(&mut self, frame: Frame, lost_packets: u16);
+}
+
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// A live stream that delivers nothing for this long is considered lost.
+pub const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn map_error(e: retina::Error) -> RtspError {
+    if e.status_code() == Some(401) {
+        return RtspError::Auth;
+    }
+    // The library's messages include connection context but never the
+    // password (its Credentials type redacts it).
+    let text = e.to_string();
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("unauthorized") || lower.contains("401") {
+        RtspError::Auth
+    } else if lower.contains("404") || lower.contains("not found") {
+        RtspError::Connection("the device reports that this stream does not exist (404)".into())
+    } else {
+        // Keep the first line only; details go to the debug log.
+        tracing::debug!(error = %text, "rtsp error detail");
+        RtspError::Connection(text.lines().next().unwrap_or("connection failed").to_string())
+    }
+}
+
+fn video_config(params: &VideoParameters, encoding: &str) -> Result<VideoConfig, RtspError> {
+    let codec = match encoding {
+        "h264" => Codec::H264,
+        "h265" => Codec::H265,
+        "jpeg" => Codec::Jpeg,
+        other => return Err(RtspError::Unsupported(format!("video codec '{other}'"))),
+    };
+    let (width, height) = params.pixel_dimensions();
+    let sample_entry = match codec {
+        Codec::Jpeg => Bytes::new(),
+        _ => params.mp4_sample_entry().build().map(Bytes::from).unwrap_or_default(),
+    };
+    Ok(VideoConfig {
+        codec,
+        codec_string: params.rfc6381_codec().to_string(),
+        width,
+        height,
+        extra_data: Bytes::copy_from_slice(params.extra_data()),
+        sample_entry,
+    })
+}
+
+async fn with_timeout<T>(
+    what: &str,
+    fut: impl std::future::Future<Output = Result<T, retina::Error>>,
+) -> Result<T, RtspError> {
+    match tokio::time::timeout(CONNECT_TIMEOUT, fut).await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(map_error(e)),
+        Err(_) => Err(RtspError::Timeout(format!("while {what}"))),
+    }
+}
+
+/// Connects and forwards frames to `sink` until the stream ends or fails.
+/// `pts_base` anchors timestamps so that they keep increasing across
+/// reconnections. `on_playing` is called once the first frame arrives.
+pub async fn run(
+    source: &StreamSource,
+    group: Arc<SessionGroup>,
+    pts_base: Instant,
+    sink: &mut dyn Sink,
+    mut on_playing: impl FnMut() + Send,
+) -> Result<(), RtspError> {
+    let url = url::Url::parse(&source.url).map_err(|_| RtspError::BadAddress("not a valid URL".into()))?;
+    if !matches!(url.scheme(), "rtsp" | "rtsps") {
+        return Err(RtspError::BadAddress("only rtsp:// addresses are supported".into()));
+    }
+    if url.scheme() == "rtsps" {
+        return Err(RtspError::Unsupported("RTSP over TLS (rtsps) is not supported yet".into()));
+    }
+    let creds = if source.username.is_empty() {
+        None
+    } else {
+        Some(Credentials { username: source.username.clone(), password: source.password.clone() })
+    };
+    let options = SessionOptions::default()
+        .creds(creds)
+        .user_agent(concat!("CUL-VMS/", env!("CARGO_PKG_VERSION")).to_string())
+        .session_group(group);
+
+    let mut session = with_timeout("connecting", Session::describe(url, options)).await?;
+
+    let (index, encoding) = session
+        .streams()
+        .iter()
+        .enumerate()
+        .find_map(|(i, s)| {
+            let enc = s.encoding_name().to_ascii_lowercase();
+            (s.media() == "video" && matches!(enc.as_str(), "h264" | "h265" | "jpeg")).then_some((i, enc))
+        })
+        .ok_or_else(|| {
+            let offered: Vec<String> =
+                session.streams().iter().map(|s| format!("{}/{}", s.media(), s.encoding_name())).collect();
+            RtspError::Unsupported(format!(
+                "no H.264, H.265 or MJPEG video (device offers: {})",
+                if offered.is_empty() { "nothing".to_string() } else { offered.join(", ") }
+            ))
+        })?;
+
+    let transport = match source.transport {
+        RtspTransport::Tcp => Transport::Tcp(Default::default()),
+        RtspTransport::Udp => Transport::Udp(Default::default()),
+    };
+    let setup = SetupOptions::default().transport(transport).frame_format(FrameFormat::MP4);
+    with_timeout("setting up the stream", session.setup(index, setup)).await?;
+
+    let mut play = PlayOptions::default()
+        .initial_timestamp(InitialTimestampPolicy::Permissive)
+        .enforce_timestamps_with_max_jump_secs(NonZeroU32::new(10).expect("non-zero"));
+    if let Some(scale) = source.scale {
+        play = play.scale(scale);
+    }
+    let playing = with_timeout("starting playback", session.play(play)).await?;
+    let mut demuxed = playing.demuxed().map_err(map_error)?;
+
+    let base_us = pts_base.elapsed().as_micros() as i64;
+    let mut have_config = false;
+    let mut announced = false;
+
+    loop {
+        let item = match tokio::time::timeout(FRAME_TIMEOUT, demuxed.next()).await {
+            Err(_) => return Err(RtspError::Timeout("waiting for video (video loss)".into())),
+            Ok(None) => return Ok(()),
+            Ok(Some(Err(e))) => return Err(map_error(e)),
+            Ok(Some(Ok(item))) => item,
+        };
+        let CodecItem::VideoFrame(frame) = item else { continue };
+        if frame.stream_id() != index {
+            continue;
+        }
+        if !have_config || frame.has_new_parameters() {
+            match demuxed.streams()[index].parameters() {
+                Some(ParametersRef::Video(params)) => {
+                    sink.on_config(Arc::new(video_config(params, &encoding)?));
+                    have_config = true;
+                }
+                // Parameters arrive in-band on some devices; frames cannot
+                // be decoded before them.
+                _ => continue,
+            }
+        }
+        if !announced {
+            announced = true;
+            on_playing();
+        }
+        let ts = frame.timestamp();
+        let clock = ts.clock_rate().get() as i64;
+        let pts_us = base_us + ts.elapsed().saturating_mul(1_000_000) / clock;
+        let key = frame.is_random_access_point();
+        let lost = frame.loss();
+        sink.on_frame(Frame::new(frame.data(), pts_us, key), lost);
+    }
+}

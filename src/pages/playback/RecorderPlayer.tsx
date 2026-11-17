@@ -1,0 +1,148 @@
+// Plays a recording stored on a recorder (NVR / DVR). The backend opens the
+// recorder's playback and serves it on the same media WebSocket format as
+// live view, so this uses the existing decoder pool (modules/video) as the
+// live tile does; nothing in the video engine changes. Seeking re-opens
+// playback at the new time.
+
+import { AlertTriangle, Loader2 } from "lucide-react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { api, errorMessage, type StreamProfile } from "../../services/api";
+import { useApp } from "../../services/store";
+import { playerPool } from "../../modules/video/pool";
+import type { FromWorker, HardwarePreference } from "../../modules/video/player.worker";
+import { toLocalInput } from "./search";
+
+export interface RecorderPlayerHandle {
+  /** Starts playing at local time `ms`, asking the recorder for `speed`. */
+  play: (ms: number, speed?: number) => void;
+  stop: () => void;
+  snapshot: () => Promise<Blob | null>;
+}
+
+export type RecorderState = "idle" | "opening" | "playing" | "ended" | "error";
+
+export const RecorderPlayer = forwardRef<
+  RecorderPlayerHandle,
+  { channelId: number; profile: StreamProfile; onState: (s: RecorderState, message: string) => void; onPosition: (ms: number | null) => void }
+>(function RecorderPlayer({ channelId, profile, onState, onPosition }, ref) {
+  const host = useRef<HTMLDivElement>(null);
+  const stream = useRef<number | null>(null);
+  const canvas = useRef<HTMLCanvasElement | null>(null);
+  const generation = useRef(0);
+  /** Start of playback and the first frame's media time (µs); position follows frame times (VID-04). */
+  const clock = useRef<{ base: number; firstPts: number | null } | null>(null);
+  const [state, setState] = useState<RecorderState>("idle");
+  const stateRef = useRef<RecorderState>("idle");
+  const [message, setMessage] = useState("");
+  const [info, setInfo] = useState("");
+  const hardware = useApp((s) => (s.settings["stream.hardware_decode"] as HardwarePreference) || "prefer-hardware");
+  const cb = useRef({ onState, onPosition });
+  cb.current = { onState, onPosition };
+
+  const report = (s: RecorderState, m = "") => {
+    stateRef.current = s;
+    setState(s);
+    setMessage(m);
+    cb.current.onState(s, m);
+  };
+
+  const close = () => {
+    if (stream.current !== null) {
+      playerPool.close(stream.current);
+      stream.current = null;
+    }
+    canvas.current?.remove();
+    canvas.current = null;
+    clock.current = null;
+  };
+
+  const play = async (ms: number, speed = 1) => {
+    const mine = ++generation.current;
+    close();
+    report("opening");
+    cb.current.onPosition(ms);
+    try {
+      const ticket = await api.openDevicePlayback(channelId, profile, toLocalInput(ms), undefined, speed);
+      if (mine !== generation.current || !host.current) return;
+      const c = document.createElement("canvas");
+      c.className = "absolute inset-0 h-full w-full object-contain";
+      host.current.appendChild(c);
+      canvas.current = c;
+      const id = playerPool.open(ticket.url, c.transferControlToOffscreen(), hardware, (m: FromWorker) => {
+        if (mine !== generation.current) return;
+        if (m.type === "state") {
+          if (m.state === "live") {
+            if (!clock.current) clock.current = { base: ms, firstPts: null };
+            report("playing");
+          } else if (m.state === "stopped") {
+            report("ended", m.code === "session_ended" ? "Playback stopped: session locked or ended." : "The end of the requested period was reached.");
+            close(); // release the decoder and its timer (FE-07)
+          } else if (m.state === "error" || m.state === "unsupported" || m.state === "auth_failed") {
+            report("error", m.message || m.state);
+            close();
+          }
+        } else if (m.type === "frame") {
+          // Position from the picture's own timestamp, so it stays right
+          // whatever speed the recorder actually plays at (VID-04).
+          const c = clock.current;
+          if (!c) return;
+          if (c.firstPts === null) c.firstPts = m.pts;
+          cb.current.onPosition(c.base + (m.pts - c.firstPts) / 1000);
+        } else if (m.type === "info") {
+          setInfo(`${m.codec} ${m.width}×${m.height}`);
+        } else if (m.type === "closed") {
+          // The media connection ended (end of period, session locked or
+          // ended, access lost): show why and release the decoder.
+          if (stateRef.current !== "ended" && stateRef.current !== "error") report("ended", m.reason);
+          close();
+        }
+      });
+      stream.current = id;
+      const dpr = window.devicePixelRatio || 1;
+      playerPool.resize(id, (host.current?.clientWidth ?? 0) * dpr, (host.current?.clientHeight ?? 0) * dpr);
+    } catch (e) {
+      if (mine === generation.current) report("error", errorMessage(e));
+    }
+  };
+
+  useImperativeHandle(ref, () => ({
+    play: (ms: number, speed?: number) => void play(ms, speed),
+    stop: () => {
+      generation.current++;
+      close();
+      report("idle");
+      cb.current.onPosition(null);
+    },
+    snapshot: () => (stream.current === null ? Promise.resolve(null) : playerPool.snapshot(stream.current)),
+  }));
+
+
+  // A different camera or stream stops playback; unmounting releases it.
+  useEffect(
+    () => () => {
+      generation.current++;
+      close();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [channelId, profile],
+  );
+
+  return (
+    <div ref={host} className="relative h-full w-full overflow-hidden bg-video">
+      {state === "opening" && (
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 text-center">
+          <Loader2 size={22} className="spin text-muted" aria-hidden />
+          <span className="text-xs text-muted">Opening the recorder's playback…</span>
+        </div>
+      )}
+      {(state === "error" || state === "ended") && message && (
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-video/80 p-4 text-center">
+          {state === "error" && <AlertTriangle size={22} className="text-crit" aria-hidden />}
+          <span className="max-w-md text-[13px] text-fg">{state === "error" ? "Playback could not be opened" : "Playback ended"}</span>
+          <span className="max-w-md text-xs text-muted">{message}</span>
+        </div>
+      )}
+      {state === "playing" && info && <span className="tabular pointer-events-none absolute right-3 top-3 z-20 rounded-md bg-black/60 px-2 py-1 text-[11px] text-white/85">{info}</span>}
+    </div>
+  );
+});

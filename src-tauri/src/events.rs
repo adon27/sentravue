@@ -1,0 +1,413 @@
+//! Event engine: persistent event history, acknowledgement and live
+//! notification of subscribers.
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
+
+use crate::db::{now, Db};
+use crate::error::{AppError, AppResult};
+
+pub const SEVERITIES: &[&str] = &["info", "warning", "critical"];
+
+pub mod kind {
+    pub const DEVICE_OFFLINE: &str = "device_offline";
+    pub const DEVICE_ONLINE: &str = "device_online";
+    pub const DEVICE_AUTH_FAILED: &str = "device_auth_failed";
+    pub const CLOCK_SKEW: &str = "clock_skew";
+    /// This computer cannot decode the cameras' video format.
+    pub const DECODER_SUPPORT: &str = "decoder_support";
+    /// The display part of the application failed and was recovered.
+    pub const APP_RECOVERED: &str = "app_recovered";
+    pub const VIDEO_LOSS: &str = "video_loss";
+    pub const VIDEO_RESTORED: &str = "video_restored";
+    pub const STREAM_ERROR: &str = "stream_error";
+    pub const STORAGE_WARNING: &str = "storage_warning";
+    pub const STORAGE_CRITICAL: &str = "storage_critical";
+    pub const RECORDING_ERROR: &str = "recording_error";
+    pub const MOTION: &str = "motion";
+    pub const DEVICE_EVENT: &str = "device_event";
+
+    // Alarms reported by the recorders themselves (see `device_events`).
+    // `motion` above is shared with them.
+    /// The recorder reports a camera input without video (distinct from
+    /// `video_loss`, which this application's own stream raises).
+    pub const DEVICE_VIDEO_LOSS: &str = "device_video_loss";
+    /// Camera covered, blinded or moved.
+    pub const TAMPER: &str = "tamper";
+    /// A wired alarm input on the recorder changed (sensor, panic button).
+    pub const ALARM_INPUT: &str = "alarm_input";
+    pub const DISK_FULL: &str = "disk_full";
+    /// Hard disk missing, failed or unformatted.
+    pub const DISK_ERROR: &str = "disk_error";
+    /// Failed logins or other unauthorised access at the recorder.
+    pub const ILLEGAL_ACCESS: &str = "illegal_access";
+    pub const IP_CONFLICT: &str = "ip_conflict";
+    /// The recorder's network link went down.
+    pub const NETWORK_DOWN: &str = "network_down";
+    /// The recorder could not record.
+    pub const RECORD_FAILURE: &str = "record_failure";
+    /// Smart event: a line (tripwire) was crossed.
+    pub const LINE_CROSS: &str = "line_cross";
+    /// Smart event: someone or something entered a guarded area.
+    pub const INTRUSION: &str = "intrusion";
+    /// Smart event: a face was detected or recognised.
+    pub const FACE: &str = "face";
+    /// The recorder refused the alarm subscription (password or the
+    /// account's rights); its alarms are paused until its settings change.
+    pub const ALARM_SUBSCRIPTION_REFUSED: &str = "alarm_subscription_refused";
+
+    // Raised by the periodic recording health check (`recording_health`),
+    // which asks each recorder what it has recorded and how its disks are,
+    // only when a state starts or ends.
+    /// A camera has nothing recorded on its recorder in the check window.
+    pub const RECORDING_MISSING: &str = "recording_missing";
+    /// A camera reported as not recording is recording again.
+    pub const RECORDING_RESTORED: &str = "recording_restored";
+    /// The recorder reports a failed or unformatted disk.
+    pub const RECORDER_DISK_ERROR: &str = "recorder_disk_error";
+    /// The recorder's disks are full (or below the free-space warning) and
+    /// it is not known to overwrite old footage.
+    pub const RECORDER_DISK_FULL: &str = "recorder_disk_full";
+    /// The recorder reports no disk at all.
+    pub const RECORDER_NO_DISK: &str = "recorder_no_disk";
+    /// A disk problem reported earlier has cleared.
+    pub const RECORDER_DISK_OK: &str = "recorder_disk_ok";
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct Event {
+    pub id: i64,
+    pub occurred_at: String,
+    pub kind: String,
+    pub severity: String,
+    pub source: String,
+    pub device_id: Option<i64>,
+    pub channel_id: Option<i64>,
+    pub message: String,
+    pub details: String,
+    pub acknowledged_by: Option<i64>,
+    pub acknowledged_at: Option<String>,
+    pub device_name: Option<String>,
+    pub channel_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NewEvent {
+    pub kind: &'static str,
+    pub severity: &'static str,
+    pub source: &'static str,
+    pub device_id: Option<i64>,
+    pub channel_id: Option<i64>,
+    pub message: String,
+    pub details: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct EventFilter {
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub severity: Option<String>,
+    #[serde(default)]
+    pub device_id: Option<i64>,
+    #[serde(default)]
+    pub channel_id: Option<i64>,
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub search: Option<String>,
+    #[serde(default)]
+    pub unacknowledged_only: bool,
+    #[serde(default)]
+    pub limit: Option<i64>,
+    #[serde(default)]
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EventCounts {
+    pub unacknowledged: i64,
+    pub unacknowledged_critical: i64,
+    pub last_24h: i64,
+}
+
+macro_rules! event_select {
+    () => {
+        "SELECT e.id, e.occurred_at, e.kind, e.severity, e.source, e.device_id, e.channel_id, \
+     e.message, e.details, e.acknowledged_by, e.acknowledged_at, \
+     d.name AS device_name, c.name AS channel_name \
+     FROM events e LEFT JOIN devices d ON d.id = e.device_id LEFT JOIN channels c ON c.id = e.channel_id"
+    };
+}
+
+pub struct EventEngine {
+    db: Db,
+    tx: broadcast::Sender<Event>,
+}
+
+impl EventEngine {
+    pub fn new(db: Db) -> Self {
+        let (tx, _) = broadcast::channel(512);
+        EventEngine { db, tx }
+    }
+
+    /// Live feed of newly recorded events.
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.tx.subscribe()
+    }
+
+    pub async fn get(&self, id: i64) -> AppResult<Event> {
+        sqlx::query_as(concat!(event_select!(), " WHERE e.id = ?"))
+            .bind(id)
+            .fetch_optional(&self.db)
+            .await?
+            .ok_or_else(|| AppError::not_found("event"))
+    }
+
+    /// Stores an event and notifies subscribers.
+    pub async fn record(&self, ev: NewEvent) -> AppResult<Event> {
+        let severity = if SEVERITIES.contains(&ev.severity) { ev.severity } else { "info" };
+        let source = if ev.source.is_empty() { "system" } else { ev.source };
+        let details = if ev.details.is_null() { "{}".to_string() } else { ev.details.to_string() };
+        let id = sqlx::query(
+            "INSERT INTO events (occurred_at, kind, severity, source, device_id, channel_id, message, details) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(now())
+        .bind(ev.kind)
+        .bind(severity)
+        .bind(source)
+        .bind(ev.device_id)
+        .bind(ev.channel_id)
+        .bind(&ev.message)
+        .bind(details)
+        .execute(&self.db)
+        .await?
+        .last_insert_rowid();
+        let event = self.get(id).await?;
+        let _ = self.tx.send(event.clone());
+        Ok(event)
+    }
+
+    /// Records an event; failures are logged because event sources (stream
+    /// and health monitors) have nobody to report an error to.
+    pub async fn record_logged(&self, ev: NewEvent) {
+        let kind = ev.kind;
+        if let Err(e) = self.record(ev).await {
+            tracing::error!(error = %e, kind, "failed to record event");
+        }
+    }
+
+    /// Lists events, newest first. `channel_scope` restricts results to
+    /// events of the given channels (plus events not tied to a channel
+    /// when `include_unscoped` is set); `None` means unrestricted.
+    pub async fn list(&self, filter: &EventFilter, channel_scope: Option<&[i64]>) -> AppResult<Vec<Event>> {
+        let mut qb = sqlx::QueryBuilder::new(concat!(event_select!(), " WHERE 1 = 1"));
+        if let Some(k) = filter.kind.as_deref().filter(|s| !s.is_empty()) {
+            qb.push(" AND e.kind = ").push_bind(k.to_string());
+        }
+        if let Some(s) = filter.severity.as_deref().filter(|s| !s.is_empty()) {
+            qb.push(" AND e.severity = ").push_bind(s.to_string());
+        }
+        if let Some(d) = filter.device_id {
+            qb.push(" AND e.device_id = ").push_bind(d);
+        }
+        if let Some(c) = filter.channel_id {
+            qb.push(" AND e.channel_id = ").push_bind(c);
+        }
+        if let Some(f) = filter.from.as_deref().filter(|s| !s.is_empty()) {
+            qb.push(" AND e.occurred_at >= ").push_bind(f.to_string());
+        }
+        if let Some(t) = filter.to.as_deref().filter(|s| !s.is_empty()) {
+            qb.push(" AND e.occurred_at <= ").push_bind(t.to_string());
+        }
+        if let Some(q) = filter.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let like = format!("%{}%", crate::security::audit::escape_like(q));
+            qb.push(" AND (e.message LIKE ")
+                .push_bind(like.clone())
+                .push(" ESCAPE '\\' OR d.name LIKE ")
+                .push_bind(like.clone())
+                .push(" ESCAPE '\\' OR c.name LIKE ")
+                .push_bind(like)
+                .push(" ESCAPE '\\')");
+        }
+        if filter.unacknowledged_only {
+            qb.push(" AND e.acknowledged_at IS NULL");
+        }
+        if let Some(scope) = channel_scope {
+            qb.push(" AND e.channel_id IN (");
+            if scope.is_empty() {
+                qb.push("NULL");
+            } else {
+                let mut sep = qb.separated(", ");
+                for id in scope {
+                    sep.push_bind(*id);
+                }
+            }
+            qb.push(")");
+        }
+        qb.push(" ORDER BY e.id DESC LIMIT ").push_bind(filter.limit.unwrap_or(200).clamp(1, 1000));
+        qb.push(" OFFSET ").push_bind(filter.offset.unwrap_or(0).max(0));
+        Ok(qb.build_query_as::<Event>().fetch_all(&self.db).await?)
+    }
+
+    pub async fn acknowledge(&self, id: i64, user_id: i64) -> AppResult<Event> {
+        let n = sqlx::query(
+            "UPDATE events SET acknowledged_by = ?, acknowledged_at = ? WHERE id = ? AND acknowledged_at IS NULL",
+        )
+        .bind(user_id)
+        .bind(now())
+        .bind(id)
+        .execute(&self.db)
+        .await?
+        .rows_affected();
+        let event = self.get(id).await?;
+        if n == 0 && event.acknowledged_at.is_none() {
+            return Err(AppError::internal("event could not be acknowledged"));
+        }
+        Ok(event)
+    }
+
+    /// Acknowledges every open event up to and including `up_to_id`, so
+    /// events that arrive while the user is looking are not swept away.
+    pub async fn acknowledge_all(&self, user_id: i64, up_to_id: i64) -> AppResult<u64> {
+        Ok(sqlx::query(
+            "UPDATE events SET acknowledged_by = ?, acknowledged_at = ? WHERE acknowledged_at IS NULL AND id <= ?",
+        )
+        .bind(user_id)
+        .bind(now())
+        .bind(up_to_id)
+        .execute(&self.db)
+        .await?
+        .rows_affected())
+    }
+
+    pub async fn counts(&self) -> AppResult<EventCounts> {
+        self.counts_scoped(None).await
+    }
+
+    /// Counts with the same camera scope as `list` (AUTHZ-03): a scoped user
+    /// counts only events of the cameras they may see.
+    pub async fn counts_scoped(&self, channel_scope: Option<&[i64]>) -> AppResult<EventCounts> {
+        let since =
+            (chrono::Utc::now() - chrono::Duration::hours(24)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let push_scope = |qb: &mut sqlx::QueryBuilder<sqlx::Sqlite>| {
+            if let Some(scope) = channel_scope {
+                qb.push(" AND channel_id IN (");
+                if scope.is_empty() {
+                    qb.push("NULL");
+                } else {
+                    let mut sep = qb.separated(", ");
+                    for id in scope {
+                        sep.push_bind(*id);
+                    }
+                }
+                qb.push(")");
+            }
+        };
+        let mut qb = sqlx::QueryBuilder::new("SELECT (SELECT COUNT(*) FROM events WHERE acknowledged_at IS NULL");
+        push_scope(&mut qb);
+        qb.push("), (SELECT COUNT(*) FROM events WHERE acknowledged_at IS NULL AND severity = 'critical'");
+        push_scope(&mut qb);
+        qb.push("), (SELECT COUNT(*) FROM events WHERE occurred_at >= ").push_bind(since);
+        push_scope(&mut qb);
+        qb.push(")");
+        let (unack, critical, day): (i64, i64, i64) = qb.build_query_as().fetch_one(&self.db).await?;
+        Ok(EventCounts { unacknowledged: unack, unacknowledged_critical: critical, last_24h: day })
+    }
+
+    /// Retention: deletes events older than `days`.
+    pub async fn purge_older_than_days(&self, days: i64) -> AppResult<u64> {
+        let cutoff = (chrono::Utc::now() - chrono::Duration::days(days.max(1)))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        Ok(sqlx::query("DELETE FROM events WHERE occurred_at < ?")
+            .bind(cutoff)
+            .execute(&self.db)
+            .await?
+            .rows_affected())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn engine() -> EventEngine {
+        EventEngine::new(crate::db::open_in_memory().await.unwrap())
+    }
+
+    fn ev(kind: &'static str, severity: &'static str, msg: &str) -> NewEvent {
+        NewEvent { kind, severity, source: "system", message: msg.into(), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn record_notifies_and_persists() {
+        let e = engine().await;
+        let mut rx = e.subscribe();
+        let stored = e.record(ev(kind::VIDEO_LOSS, "warning", "Gate camera lost video")).await.unwrap();
+        assert_eq!(rx.recv().await.unwrap().id, stored.id);
+        let all = e.list(&EventFilter::default(), None).await.unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].severity, "warning");
+    }
+
+    #[tokio::test]
+    async fn filtering_and_search() {
+        let e = engine().await;
+        e.record(ev(kind::VIDEO_LOSS, "warning", "Gate camera lost video")).await.unwrap();
+        e.record(ev(kind::DEVICE_OFFLINE, "critical", "NVR 01 offline")).await.unwrap();
+        e.record(ev(kind::DEVICE_ONLINE, "info", "100% recovered_ok")).await.unwrap();
+        let f = EventFilter { severity: Some("critical".into()), ..Default::default() };
+        assert_eq!(e.list(&f, None).await.unwrap().len(), 1);
+        let f = EventFilter { search: Some("gate".into()), ..Default::default() };
+        assert_eq!(e.list(&f, None).await.unwrap().len(), 1);
+        // LIKE wildcards in user input are literals.
+        let f = EventFilter { search: Some("%".into()), ..Default::default() };
+        assert_eq!(e.list(&f, None).await.unwrap().len(), 1);
+        let f = EventFilter { search: Some("_".into()), ..Default::default() };
+        assert_eq!(e.list(&f, None).await.unwrap().len(), 1);
+        let f = EventFilter { search: Some("' OR 1=1 --".into()), ..Default::default() };
+        assert!(e.list(&f, None).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn acknowledgement() {
+        let e = engine().await;
+        let a = e.record(ev(kind::VIDEO_LOSS, "warning", "a")).await.unwrap();
+        let b = e.record(ev(kind::VIDEO_LOSS, "critical", "b")).await.unwrap();
+        let c = e.counts().await.unwrap();
+        assert_eq!((c.unacknowledged, c.unacknowledged_critical, c.last_24h), (2, 1, 2));
+        // No users exist in this database, so acknowledge without a user id
+        // reference would violate the foreign key; create one.
+        crate::security::users::ensure_builtin_roles(&e.db).await.unwrap();
+        let uid = crate::security::users::create_first_admin(&e.db, "admin", "", "first-password-1").await.unwrap();
+        let acked = e.acknowledge(a.id, uid).await.unwrap();
+        assert!(acked.acknowledged_at.is_some());
+        let later = e.record(ev(kind::VIDEO_LOSS, "warning", "c")).await.unwrap();
+        assert_eq!(e.acknowledge_all(uid, b.id).await.unwrap(), 1);
+        let open = e.list(&EventFilter { unacknowledged_only: true, ..Default::default() }, None).await.unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].id, later.id, "newer events are not swept away");
+    }
+
+    #[tokio::test]
+    async fn channel_scope_restricts_results() {
+        let e = engine().await;
+        let t = now();
+        sqlx::query("INSERT INTO devices (id, name, kind, driver, host, created_at, updated_at) VALUES (1, 'd', 'nvr', 'rtsp', '192.0.2.1', ?1, ?1)")
+            .bind(&t).execute(&e.db).await.unwrap();
+        sqlx::query("INSERT INTO channels (id, device_id, channel_number, name, created_at, updated_at) VALUES (10, 1, 1, 'a', ?1, ?1), (11, 1, 2, 'b', ?1, ?1)")
+            .bind(&t).execute(&e.db).await.unwrap();
+        for ch in [10, 11] {
+            let mut n = ev(kind::VIDEO_LOSS, "warning", "x");
+            n.channel_id = Some(ch);
+            e.record(n).await.unwrap();
+        }
+        e.record(ev(kind::STORAGE_WARNING, "warning", "disk")).await.unwrap();
+        assert_eq!(e.list(&EventFilter::default(), None).await.unwrap().len(), 3);
+        assert_eq!(e.list(&EventFilter::default(), Some(&[10])).await.unwrap().len(), 1);
+        assert!(e.list(&EventFilter::default(), Some(&[])).await.unwrap().is_empty());
+    }
+}

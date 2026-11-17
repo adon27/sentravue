@@ -1,0 +1,215 @@
+// A live video tile. It asks the backend for permission to open a stream,
+// hands the canvas to a render worker, and shows stream health. It holds
+// no protocol or decoding logic.
+
+import { AlertTriangle, KeyRound, Loader2, RefreshCw, VideoOff } from "lucide-react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { api, errorMessage, type StreamProfile } from "../../services/api";
+import { useApp } from "../../services/store";
+import { cx, StatusDot, statusTone } from "../../components/ui";
+import { playerPool } from "./pool";
+import type { FromWorker, HardwarePreference } from "./player.worker";
+
+export interface TileHandle {
+  snapshot: () => Promise<Blob | null>;
+}
+
+export interface TileInfo {
+  state: string;
+  codec: string;
+  width: number;
+  height: number;
+  fps: number;
+  hardware: string;
+}
+
+interface Props {
+  channelId: number;
+  profile: StreamProfile;
+  name: string;
+  /** False stops the stream (tile hidden or window not visible). */
+  active: boolean;
+  showInfo: boolean;
+  onInfo?: (info: TileInfo) => void;
+  /** Called when this stream cannot be decoded here (e.g. H.265 without a decoder), so the page can try the sub stream (VID-07). */
+  onUnsupported?: (message: string) => void;
+}
+
+const RETRY_MIN = 2000;
+const RETRY_MAX = 20000;
+
+export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
+  { channelId, profile, name, active, showInfo, onInfo, onUnsupported },
+  ref,
+) {
+  const unsupportedRef = useRef(onUnsupported);
+  unsupportedRef.current = onUnsupported;
+  const host = useRef<HTMLDivElement>(null);
+  const streamId = useRef<number | null>(null);
+  const [state, setState] = useState("connecting");
+  const [message, setMessage] = useState("");
+  const [info, setInfo] = useState({ codec: "", width: 0, height: 0, hardware: "" });
+  const [fps, setFps] = useState(0);
+  const [attempt, setAttempt] = useState(0);
+  const hardware = useApp((s) => (s.settings["stream.hardware_decode"] as HardwarePreference) || "prefer-hardware");
+
+  useImperativeHandle(ref, () => ({
+    snapshot: () => (streamId.current === null ? Promise.resolve(null) : playerPool.snapshot(streamId.current)),
+  }));
+
+  useEffect(() => {
+    if (!active) {
+      setState("paused");
+      return;
+    }
+    let cancelled = false;
+    let retryTimer: number | undefined;
+    let retryDelay = RETRY_MIN;
+    let canvas: HTMLCanvasElement | null = null;
+
+    const close = () => {
+      if (streamId.current !== null) {
+        playerPool.close(streamId.current);
+        streamId.current = null;
+      }
+      canvas?.remove();
+      canvas = null;
+    };
+
+    const scheduleRetry = () => {
+      if (cancelled) return;
+      retryTimer = window.setTimeout(open, retryDelay);
+      retryDelay = Math.min(RETRY_MAX, retryDelay * 2);
+    };
+
+    // The server stops streams when the session ends or locks; that is a
+    // normal stop and must not be retried (the page reopens on unlock).
+    let sessionEnded = false;
+    const onMessage = (m: FromWorker) => {
+      if (cancelled) return;
+      switch (m.type) {
+        case "state":
+          if (m.code === "session_ended") sessionEnded = true;
+          setState(m.state);
+          setMessage(m.message);
+          if (m.state === "live") retryDelay = RETRY_MIN;
+          if (m.state === "unsupported") unsupportedRef.current?.(m.message);
+          break;
+        case "info":
+          setInfo({ codec: m.codec, width: m.width, height: m.height, hardware: m.hardware });
+          break;
+        case "stats":
+          setFps(m.fps);
+          break;
+        case "closed":
+          close();
+          if (sessionEnded) {
+            setState("paused");
+            break;
+          }
+          // The media connection ended (ticket refused, viewer limit,
+          // channel stopped). Ask the backend again after a delay.
+          setState("error");
+          setMessage(m.reason);
+          scheduleRetry();
+          break;
+      }
+    };
+
+    async function open() {
+      if (cancelled) return;
+      close();
+      setState("connecting");
+      setMessage("");
+      try {
+        const ticket = await api.openStream(channelId, profile);
+        if (cancelled || !host.current) return;
+        // A canvas can be transferred to a worker only once, so each
+        // connection gets a fresh one.
+        canvas = document.createElement("canvas");
+        canvas.className = "absolute inset-0 h-full w-full object-contain";
+        host.current.appendChild(canvas);
+        streamId.current = playerPool.open(ticket.url, canvas.transferControlToOffscreen(), hardware, onMessage);
+        sendSize();
+      } catch (e) {
+        if (cancelled) return;
+        setState("error");
+        setMessage(errorMessage(e));
+        scheduleRetry();
+      }
+    }
+
+    // Pictures are drawn at the tile's size, not the stream's (VID-11).
+    const sendSize = () => {
+      const el = host.current;
+      if (!el || streamId.current === null) return;
+      const dpr = window.devicePixelRatio || 1;
+      playerPool.resize(streamId.current, el.clientWidth * dpr, el.clientHeight * dpr);
+    };
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => sendSize());
+    if (host.current) observer?.observe(host.current);
+
+    void open();
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+      window.clearTimeout(retryTimer);
+      close();
+    };
+  }, [channelId, profile, active, attempt, hardware]);
+
+  useEffect(() => {
+    onInfo?.({ state, fps, ...info });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, fps, info]);
+
+  const retry = () => {
+    void api.retryStream(channelId).catch(() => undefined);
+    setAttempt((n) => n + 1);
+  };
+
+  const live = state === "live";
+  const tone = statusTone(state === "paused" ? "idle" : state);
+
+  return (
+    <div ref={host} className="relative h-full w-full overflow-hidden bg-video">
+      {!live && state !== "paused" && (
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-video/80 p-3 text-center">
+          {state === "connecting" && <Loader2 size={22} className="spin text-muted" aria-hidden />}
+          {state === "reconnecting" && <RefreshCw size={22} className="spin text-warn" aria-hidden />}
+          {state === "auth_failed" && <KeyRound size={22} className="text-crit" aria-hidden />}
+          {state === "unsupported" && <VideoOff size={22} className="text-warn" aria-hidden />}
+          {(state === "error" || state === "stopped") && <AlertTriangle size={22} className="text-crit" aria-hidden />}
+          <div className="text-xs font-medium text-fg">
+            {state === "connecting" && "Connecting"}
+            {state === "reconnecting" && "Reconnecting"}
+            {state === "auth_failed" && "Device rejected the credentials"}
+            {state === "unsupported" && "Cannot decode this stream"}
+            {state === "error" && "Stream unavailable"}
+            {state === "stopped" && "Stream stopped"}
+            {state === "idle" && "Waiting for the camera"}
+          </div>
+          {message && <div className="line-clamp-3 max-w-[90%] text-[11px] text-muted">{message}</div>}
+          {(state === "error" || state === "auth_failed" || state === "stopped" || state === "reconnecting") && (
+            <button
+              type="button"
+              onClick={retry}
+              className="mt-1 rounded border border-line-strong px-2 py-0.5 text-[11px] text-fg hover:bg-surface-3"
+            >
+              Retry now
+            </button>
+          )}
+        </div>
+      )}
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-1.5 bg-gradient-to-b from-black/70 to-transparent px-2 py-1">
+        <StatusDot tone={tone} />
+        <span className="truncate text-[11px] font-medium text-white drop-shadow">{name}</span>
+        {showInfo && live && (
+          <span className={cx("tabular ml-auto shrink-0 text-[10px] text-white/80")}>
+            {info.codec} {info.width}x{info.height} {fps.toFixed(0)} fps {profile}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+});

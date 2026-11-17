@@ -1,0 +1,20 @@
+# cargo-audit configuration for CUL VMS.
+#
+# Every entry here is a deliberate, documented exception. Remove an entry as
+# soon as its condition no longer holds. See docs/SECURITY-ASSESSMENT.md.
+
+[advisories]
+ignore = [
+    # RUSTSEC-2026-0459 (CVE-2026-119375), bundled SQLite < 3.54.0:
+    # uninitialised memory can be returned when a database is opened with a
+    # crafted, mismatched -wal file. Local attack; the victim must open the
+    # files. The fix needs libsqlite3-sys >= 0.39, but sqlx 0.9.0 allows only
+    # < 0.38, so it cannot be applied yet.
+    # Mitigation in CUL VMS: backup verification/restore (the only place a
+    # file from elsewhere is opened) refuses any backup with a -wal, -shm or
+    # -journal companion (src/db.rs, tested). The live database lives in the
+    # user's own data folder; planting files there already requires that
+    # user's privileges.
+    # REMOVE when sqlx permits libsqlite3-sys >= 0.39.
+    "RUSTSEC-2026-0459",
+]

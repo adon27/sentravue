@@ -1,0 +1,46 @@
+name: Windows build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    name: Release build and installer
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Build
+        run: npx tauri build -- --locked
+      - name: Rename installer and compute checksums
+        shell: pwsh
+        run: |
+          $out = "release"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          Copy-Item $setup.FullName "$out/CUL-VMS-Setup.exe"
+          Copy-Item src-tauri/target/release/CUL-VMS.exe "$out/CUL-VMS.exe"
+          Get-ChildItem $out | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content "$out/SHA256SUMS.txt"
+          Get-Content "$out/SHA256SUMS.txt"
+      # Artifacts are unsigned. Publishing a release is a manual decision
+      # made after the checks in docs/RELEASE-CHECKLIST.md.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cul-vms-windows-x64
+          path: release/
+          if-no-files-found: error

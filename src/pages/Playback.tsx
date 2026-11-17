@@ -1,0 +1,900 @@
+// Playback of local recordings, laid out like SmartPSS: search panel on the
+// left (start and end date and time, cameras, record type, source), the
+// player, and a timeline of the searched period. The player module
+// (modules/playback) is unchanged; one camera plays at a time.
+
+import { Camera, ChevronLeft, ChevronRight, Download, FastForward, Pause, Play, PlaySquare, RefreshCw, Rewind, Search as SearchIcon, Square } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, errorMessage, type DeviceRecordings, type Recording } from "../services/api";
+import { downloadBlob, formatDateTime, safeFileName } from "../services/format";
+import { attempt, useApp } from "../services/store";
+import { useHotkeys, usePolling } from "../hooks";
+import { locate, type Span } from "../modules/playback/plan";
+import { PlaybackError, RecordingPlayer } from "../modules/playback/player";
+import { CameraList } from "../components/CameraList";
+import { Badge, Button, cx, EmptyState, Field, IconButton, Notice, SearchField, Select, Spinner, Status } from "../components/ui";
+import { fromLocalInput, groupByCamera, isSingleDay, presetRange, RECORD_TYPES, ticks, toLocalInput, validRange, type Preset, type Range } from "./playback/search";
+import { RecorderPlayer, type RecorderPlayerHandle, type RecorderState } from "./playback/RecorderPlayer";
+import { announceQueued, ExportClipDialog, ExportsPanel } from "./playback/Exports";
+import { RecordingCalendar } from "./playback/RecordingCalendar";
+import { addMonths, chunks, daysWith, monthStart } from "./playback/calendar";
+
+const SPEEDS = [0.25, 0.5, 1, 2, 4, 8, 16];
+/** Speeds a recorder can be asked for (RTSP Scale). */
+const RECORDER_SPEEDS = [0.25, 0.5, 1, 2, 4, 8];
+const CLOCK = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+// 24-hour labels (as SmartPSS): short enough not to collide.
+const TICK = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const TICK_DAY = new Intl.DateTimeFormat(undefined, { day: "2-digit", month: "short" });
+
+export interface Bar {
+  key: string;
+  start: number;
+  end: number;
+  tone: "ok" | "accent" | "warn" | "crit";
+  title: string;
+}
+
+const BAR_TONE: Record<Bar["tone"], string> = { ok: "bg-ok/70", accent: "bg-accent/75", warn: "bg-warn/75", crit: "bg-crit/75" };
+
+function localBars(list: Span[]): Bar[] {
+  return list.map((s) => ({
+    key: `r${s.rec.id}`,
+    start: s.start,
+    end: s.end,
+    tone: s.rec.status === "complete" || s.rec.status === "recording" ? "accent" : s.rec.status === "interrupted" ? "warn" : "crit",
+    title: `${formatDateTime(s.rec.started_at)} · ${s.rec.trigger} · ${s.rec.status}`,
+  }));
+}
+
+function Timeline({ range, bars, playhead, current, onPick, legend }: { range: Range; bars: Bar[]; playhead: number | null; current: string | null; onPick: (t: number) => void; legend: Array<[Bar["tone"], string]> }) {
+  const bar = useRef<HTMLDivElement>(null);
+  const [hover, setHover] = useState<number | null>(null);
+  const len = range.to - range.from;
+  const toTime = (clientX: number) => {
+    const r = bar.current!.getBoundingClientRect();
+    return range.from + Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * len;
+  };
+  const pct = (t: number) => `${((t - range.from) / len) * 100}%`;
+  const marks = ticks(range, 9);
+  const multiDay = len > 86_400_000;
+  return (
+    <div className="select-none px-4 pb-3 pt-1">
+      <div className="mb-1.5 flex items-center gap-4 text-[11px] text-muted">
+        {legend.map(([tone, label]) => (
+          <span key={label} className="flex items-center gap-1.5">
+            <i className={cx("inline-block h-2 w-3 rounded-sm", BAR_TONE[tone])} aria-hidden />
+            {label}
+          </span>
+        ))}
+        <span className="ml-auto text-faint">Click the timeline to play from that time · ← → move one minute</span>
+      </div>
+      <div
+        ref={bar}
+        role="slider"
+        tabIndex={0}
+        aria-label="Time of day"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(len / 60000)}
+        aria-valuenow={playhead ? Math.round((playhead - range.from) / 60000) : 0}
+        aria-valuetext={playhead ? `${new Date(playhead).toLocaleDateString()} ${CLOCK.format(new Date(playhead))}` : "No position"}
+        className="relative h-9 cursor-pointer rounded-lg border border-line bg-c-lowest"
+        onClick={(e) => onPick(toTime(e.clientX))}
+        onMouseMove={(e) => setHover(toTime(e.clientX))}
+        onMouseLeave={() => setHover(null)}
+        onKeyDown={(e) => {
+          if (playhead === null) return;
+          if (e.key === "ArrowRight") onPick(playhead + 60_000);
+          if (e.key === "ArrowLeft") onPick(playhead - 60_000);
+        }}
+      >
+        {bars.map((b) => {
+          const start = Math.max(b.start, range.from);
+          const end = Math.min(b.end, range.to);
+          if (end <= start) return null;
+          return (
+            <div
+              key={b.key}
+              className={cx("absolute inset-y-1.5 min-w-[3px] rounded", BAR_TONE[b.tone], b.key === current && "ring-1 ring-fg")}
+              style={{ left: pct(start), width: `calc(${pct(end)} - ${pct(start)})` }}
+              title={b.title}
+            />
+          );
+        })}
+        {playhead !== null && playhead >= range.from && playhead < range.to && (
+          <div className="pointer-events-none absolute -inset-y-1 w-0.5 bg-warn" style={{ left: pct(playhead) }}>
+            <span className="absolute -top-1 left-1/2 -translate-x-1/2 border-x-[5px] border-t-[6px] border-x-transparent border-t-[var(--warn)]" />
+          </div>
+        )}
+        {hover !== null && (
+          <div className="tabular pointer-events-none absolute -top-7 -translate-x-1/2 rounded-md border border-line-strong bg-c-highest px-1.5 py-0.5 text-[11px] whitespace-nowrap text-fg" style={{ left: pct(hover) }}>
+            {multiDay ? `${TICK_DAY.format(new Date(hover))} ` : ""}
+            {CLOCK.format(new Date(hover))}
+          </div>
+        )}
+      </div>
+      <div className="tabular relative mt-1 h-4 font-mono text-[10.5px] text-faint">
+        {marks.map((t) => (
+          <span
+            key={t}
+            className={cx("absolute whitespace-nowrap", (t - range.from) / len < 0.03 ? "" : (t - range.from) / len > 0.97 ? "-translate-x-full" : "-translate-x-1/2")}
+            style={{ left: pct(t) }}
+          >
+            {multiDay && new Date(t).getHours() === 0 ? TICK_DAY.format(new Date(t)) : TICK.format(new Date(t))}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function PlaybackPage() {
+  const can = useApp((s) => s.can);
+  const toast = useApp((s) => s.toast);
+  const focusChannel = useApp((s) => s.focusChannel);
+  const channels = usePolling(() => api.recordingChannels(), 60_000);
+  const tree = usePolling(() => (can("live.view") ? api.cameraTree() : Promise.resolve(null)), 60_000);
+  const devices = usePolling(() => (can("devices.view") ? api.listDevices() : Promise.resolve([])), 60_000);
+
+  // Form (what the operator is editing) and query (what was last searched).
+  const today = presetRange("today");
+  const [fromText, setFromText] = useState(toLocalInput(today.from));
+  const [toText, setToText] = useState(toLocalInput(today.to));
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [type, setType] = useState("");
+  // Recorders first, as in SmartPSS; "This computer" plays CUL VMS's own recordings.
+  const [source, setSource] = useState<"nvr" | "local">("nvr");
+  const [query, setQuery] = useState<{ range: Range; ids: number[]; type: string; source: "nvr" | "local" } | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [fallbackFilter, setFallbackFilter] = useState("");
+
+  const recordable = useMemo(() => new Set((channels.data ?? []).map((c) => c.id)), [channels.data]);
+  const names = useMemo(() => new Map((channels.data ?? []).map((c) => [c.id, c.name])), [channels.data]);
+  const hosts = useMemo(() => new Map((devices.data ?? []).map((d) => [d.id, d.host])), [devices.data]);
+
+  const recordings = usePolling(
+    () => (query && query.source === "local" && query.ids.length > 0 ? api.searchRecordings({ channel_ids: query.ids, from: new Date(query.range.from).toISOString(), to: new Date(query.range.to).toISOString(), limit: 5000 }) : Promise.resolve([] as Recording[])),
+    30_000,
+    [query],
+  );
+  const groups = useMemo(() => groupByCamera(recordings.data ?? [], query?.type ?? "", names), [recordings.data, query, names]);
+
+  // Recorder (NVR / DVR) search: one request per chosen camera.
+  const [device, setDevice] = useState<{ loading: boolean; results: Map<number, DeviceRecordings | { error: string }> }>({ loading: false, results: new Map() });
+  useEffect(() => {
+    if (!query || query.source !== "nvr") return;
+    let alive = true;
+    setDevice({ loading: true, results: new Map() });
+    const from = toLocalInput(query.range.from);
+    const to = toLocalInput(query.range.to);
+    void Promise.all(
+      query.ids.map((id) =>
+        api
+          .searchDeviceRecordings(id, from, to)
+          .then((r) => [id, r] as const)
+          .catch((e: unknown) => [id, { error: errorMessage(e) }] as const),
+      ),
+    ).then((pairs) => {
+      if (alive) setDevice({ loading: false, results: new Map<number, DeviceRecordings | { error: string }>(pairs) });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [query]);
+  const deviceGroups = useMemo(
+    () =>
+      (query?.source === "nvr" ? query.ids : []).map((id) => {
+        const r = device.results.get(id);
+        const ok = r && !("error" in r) ? r : null;
+        const wanted = (kind: string) =>
+          !query?.type || (query.type === "event" ? kind === "event" || kind === "motion" : query.type === "continuous" || query.type === "scheduled" ? kind === "timing" || kind === "" : false);
+        const spans = (ok?.spans ?? [])
+          .filter((sp) => wanted(sp.kind))
+          .map((sp) => ({ start: fromLocalInput(sp.start), end: fromLocalInput(sp.end), kind: sp.kind }))
+          .filter((sp) => Number.isFinite(sp.start) && Number.isFinite(sp.end))
+          .sort((a, b) => a.start - b.start);
+        return { channelId: id, name: names.get(id) ?? `Camera ${id}`, spans, error: r && "error" in r ? r.error : null, skewKnown: ok?.skew_known ?? true, skew: ok?.clock_skew_secs ?? 0 };
+      }),
+    [query, device.results, names],
+  );
+  const [active, setActive] = useState<number | null>(null);
+  const nvr = query?.source === "nvr";
+  const activeGroup = groups.find((g) => g.channelId === active) ?? groups[0] ?? null;
+  const activeDevice = deviceGroups.find((g) => g.channelId === active) ?? deviceGroups[0] ?? null;
+  const list = nvr ? [] : (activeGroup?.spans ?? []);
+  const total = nvr ? deviceGroups.reduce((n, g) => n + g.spans.length, 0) : groups.reduce((n, g) => n + g.spans.length, 0);
+  const tabs = (nvr ? deviceGroups : groups).map((g) => ({ channelId: g.channelId, name: g.name, count: g.spans.length }));
+  const activeId = nvr ? (activeDevice?.channelId ?? null) : (activeGroup?.channelId ?? null);
+
+  const runSearch = useCallback(
+    (ids: number[], range: Range, t: string, src: "nvr" | "local") => {
+      const err = validRange(range) ?? (src === "nvr" && range.to - range.from > 7 * 86_400_000 ? "Recorders can be searched at most 7 days at a time." : null);
+      if (err) return setFormError(err);
+      if (ids.length === 0) return setFormError("Choose at least one camera.");
+      setFormError(null);
+      setActive(ids[0]);
+      setQuery({ range, ids, type: t, source: src });
+    },
+    [],
+  );
+
+  // First visit: the first camera, today. From Live View: that camera.
+  useEffect(() => {
+    if (!channels.data || channels.data.length === 0) return;
+    if (focusChannel !== null && recordable.has(focusChannel)) {
+      useApp.setState({ focusChannel: null });
+      setPicked(new Set([focusChannel]));
+      runSearch([focusChannel], presetRange("today"), "", source);
+      return;
+    }
+    if (query === null) {
+      const first = channels.data[0].id;
+      setPicked(new Set([first]));
+      runSearch([first], presetRange("today"), "", source);
+    }
+  }, [channels.data, focusChannel, recordable, query, runSearch, source]);
+
+  const search = () => runSearch([...picked].filter((id) => recordable.has(id)), { from: fromText ? fromLocalInput(fromText) : NaN, to: toText ? fromLocalInput(toText) : NaN }, type, source);
+  const applyPreset = (p: Preset) => {
+    const r = presetRange(p);
+    setFromText(toLocalInput(r.from));
+    setToText(toLocalInput(r.to));
+  };
+
+  // ---- calendar: which days have recordings for the chosen cameras ----
+  const [calMonth, setCalMonth] = useState(() => monthStart(Date.now()));
+  const [marks, setMarks] = useState<{ loading: boolean; days: Set<string>; note?: string }>({ loading: false, days: new Set() });
+  const markIds = [...picked].filter((id) => recordable.has(id)).sort((a, b) => a - b);
+  const markKey = `${source}|${markIds.join(",")}|${calMonth}`;
+  useEffect(() => {
+    if (query) setCalMonth(monthStart(query.range.from));
+  }, [query]);
+  useEffect(() => {
+    if (markIds.length === 0) {
+      setMarks({ loading: false, days: new Set(), note: "Choose a camera to see the days with recordings" });
+      return;
+    }
+    let alive = true;
+    const from = calMonth;
+    const to = addMonths(calMonth, 1);
+    setMarks((m) => ({ ...m, loading: true }));
+    const timer = window.setTimeout(async () => {
+      try {
+        if (source === "local") {
+          const recs = await api.searchRecordings({ channel_ids: markIds, from: new Date(from).toISOString(), to: new Date(to).toISOString(), limit: 5000 });
+          const spans = recs.map((r) => ({ start: Date.parse(r.started_at), end: r.ended_at ? Date.parse(r.ended_at) : Date.now() }));
+          if (alive) setMarks({ loading: false, days: daysWith(spans, from, to) });
+        } else {
+          // Recorders are searched at most 7 days at a time; check up to four cameras.
+          const ids = markIds.slice(0, 4);
+          const pieces = chunks(from, to);
+          const days = new Set<string>();
+          let failed = 0;
+          await Promise.all(
+            ids.map(async (id) => {
+              for (const c of pieces) {
+                if (!alive) return;
+                try {
+                  const r = await api.searchDeviceRecordings(id, toLocalInput(c.from), toLocalInput(c.to));
+                  daysWith(
+                    r.spans.map((sp) => ({ start: fromLocalInput(sp.start), end: fromLocalInput(sp.end) })),
+                    from,
+                    to,
+                  ).forEach((d) => days.add(d));
+                } catch {
+                  failed++;
+                }
+              }
+            }),
+          );
+          if (!alive) return;
+          setMarks({
+            loading: false,
+            days,
+            note: failed > 0 ? `The recorder did not answer for part of this month (${failed} of ${ids.length * pieces.length} checks)` : markIds.length > 4 ? "Days checked for the first 4 chosen cameras" : undefined,
+          });
+        }
+      } catch (e) {
+        if (alive) setMarks({ loading: false, days: new Set(), note: `Could not check for recordings: ${errorMessage(e)}` });
+      }
+    }, 300);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+    // markKey covers source, cameras and month.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [markKey]);
+  const pickDay = (day: number) => {
+    const d = new Date(day);
+    const r = { from: day, to: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime() };
+    setFromText(toLocalInput(r.from));
+    setToText(toLocalInput(r.to));
+    runSearch([...picked].filter((id) => recordable.has(id)), r, type, source);
+  };
+
+  // ---- player (unchanged behaviour) ----
+  const video = useRef<HTMLVideoElement>(null);
+  const player = useRef<RecordingPlayer | null>(null);
+  const [current, setCurrent] = useState<Span | null>(null);
+  const [fps, setFps] = useState(25);
+  const [position, setPosition] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const listRef = useRef(list);
+  listRef.current = list;
+  const recorder = useRef<RecorderPlayerHandle>(null);
+  const [clipDialog, setClipDialog] = useState<{ start: number; end: number } | null>(null);
+  const [exportsOpen, setExportsOpen] = useState(false);
+  const [exportsActive, setExportsActive] = useState(false);
+  // Poll every 1.5 s while a job is queued or running, otherwise slowly.
+  const exportJobs = usePolling(
+    () => (can("export.video") ? api.listDeviceExports() : Promise.resolve([])),
+    exportsActive || exportsOpen ? 1500 : 15_000,
+    [exportsActive, exportsOpen],
+  );
+  const activeExports = (exportJobs.data ?? []).filter((j) => j.state === "queued" || j.state === "running").length;
+  useEffect(() => setExportsActive(activeExports > 0), [activeExports]);
+  const [recState, setRecState] = useState<RecorderState>("idle");
+  const [recPos, setRecPos] = useState<number | null>(null);
+  const [recSpeed, setRecSpeed] = useState(1);
+
+  useEffect(() => {
+    const v = video.current!;
+    const p = new RecordingPlayer(v, (m) => setError(m));
+    player.current = p;
+    return () => p.destroy();
+  }, []);
+
+  // A new search or camera stops what is playing.
+  useEffect(() => {
+    setCurrent(null);
+    setError(null);
+    video.current?.pause();
+  }, [query, activeId]);
+
+  const open = useCallback(
+    async (span: Span, offset: number, autoplay: boolean) => {
+      const p = player.current;
+      const v = video.current;
+      if (!p || !v) return;
+      setError(null);
+      if (p.recording?.id === span.rec.id) {
+        // Still loaded from before a new search: mark it selected again (FE-04).
+        setCurrent(span);
+        await p.seek(offset);
+        if (autoplay) void v.play().catch(() => undefined);
+        return;
+      }
+      setLoading(true);
+      setCurrent(span);
+      try {
+        const info = await p.load(span.rec, offset);
+        setFps(info.fps);
+        v.playbackRate = speed;
+        if (autoplay) await v.play().catch(() => undefined);
+      } catch (e) {
+        if (!(e instanceof PlaybackError && e.message === "superseded")) setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [speed],
+  );
+
+  const pick = (t: number) => {
+    if (nvr) {
+      if (!activeDevice) return;
+      const at = activeDevice.spans.find((sp) => t < sp.end);
+      if (!at) {
+        toast("info", "The recorder has nothing after that time in this period.");
+        return;
+      }
+      recorder.current?.play(Math.max(t, at.start), recSpeed);
+      return;
+    }
+    const hit = locate(list, t);
+    if (!hit) {
+      toast("info", "Nothing was recorded after that time in this period.");
+      return;
+    }
+    void open(hit.span, hit.offset, true);
+  };
+
+  const onEnded = () => {
+    if (!current) return;
+    const next = listRef.current.find((s) => s.start >= current.start && s.rec.id !== current.rec.id && s.start >= current.end - 2000);
+    if (next) void open(next, 0, true);
+    else setPlaying(false);
+  };
+
+  const v = video.current;
+  const playhead = nvr ? recPos : current ? current.start + position * 1000 : null;
+
+  const togglePlay = () => {
+    if (nvr) {
+      if (recState === "playing" || recState === "opening") recorder.current?.stop();
+      else if (activeDevice && activeDevice.spans.length > 0) pick(recPos ?? activeDevice.spans[0].start);
+      return;
+    }
+    if (!v) return;
+    if (!current) {
+      if (list.length > 0) void open(list[0], 0, true);
+      return;
+    }
+    if (v.paused) void v.play().catch(() => undefined);
+    else v.pause();
+  };
+  const jump = (seconds: number) => {
+    if (nvr) {
+      if (recPos !== null) pick(recPos + seconds * 1000);
+      return;
+    }
+    if (!v || playhead === null) return;
+    const target = playhead + seconds * 1000;
+    if (current && target >= current.start && target < current.end) void player.current?.seek(position + seconds);
+    else pick(target);
+  };
+  const step = (dir: 1 | -1) => {
+    if (!v || !current) return;
+    v.pause();
+    void player.current?.seek(Math.max(0, v.currentTime + dir / fps));
+  };
+  const changeSpeed = (s: number) => {
+    setSpeed(s);
+    if (v) v.playbackRate = s;
+  };
+
+  const snapshot = async () => {
+    if (nvr) {
+      const blob = await recorder.current?.snapshot();
+      if (!blob || recPos === null) {
+        toast("warning", "No picture is available to capture yet.");
+        return;
+      }
+      const stamp = new Date(recPos).toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      downloadBlob(`${safeFileName(activeDevice?.name ?? "camera")}_${stamp}.jpg`, blob);
+      toast("success", "Snapshot saved to your Downloads folder.");
+      return;
+    }
+    if (!v || !current || v.videoWidth === 0) {
+      toast("warning", "No picture is available to capture yet.");
+      return;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = v.videoWidth;
+    canvas.height = v.videoHeight;
+    canvas.getContext("2d")!.drawImage(v, 0, 0);
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", 0.92));
+    if (!blob) return;
+    const stamp = new Date(playhead!).toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    downloadBlob(`${safeFileName(current.rec.channel_name ?? "camera")}_${stamp}.jpg`, blob);
+    toast("success", "Snapshot saved to your Downloads folder.");
+  };
+
+  const exportCurrent = async () => {
+    if (!current) return;
+    const r = await attempt(() => api.exportRecording(current.rec.id));
+    if (r) toast("success", `Exported to ${r.path}`);
+  };
+
+  useHotkeys((e) => {
+    if (e.key === " ") {
+      e.preventDefault();
+      togglePlay();
+    } else if (e.key === ",") step(-1);
+    else if (e.key === ".") step(1);
+    else if (e.key === "ArrowLeft" && e.shiftKey) jump(-10);
+    else if (e.key === "ArrowRight" && e.shiftKey) jump(10);
+  });
+
+  const noCameras = channels.data && channels.data.length === 0;
+  const range = query?.range ?? today;
+  const countText = nvr
+    ? device.loading
+      ? "Asking the recorders…"
+      : `${total} recorded period(s) on the recorder ${isSingleDay(range) ? "on this day" : "in this period"}`
+    : recordings.data
+      ? `${total} recording(s) ${isSingleDay(range) ? "on this day" : "in this period"}`
+      : "";
+  const unavailable = "Not available for recorder playback yet";
+  const recPlaying = recState === "playing" || recState === "opening";
+  const fallbackList = (channels.data ?? []).filter((c) => !fallbackFilter || `${c.name} ${c.device_name}`.toLowerCase().includes(fallbackFilter.toLowerCase()));
+
+  return (
+    <div className="flex min-h-0 flex-1">
+      <aside aria-label="Search recordings" className="flex w-[300px] shrink-0 flex-col overflow-y-auto border-r border-line bg-c-lowest">
+        <div className="flex h-11 shrink-0 items-center gap-2 px-3">
+          <SearchIcon size={16} className="text-accent" aria-hidden />
+          <h2 className="flex-1 text-[14px] font-medium">Search recordings</h2>
+          <IconButton label="Refresh results" onClick={() => (query?.source === "nvr" ? setQuery({ ...query }) : void recordings.reload())} disabled={!query}>
+            <RefreshCw size={15} />
+          </IconButton>
+        </div>
+        <div className="grid gap-2 px-3 pb-2">
+          <RecordingCalendar
+            month={calMonth}
+            onMonth={setCalMonth}
+            marked={marks.days}
+            selected={query ? daysWith([{ start: query.range.from, end: query.range.to }], query.range.from, query.range.to) : new Set()}
+            loading={marks.loading}
+            note={marks.note}
+            onPick={pickDay}
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Start date and time">
+              <input type="datetime-local" step={1} value={fromText} onChange={(e) => setFromText(e.target.value)} className="h-8 w-full rounded-[10px] border border-line-strong bg-c-lowest px-2 text-[11.5px] text-fg [color-scheme:dark]" />
+            </Field>
+            <Field label="End date and time">
+              <input type="datetime-local" step={1} value={toText} onChange={(e) => setToText(e.target.value)} className="h-8 w-full rounded-[10px] border border-line-strong bg-c-lowest px-2 text-[11.5px] text-fg [color-scheme:dark]" />
+            </Field>
+          </div>
+          <div className="flex flex-wrap gap-1" role="group" aria-label="Quick periods">
+            {(
+              [
+                ["hour", "Last hour"],
+                ["today", "Today"],
+                ["yesterday", "Yesterday"],
+                ["week", "Last 7 days"],
+              ] as Array<[Preset, string]>
+            ).map(([p, label]) => (
+              <button key={p} type="button" onClick={() => applyPreset(p)} className="h-6 rounded-md border border-line px-2 text-[11.5px] text-muted hover:border-line-strong hover:text-fg">
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="flex min-h-[180px] flex-1 flex-col border-t border-line pt-2">
+          <div className="flex items-center gap-2 px-3 pb-1.5 text-xs font-medium text-muted">
+            Cameras <Badge tone="info">{picked.size} selected</Badge>
+            <span className="flex-1" />
+            {picked.size > 0 && (
+              <Button variant="text" size="sm" onClick={() => setPicked(new Set())}>
+                Clear
+              </Button>
+            )}
+          </div>
+          {tree.data ? (
+            <CameraList
+              tree={tree.data}
+              hosts={hosts}
+              only={recordable}
+              variant="check"
+              checked={picked}
+              dense
+              emptyText="No cameras you may play back."
+              onToggle={(ids, on) =>
+                setPicked((prev) => {
+                  const next = new Set(prev);
+                  ids.forEach((id) => (on ? next.add(id) : next.delete(id)));
+                  return next;
+                })
+              }
+            />
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col gap-2 px-3">
+              <SearchField label="Search cameras" placeholder="Camera or recorder" value={fallbackFilter} onChange={setFallbackFilter} />
+              <ul className="min-h-0 flex-1 overflow-auto">
+                {fallbackList.map((c) => (
+                  <li key={c.id}>
+                    <label className="flex h-8 cursor-pointer items-center gap-2 rounded-lg px-2 text-[13px] hover:bg-c">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 accent-[var(--primary)]"
+                        checked={picked.has(c.id)}
+                        onChange={(e) =>
+                          setPicked((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) next.add(c.id);
+                            else next.delete(c.id);
+                            return next;
+                          })
+                        }
+                      />
+                      <span className="min-w-0 flex-1 truncate">{c.name}</span>
+                      <span className="truncate text-[11px] text-faint">{c.device_name}</span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+        <div className="grid gap-2.5 border-t border-line p-3">
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Record type">
+              <Select value={type} onChange={(e) => setType(e.target.value)}>
+                {RECORD_TYPES.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.label}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Source">
+              <Select value={source} onChange={(e) => setSource(e.target.value as "nvr" | "local")}>
+                <option value="nvr" title="Recordings stored on the NVR / DVR">
+                  Recorders
+                </option>
+                <option value="local" title="Recordings made by CUL VMS on this computer">
+                  This computer
+                </option>
+              </Select>
+            </Field>
+          </div>
+          {formError && <Notice tone="crit">{formError}</Notice>}
+          <Button variant="filled" className="!h-10" icon={<SearchIcon size={16} />} onClick={search}>
+            Search
+          </Button>
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3">
+          <span className="tabular text-xs text-muted">{countText}</span>
+          {tabs.length > 1 && (
+            <div role="tablist" aria-label="Camera to play" className="ml-2 flex min-w-0 gap-1 overflow-x-auto">
+              {tabs.map((g) => (
+                <button
+                  key={g.channelId}
+                  role="tab"
+                  type="button"
+                  aria-selected={activeId === g.channelId}
+                  onClick={() => setActive(g.channelId)}
+                  className={cx("h-7 shrink-0 rounded-full px-3 text-xs", activeId === g.channelId ? "bg-pc text-on-pc" : "text-muted hover:bg-c hover:text-fg")}
+                >
+                  {g.name} <span className="tabular text-faint">{g.count}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {tabs.length === 1 && <span className="text-[13px] font-medium">{tabs[0].name}</span>}
+          {nvr && activeDevice && !activeDevice.error && !activeDevice.skewKnown && (
+            <Badge tone="warn" title="The recorder's clock offset is not known yet, so times may be off by the recorder's drift.">
+              Recorder clock not checked
+            </Badge>
+          )}
+          {nvr && activeDevice && activeDevice.skewKnown && Math.abs(activeDevice.skew) >= 30 && (
+            <Badge tone="info" title="Times shown are corrected to this computer's clock.">
+              {`Recorder clock ${activeDevice.skew > 0 ? "+" : "−"}${Math.abs(activeDevice.skew)} s, corrected`}
+            </Badge>
+          )}
+          <span className="ml-auto text-[11px] text-faint">{nvr ? "From the recorder · one camera plays at a time" : "Recordings on this computer · one camera plays at a time"}</span>
+          {can("export.video") && (
+            <Button size="sm" variant="tonal" icon={<Download size={13} />} onClick={() => setExportsOpen(true)}>
+              Exports{activeExports > 0 ? ` (${activeExports})` : ""}
+            </Button>
+          )}
+        </div>
+
+        <div className="relative flex min-h-0 flex-1 items-center justify-center bg-video">
+          {nvr && activeDevice && (
+            <div className="absolute inset-0">
+              <RecorderPlayer key={activeDevice.channelId} ref={recorder} channelId={activeDevice.channelId} profile="main" onState={(st) => setRecState(st)} onPosition={setRecPos} />
+              {recState === "idle" && (
+                <div className="absolute inset-0 flex items-center justify-center">
+                  {device.loading ? (
+                    <Spinner label="Asking the recorder for its recordings" />
+                  ) : activeDevice.error ? (
+                    <div className="max-w-lg px-4">
+                      <Notice tone="crit">The recorder's recordings could not be listed: {activeDevice.error}</Notice>
+                    </div>
+                  ) : activeDevice.spans.length === 0 ? (
+                    <EmptyState icon={<PlaySquare size={24} />} title="No recordings on the recorder">
+                      Nothing was recorded for this camera in this period.
+                    </EmptyState>
+                  ) : (
+                    <EmptyState icon={<PlaySquare size={24} />} title="Choose a time">
+                      Click the green bar below, or press Play to start at the first recording.
+                    </EmptyState>
+                  )}
+                </div>
+              )}
+              {recPos !== null && recState !== "idle" && (
+                <div className="tabular pointer-events-none absolute left-3 top-3 z-20 rounded-md bg-black/60 px-2 py-1 font-mono text-xs text-white">
+                  {activeDevice.name} · {new Date(recPos).toLocaleDateString()} {CLOCK.format(new Date(recPos))}
+                </div>
+              )}
+            </div>
+          )}
+          <video
+            ref={video}
+            className={cx("max-h-full max-w-full", (!current || nvr) && "invisible")}
+            onTimeUpdate={(e) => setPosition(e.currentTarget.currentTime)}
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            onEnded={onEnded}
+            muted
+            playsInline
+          />
+          {!nvr && !current && !loading && (
+            <div className="absolute inset-0 flex items-center justify-center">
+              {noCameras ? (
+                <EmptyState icon={<PlaySquare size={24} />} title="No cameras">There are no cameras you may play back.</EmptyState>
+              ) : recordings.loading && !recordings.data ? (
+                <Spinner label="Searching recordings" />
+              ) : list.length === 0 ? (
+                <EmptyState icon={<PlaySquare size={24} />} title="No recordings">Nothing was recorded for the chosen cameras in this period. Change the period or the cameras and search again.</EmptyState>
+              ) : (
+                <EmptyState icon={<PlaySquare size={24} />} title="Choose a time">Click the timeline below, or press Play to start at the first recording.</EmptyState>
+              )}
+            </div>
+          )}
+          {loading && (
+            <div className="absolute inset-0 flex items-center justify-center bg-black/40">
+              <Spinner label="Opening recording" />
+            </div>
+          )}
+          {error && (
+            <div className="absolute inset-x-4 top-4">
+              <Notice tone="crit">{error}</Notice>
+            </div>
+          )}
+          {!nvr && current && playhead !== null && (
+            <div className="tabular pointer-events-none absolute left-3 top-3 rounded-md bg-black/60 px-2 py-1 font-mono text-xs text-white">
+              {current.rec.channel_name} · {new Date(playhead).toLocaleDateString()} {CLOCK.format(new Date(playhead))}
+            </div>
+          )}
+        </div>
+
+        <div className="border-t border-line bg-surface">
+          <div className="flex flex-wrap items-center gap-1 px-3 pt-2" role="toolbar" aria-label="Playback controls">
+            <IconButton label={nvr ? `Previous frame: ${unavailable}` : "Previous frame (,)"} size="md" disabled={nvr || !current} onClick={() => step(-1)}>
+              <ChevronLeft size={18} />
+            </IconButton>
+            <IconButton label="Back 10 seconds (Shift+Left)" size="md" disabled={nvr ? recPos === null : !current} onClick={() => jump(-10)}>
+              <Rewind size={17} />
+            </IconButton>
+            {nvr ? (
+              <IconButton label={recPlaying ? "Stop (Space)" : "Play (Space)"} size="md" className="!h-10 !w-10 !bg-accent-strong !text-accent-fg hover:!bg-accent-hover" disabled={!activeDevice || activeDevice.spans.length === 0} onClick={togglePlay}>
+                {recPlaying ? <Square size={16} /> : <Play size={18} />}
+              </IconButton>
+            ) : (
+              <IconButton label={playing ? "Pause (Space)" : "Play (Space)"} size="md" className="!h-10 !w-10 !bg-accent-strong !text-accent-fg hover:!bg-accent-hover" disabled={list.length === 0} onClick={togglePlay}>
+                {playing ? <Pause size={18} /> : <Play size={18} />}
+              </IconButton>
+            )}
+            <IconButton label="Forward 10 seconds (Shift+Right)" size="md" disabled={nvr ? recPos === null : !current} onClick={() => jump(10)}>
+              <FastForward size={17} />
+            </IconButton>
+            <IconButton label={nvr ? `Next frame: ${unavailable}` : "Next frame (.)"} size="md" disabled={nvr || !current} onClick={() => step(1)}>
+              <ChevronRight size={18} />
+            </IconButton>
+            <span className="tabular mx-2 font-mono text-[13px]">{playhead !== null ? CLOCK.format(new Date(playhead)) : "--:--:--"}</span>
+            {nvr ? (
+              <Select
+                aria-label="Playback speed"
+                title="Asked of the recorder; a recorder that does not support it plays at normal speed"
+                className="!h-8 !w-20 !text-xs"
+                value={recSpeed}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setRecSpeed(v);
+                  // Changing speed reopens playback at the current position.
+                  if (recPos !== null && (recState === "playing" || recState === "opening")) recorder.current?.play(recPos, v);
+                }}
+              >
+                {RECORDER_SPEEDS.map((s) => (
+                  <option key={s} value={s}>
+                    {s}×
+                  </option>
+                ))}
+              </Select>
+            ) : (
+              <Select aria-label="Playback speed" className="!h-8 !w-20 !text-xs" value={speed} onChange={(e) => changeSpeed(Number(e.target.value))}>
+                {SPEEDS.map((s) => (
+                  <option key={s} value={s}>
+                    {s}×
+                  </option>
+                ))}
+              </Select>
+            )}
+            {!nvr && current && (
+              <span className="ml-2">
+                <Status status={current.rec.status} />
+              </span>
+            )}
+            {nvr && recState !== "idle" && (
+              <span className="ml-2">
+                <Status
+                  status={recState === "playing" ? "live" : recState === "opening" ? "connecting" : recState === "ended" ? "stopped" : "error"}
+                  label={recState === "playing" ? "Playing from recorder" : recState === "opening" ? "Opening" : recState === "ended" ? "Ended" : "Error"}
+                />
+              </span>
+            )}
+            <span className="flex-1" />
+            {can("export.video") && (
+              <>
+                <Button variant="tonal" icon={<Camera size={15} />} disabled={nvr ? recState !== "playing" : !current} onClick={() => void snapshot()}>
+                  Snapshot
+                </Button>
+                {nvr ? (
+                  <Button
+                    variant="filled"
+                    icon={<Download size={15} />}
+                    disabled={!activeDevice || activeDevice.spans.length === 0}
+                    title="Copy a clip (up to 4 hours) from the recorder to this computer"
+                    onClick={() => {
+                      if (!activeDevice) return;
+                      const from = recPos ?? activeDevice.spans[0]?.start ?? range.from;
+                      const span = activeDevice.spans.find((sp) => from < sp.end);
+                      setClipDialog({ start: from, end: Math.min(from + 5 * 60_000, span?.end ?? from + 5 * 60_000) });
+                    }}
+                  >
+                    Export clip
+                  </Button>
+                ) : (
+                  <Button
+                    variant="filled"
+                    icon={<Download size={15} />}
+                    disabled={!current || current.rec.status === "recording"}
+                    title={current?.rec.status === "recording" ? "This recording is still in progress" : "Copy this recording file to the exports folder"}
+                    onClick={() => void exportCurrent()}
+                  >
+                    Export file
+                  </Button>
+                )}
+              </>
+            )}
+          </div>
+          <Timeline
+            range={range}
+            bars={
+              nvr
+                ? (activeDevice?.spans ?? []).map((sp, i) => ({
+                    key: `d${i}`,
+                    start: sp.start,
+                    end: sp.end,
+                    tone: sp.kind === "event" || sp.kind === "motion" ? ("warn" as const) : ("ok" as const),
+                    title: `${new Date(sp.start).toLocaleString()} to ${CLOCK.format(new Date(sp.end))}${sp.kind ? ` · ${sp.kind}` : ""}`,
+                  }))
+                : localBars(list)
+            }
+            legend={
+              nvr
+                ? [
+                    ["ok", "Recorded on the recorder"],
+                    ["warn", "Event or motion"],
+                  ]
+                : [
+                    ["accent", "Recorded"],
+                    ["warn", "Interrupted"],
+                    ["crit", "Damaged or missing"],
+                  ]
+            }
+            playhead={playhead}
+            current={nvr ? null : current ? `r${current.rec.id}` : null}
+            onPick={pick}
+          />
+        </div>
+      </div>
+      {clipDialog && activeDevice && (
+        <ExportClipDialog
+          channelId={activeDevice.channelId}
+          camera={activeDevice.name}
+          initial={clipDialog}
+          onClose={() => setClipDialog(null)}
+          onQueued={(job) => {
+            setClipDialog(null);
+            setExportsActive(true);
+            void exportJobs.reload();
+            announceQueued(job, () => setExportsOpen(true));
+          }}
+        />
+      )}
+      {exportsOpen && (
+        <ExportsPanel
+          jobs={exportJobs.data}
+          error={exportJobs.error}
+          onClose={() => setExportsOpen(false)}
+          onCancel={async (id) => {
+            await attempt(() => api.cancelDeviceExport(id), "Export cancelled. The partial file was deleted.");
+            void exportJobs.reload();
+          }}
+        />
+      )}
+    </div>
+  );
+}

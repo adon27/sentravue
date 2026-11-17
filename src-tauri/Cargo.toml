@@ -1,0 +1,69 @@
+[package]
+name = "cul-vms"
+version = "0.1.0"
+description = "CUL VMS - open-source video management system"
+authors = ["ADON DOMINIC"]
+license = "Apache-2.0"
+edition = "2021"
+rust-version = "1.96"
+publish = false
+
+[lib]
+name = "cul_vms_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "CUL-VMS"
+path = "src/main.rs"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+panic = "unwind"
+strip = "symbols"
+
+[dependencies]
+argon2 = "0.6.0"
+base64 = "0.23.1"
+bytes = "1.12.1"
+chrono = "0.4.45"
+futures-util = "0.3.34"
+hex = "0.4.3"
+md-5 = "0.11.0"
+quick-xml = "0.41.0"
+rand = "0.10.4"
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls"] }
+retina = "0.4.22"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha1 = "0.11.0"
+sha2 = "0.11.0"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "fs", "io-util"] }
+tokio-tungstenite = "0.30.0"
+tracing = "0.1.44"
+tracing-appender = "0.2.5"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+url = "2.5.8"
+windows = { version = "0.62.2", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Registry", "Win32_System_Recovery", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(windows)'.dependencies]
+# Same version as the one Tauri (wry) uses; for the WebView2 crash handler.
+webview2-com = "0.39.1"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dev-dependencies]
+camsim = { path = "../tests/camsim" }
+tempfile = "3.27.0"
+
+# retina 0.4.22 with one addition: the RTSP `Scale` header for recorder
+# playback speed. See vendor/retina/CUL-VMS-PATCH.md. Remove this once an
+# upstream release offers it.
+[patch.crates-io]
+retina = { path = "vendor/retina" }

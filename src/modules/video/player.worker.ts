@@ -1,0 +1,423 @@
+/// <reference lib="webworker" />
+// Video render worker.
+//
+// One worker serves several tiles. For each stream it owns a WebSocket to
+// the engine's media plane, a platform video decoder (WebCodecs) and the
+// tile's OffscreenCanvas. It contains no camera, protocol or reconnection
+// logic: the Rust engine decides what is sent and when.
+
+import { parseMessage, parseState, type ConfigMessage } from "./wire";
+
+export type HardwarePreference = "prefer-hardware" | "prefer-software" | "no-preference";
+
+export type ToWorker =
+  | { type: "open"; id: number; url: string; canvas: OffscreenCanvas; hardware: HardwarePreference }
+  | { type: "close"; id: number }
+  | { type: "snapshot"; id: number; requestId: number }
+  /** Size of the tile in device pixels; pictures are drawn no larger (VID-11). */
+  | { type: "resize"; id: number; width: number; height: number }
+  /** Liveness check from the pool (FE-06). */
+  | { type: "ping"; seq: number };
+
+export type FromWorker =
+  | { type: "state"; id: number; state: string; message: string; code?: string }
+  | { type: "info"; id: number; codec: string; width: number; height: number; hardware: string }
+  | { type: "stats"; id: number; fps: number; dropped: number; queue: number }
+  | { type: "snapshot"; id: number; requestId: number; blob: Blob | null }
+  | { type: "closed"; id: number; reason: string }
+  /** Presentation time (µs, media time) of the picture just shown; at most 4 per second (VID-04). */
+  | { type: "frame"; id: number; pts: number }
+  | { type: "pong"; seq: number };
+
+/** Frames waiting in the decoder beyond which we skip to the next key frame. */
+const MAX_DECODE_QUEUE = 24;
+/** Minimum interval between frame-time reports. */
+const FRAME_REPORT_MS = 250;
+/** How long a full-resolution snapshot waits for the next picture. */
+const SNAPSHOT_WAIT_MS = 1500;
+
+const post = (m: FromWorker) => (self as unknown as DedicatedWorkerGlobalScope).postMessage(m);
+
+export class Player {
+  private ws: WebSocket | null = null;
+  private decoder: VideoDecoder | null = null;
+  private ctx: OffscreenCanvasRenderingContext2D | null;
+  private config: ConfigMessage | null = null;
+  private needKey = true;
+  private closed = false;
+  private rendered = 0;
+  private dropped = 0;
+  /** Frames handed to the decoder since it last produced a picture. */
+  private fedSinceOutput = 0;
+  private starvedReports = 0;
+  private starvedNotified = false;
+  private statsTimer: number;
+  private lastStats = performance.now();
+  /** Tile size in device pixels (0 = not known yet: draw at full size). */
+  private targetW = 0;
+  private targetH = 0;
+  private lastFrameReport = 0;
+  /** Last problem the server reported, kept for the close reason (VID-10). */
+  private lastProblem = "";
+  private snapshotWaiters: Array<(b: Blob | null) => void> = [];
+
+  constructor(
+    private id: number,
+    url: string,
+    private canvas: OffscreenCanvas,
+    private hardware: HardwarePreference,
+  ) {
+    this.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+    this.statsTimer = self.setInterval(() => this.reportStats(), 2000);
+    this.connect(url);
+  }
+
+  private connect(url: string) {
+    const ws = new WebSocket(url);
+    ws.binaryType = "arraybuffer";
+    this.ws = ws;
+    ws.onmessage = (ev) => {
+      if (this.closed) return;
+      if (typeof ev.data === "string") {
+        const s = parseState(ev.data);
+        if (s) {
+          if (s.state !== "live") this.needKey = true;
+          if (s.state === "live") this.lastProblem = "";
+          else if (s.message) this.lastProblem = s.message;
+          post({ type: "state", id: this.id, state: s.state, message: s.message, ...(s.code ? { code: s.code } : {}) });
+        }
+        return;
+      }
+      const msg = parseMessage(ev.data as ArrayBuffer);
+      if (!msg) return;
+      if (msg.kind === "config") void this.configure(msg);
+      else this.onFrame(msg.key, msg.timestamp, msg.payload);
+    };
+    ws.onclose = (ev) => {
+      if (this.closed) return;
+      // 1006 with no data usually means the ticket was refused.
+      // Keep the server's own explanation (for example the viewer limit)
+      // rather than a generic "connection closed" (VID-10).
+      post({ type: "closed", id: this.id, reason: ev.reason || this.lastProblem || `connection closed (${ev.code})` });
+    };
+    ws.onerror = () => {
+      // onclose follows and reports the failure.
+    };
+  }
+
+  private async configure(cfg: ConfigMessage) {
+    this.config = cfg;
+    this.needKey = true;
+    this.resetDecoder();
+    if (cfg.codec === "jpeg") {
+      post({ type: "info", id: this.id, codec: "MJPEG", width: cfg.width, height: cfg.height, hardware: "software" });
+      return;
+    }
+    if (typeof VideoDecoder === "undefined") {
+      post({ type: "state", id: this.id, state: "unsupported", message: "This system has no video decoder (WebCodecs is unavailable)." });
+      return;
+    }
+    const base: VideoDecoderConfig = {
+      codec: cfg.codecString,
+      codedWidth: cfg.width,
+      codedHeight: cfg.height,
+      optimizeForLatency: true,
+    };
+    if (cfg.extraData.length > 0) base.description = cfg.extraData;
+
+    // Try the preferred acceleration first, then whatever the platform has.
+    const order: HardwarePreference[] =
+      this.hardware === "no-preference" ? ["no-preference"] : [this.hardware, "no-preference"];
+    let chosen: VideoDecoderConfig | null = null;
+    let used = "";
+    for (const pref of order) {
+      const candidate = { ...base, hardwareAcceleration: pref };
+      try {
+        const support = await VideoDecoder.isConfigSupported(candidate);
+        if (support.supported) {
+          chosen = candidate;
+          used = pref;
+          break;
+        }
+      } catch {
+        // try the next preference
+      }
+    }
+    if (this.closed || this.config !== cfg) return;
+    const label = cfg.codec === "h265" ? "H.265" : "H.264";
+    if (!chosen) {
+      const hint =
+        cfg.codec === "h265"
+          ? " Install the HEVC Video Extensions or switch this camera's stream to H.264."
+          : "";
+      post({
+        type: "state",
+        id: this.id,
+        state: "unsupported",
+        message: `${label} (${cfg.codecString}) cannot be decoded on this computer.${hint}`,
+      });
+      return;
+    }
+    const decoder = new VideoDecoder({
+      output: (frame) => this.render(frame),
+      error: (e) => {
+        // A decode error breaks the picture chain: start again at a key frame.
+        if (this.decoder === decoder) {
+          this.needKey = true;
+          this.resetDecoder();
+          if (this.config) void this.configure(this.config);
+        }
+        console.warn("decoder error", e.message);
+      },
+    });
+    try {
+      decoder.configure(chosen);
+    } catch (e) {
+      post({ type: "state", id: this.id, state: "unsupported", message: `${label} decoder could not be started: ${String(e)}` });
+      return;
+    }
+    this.decoder = decoder;
+    post({ type: "info", id: this.id, codec: label, width: cfg.width, height: cfg.height, hardware: used });
+  }
+
+  private resetDecoder() {
+    const d = this.decoder;
+    this.decoder = null;
+    if (d && d.state !== "closed") {
+      try {
+        d.close();
+      } catch {
+        // already closed
+      }
+    }
+  }
+
+  private onFrame(key: boolean, timestamp: number, payload: Uint8Array) {
+    const cfg = this.config;
+    if (!cfg) return;
+    if (cfg.codec === "jpeg") {
+      void this.renderJpeg(payload, timestamp);
+      return;
+    }
+    const decoder = this.decoder;
+    if (!decoder || decoder.state !== "configured") return;
+    if (decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
+      // The decoder cannot keep up. Skip to the next key frame instead of
+      // letting latency and memory grow.
+      this.needKey = true;
+    }
+    if (this.needKey) {
+      if (!key) {
+        this.dropped++;
+        return;
+      }
+      this.needKey = false;
+    }
+    try {
+      decoder.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp, data: payload }));
+      this.fedSinceOutput++;
+    } catch {
+      this.needKey = true;
+    }
+  }
+
+  /** Canvas size for a picture: the tile's size, never larger than the picture, same aspect. */
+  private drawSize(w: number, h: number): [number, number] {
+    if (this.targetW <= 0 || this.targetH <= 0) return [w, h];
+    const scale = Math.min(1, this.targetW / w, this.targetH / h);
+    return [Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale))];
+  }
+
+  private draw(image: CanvasImageSource, w: number, h: number) {
+    const [cw, ch] = this.drawSize(w, h);
+    if (this.canvas.width !== cw || this.canvas.height !== ch) {
+      this.canvas.width = cw;
+      this.canvas.height = ch;
+    }
+    this.ctx!.drawImage(image, 0, 0, cw, ch);
+  }
+
+  private reportFrame(pts: number) {
+    const now = performance.now();
+    if (now - this.lastFrameReport < FRAME_REPORT_MS) return;
+    this.lastFrameReport = now;
+    post({ type: "frame", id: this.id, pts });
+  }
+
+  /** Serves waiting snapshots from a picture at its full resolution. */
+  private serveSnapshots(image: CanvasImageSource, w: number, h: number) {
+    if (this.snapshotWaiters.length === 0) return;
+    const waiters = this.snapshotWaiters;
+    this.snapshotWaiters = [];
+    try {
+      const full = new OffscreenCanvas(w, h);
+      full.getContext("2d")!.drawImage(image, 0, 0, w, h);
+      void full
+        .convertToBlob({ type: "image/jpeg", quality: 0.92 })
+        .then((b) => waiters.forEach((r) => r(b)))
+        .catch(() => waiters.forEach((r) => r(null)));
+    } catch {
+      waiters.forEach((r) => r(null));
+    }
+  }
+
+  setTarget(width: number, height: number) {
+    this.targetW = Math.max(0, Math.round(width));
+    this.targetH = Math.max(0, Math.round(height));
+  }
+
+  private render(frame: VideoFrame) {
+    try {
+      if (this.closed || !this.ctx) return;
+      const w = frame.displayWidth;
+      const h = frame.displayHeight;
+      this.serveSnapshots(frame, w, h);
+      this.draw(frame, w, h);
+      this.reportFrame(frame.timestamp);
+      this.rendered++;
+      this.fedSinceOutput = 0;
+      this.starvedReports = 0;
+      if (this.starvedNotified) {
+        this.starvedNotified = false;
+        post({ type: "state", id: this.id, state: "live", message: "" });
+      }
+    } finally {
+      frame.close();
+    }
+  }
+
+  private jpegBusy = false;
+  private async renderJpeg(payload: Uint8Array, pts: number) {
+    if (this.jpegBusy) {
+      this.dropped++;
+      return;
+    }
+    this.jpegBusy = true;
+    try {
+      const bitmap = await createImageBitmap(new Blob([payload.slice()], { type: "image/jpeg" }));
+      if (!this.closed && this.ctx) {
+        this.serveSnapshots(bitmap, bitmap.width, bitmap.height);
+        this.draw(bitmap, bitmap.width, bitmap.height);
+        this.reportFrame(pts);
+        this.rendered++;
+      }
+      bitmap.close();
+    } catch {
+      this.dropped++;
+    } finally {
+      this.jpegBusy = false;
+    }
+  }
+
+  private reportStats() {
+    const now = performance.now();
+    const secs = (now - this.lastStats) / 1000;
+    this.lastStats = now;
+    post({
+      type: "stats",
+      id: this.id,
+      fps: secs > 0 ? Math.round((this.rendered / secs) * 10) / 10 : 0,
+      dropped: this.dropped,
+      queue: this.decoder?.decodeQueueSize ?? 0,
+    });
+    this.rendered = 0;
+    // Watchdog: the decoder accepts frames but returns no pictures. This
+    // happens without any error when the system has run out of decoder
+    // instances, so it must be detected and reported here.
+    if (this.fedSinceOutput > 20) {
+      this.starvedReports++;
+      if (this.starvedReports >= 3 && !this.starvedNotified) {
+        this.starvedNotified = true;
+        post({
+          type: "state",
+          id: this.id,
+          state: "unsupported",
+          message:
+            "The video decoder is not producing pictures. This computer has probably reached the number of streams it can decode at once; show fewer cameras.",
+        });
+      }
+    }
+  }
+
+  /**
+   * A snapshot at the stream's full resolution, taken from the next picture
+   * (the canvas may be smaller than the video). Falls back to the canvas if
+   * no picture arrives in time, e.g. a paused or stalled stream.
+   */
+  snapshot(): Promise<Blob | null> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (b: Blob | null) => {
+        if (settled) return;
+        settled = true;
+        resolve(b);
+      };
+      this.snapshotWaiters.push(done);
+      self.setTimeout(() => {
+        if (settled) return;
+        this.snapshotWaiters = this.snapshotWaiters.filter((w) => w !== done);
+        if (this.canvas.width === 0 || this.canvas.height === 0) return done(null);
+        this.canvas
+          .convertToBlob({ type: "image/jpeg", quality: 0.92 })
+          .then(done)
+          .catch(() => done(null));
+      }, SNAPSHOT_WAIT_MS);
+    });
+  }
+
+  close() {
+    this.closed = true;
+    this.snapshotWaiters.forEach((w) => w(null));
+    this.snapshotWaiters = [];
+    self.clearInterval(this.statsTimer);
+    this.resetDecoder();
+    if (this.ws) {
+      this.ws.onmessage = null;
+      this.ws.onclose = null;
+      try {
+        this.ws.close();
+      } catch {
+        // already closed
+      }
+      this.ws = null;
+    }
+  }
+}
+
+const players = new Map<number, Player>();
+
+function onMessage(ev: MessageEvent<ToWorker>) {
+  const m = ev.data;
+  switch (m.type) {
+    case "open": {
+      players.get(m.id)?.close();
+      players.set(m.id, new Player(m.id, m.url, m.canvas, m.hardware));
+      break;
+    }
+    case "close": {
+      players.get(m.id)?.close();
+      players.delete(m.id);
+      break;
+    }
+    case "snapshot": {
+      const p = players.get(m.id);
+      const done = (blob: Blob | null) => post({ type: "snapshot", id: m.id, requestId: m.requestId, blob });
+      if (p) void p.snapshot().then(done);
+      else done(null);
+      break;
+    }
+    case "resize": {
+      players.get(m.id)?.setTarget(m.width, m.height);
+      break;
+    }
+    case "ping": {
+      post({ type: "pong", seq: m.seq });
+      break;
+    }
+  }
+}
+
+// Install the handler only inside a real worker (importing this module
+// elsewhere, e.g. in tests, must not take over the page's messages).
+const inWorker = typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope;
+if (inWorker) self.onmessage = onMessage;

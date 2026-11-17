@@ -1,0 +1,15 @@
+CUL VMS - open-source video management system
+Copyright (c) 2026 ADON DOMINIC
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes third-party software. The components, their versions
+and licences are listed in THIRD_PARTY_LICENSES.md and SBOM.md.
+
+"the institution" and related names are the property of
+their owner and are used here only to identify the institution for which
+this software was written. Their use does not imply ownership, endorsement
+or maintenance of this software by the institution. See COPYRIGHT.md.
+
+Dahua, Hikvision, ONVIF and other product names are trademarks of their
+respective owners and are used only to describe compatibility.

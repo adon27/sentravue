@@ -1,0 +1,209 @@
+# Administrator guide
+
+Applies to CUL VMS 0.1.0 (development preview). Features marked "not
+implemented" in the README are not covered.
+
+## Installation
+
+1. Run `CUL-VMS-Setup.exe` on Windows 10/11 x64. It asks whether to
+   install for **anyone using this computer** (into Program Files; needs
+   administrator rights) or **only for me** (into `%LOCALAPPDATA%\CUL VMS`;
+   no administrator rights). Choose *anyone* on a shared CCTV desk.
+   Silent install: `CUL-VMS-Setup.exe /S`. If version 0.1 was installed
+   for one user, uninstall it first.
+   Either way, all Windows accounts share one data folder,
+   `%ProgramData%\CUL VMS` (devices, users, recordings index, logs,
+   backups). The installer creates it with restricted permissions (see
+   SECURITY.md).
+2. The installer adds a Start menu entry and an uninstaller. It carries
+   Microsoft's WebView2 runtime installer and installs the runtime if it is
+   missing (Windows 10); no internet access is needed. Windows 11 already
+   includes the runtime.
+3. CUL VMS starts by itself when a Windows user signs in (Settings,
+   "Start CUL VMS when Windows starts"), and Windows restarts it after a
+   crash or an update reboot. For an unattended CCTV desk, also set the PC
+   to sign in automatically or keep a user signed in, and stop it from
+   sleeping. See docs/SOAK-TEST.md before relying on unattended running.
+4. The installer is not code-signed; Windows SmartScreen will warn. Verify
+   the file's checksum against the release notes before running it.
+
+Upgrading: run the newer installer over the existing installation. Data is
+kept (it lives outside the program folder). Uninstalling removes the
+program but leaves the data folder; delete
+`%ProgramData%\CUL VMS` yourself for a clean removal.
+
+Upgrading from 0.1: on first start, the database of the Windows account
+that used 0.1 is moved to the shared folder, and its camera passwords are
+re-encrypted so every account can use them. Start the new version first
+with that same account; a note is left in the old folder. Passwords that
+cannot be re-encrypted keep working for their own account only, until
+they are re-entered.
+
+Recommendation: run CUL VMS under a dedicated Windows account on monitoring
+workstations (camera passwords are encrypted for the Windows account).
+
+## First start
+
+There is no default password. The first screen creates the administrator
+account (password: at least 10 characters with letters and a digit or
+symbol). Keep it safe: there is no recovery mechanism other than another
+administrator resetting it or restoring a backup.
+
+## Adding devices
+
+Devices → **Add device**.
+
+| Integration | Use for | What you enter |
+|---|---|---|
+| ONVIF | Any ONVIF camera or recorder | Address, HTTP (ONVIF) port, RTSP port, ONVIF user |
+| Hikvision / Dahua | Their recorders and cameras | Address, ports, user. Then "Read channels from device" (needs ONVIF enabled) or "Generate channels" (RTSP address scheme) |
+| Generic RTSP | Anything else with an RTSP address | Address, RTSP port, user; then add each channel's stream address by hand |
+
+- **Test connection** checks reachability and, for ONVIF, the credentials,
+  model and channel count. Nothing is saved by the test.
+- **Read channels from device** registers one channel per video source with
+  its main and sub stream and PTZ capability. It can be repeated safely:
+  channels are refreshed, never duplicated, and your channel names are kept.
+- Stream addresses must not contain a user name or password; credentials
+  are taken from the device entry.
+- A recorder is one device with many channels.
+
+Device-side checklist: enable ONVIF (and create an ONVIF user where the
+device requires one); enable RTSP; give the camera user only the rights it
+needs (live view, PTZ). If a device locks accounts after failed logins,
+note that CUL VMS retries a rejected login only every 5 minutes.
+
+### Groups
+
+Create groups (site / building / floor / department / custom) in the left
+panel; groups nest. Assign a device's group in its dialog or with the bulk
+"Move to…" action. Deleting a group keeps its devices (they become
+ungrouped). Roles can be granted access to whole groups.
+
+### Discovery
+
+Devices → **Discover**.
+
+- *Find ONVIF devices* — multicast discovery on this computer's network
+  segment.
+- *Scan range* — only for networks you authorised in Settings → Network.
+  Results marked "Port scan" are candidates identified by open ports, not
+  confirmed cameras.
+
+### Import and export
+
+Export produces a JSON inventory (groups, devices, channels) **without
+passwords**. Import skips devices that already exist and never overwrites.
+Enter device passwords after importing.
+
+## Users, roles and permissions
+
+Users & Permissions → Roles. Built-in roles: Administrator (everything,
+not editable), Operator, Viewer. Create roles as needed:
+
+- Tick the permissions the role needs.
+- Under *Camera access*, tick groups (includes sub-groups) and/or
+  individual cameras. A role without "Access every camera channel" and
+  without any grant sees no cameras.
+- Saving a role signs out the users who hold it.
+
+Users: set "Must change password at next sign-in" for new accounts.
+Deactivate rather than delete to keep the account name reserved. The last
+active administrator cannot be removed, demoted or deactivated.
+
+## Settings
+
+Settings → General. Notable items:
+
+- **Maximum simultaneous live streams** — protects the workstation. It is
+  not a limit on registered cameras. Raise it after checking Diagnostics.
+- **Use main stream up to this many tiles** — larger grids use sub streams.
+- **Video decoding** — hardware preferred by default, with fallback.
+- **Lock session after idle minutes** — 0 disables.
+- **Retention** for events and audit records.
+- **Allow automatic sign-in** — on by default. When on, users may tick
+  "Sign in automatically on this computer". Anyone who can use that
+  Windows account then has that CUL VMS user's access. Turn it off on
+  shared, public or unattended computers, and do not use automatic
+  sign-in for administrator accounts. Turning it off cancels every
+  automatic sign-in at once. The stored secret is encrypted with DPAPI for
+  the Windows account that enabled it, so copying the data folder to
+  another account or computer does not carry it over.
+- **Recording file length** — 30 to 600 seconds (default 120). Applies to
+  the next file each recorder starts.
+
+## Storage and recording
+
+Local recording needs at least one storage location: **Storage → Add
+location**. Give a full folder path on a local disk or a network share
+(for example `D:\CCTV` or `\\server\share\cctv`); it is created if needed
+and checked for write access. Each location has:
+
+- **Free-space reserve (GB)** — when free space falls below it, the oldest
+  recordings in that location are deleted until it is restored, and a
+  *Storage critical* event is raised; *Storage warning* is raised below
+  twice the reserve. An unreachable folder raises *Storage critical*.
+- **Keep recordings for (days)** — older recordings are deleted.
+
+Rules are applied every five minutes, or at once with **Apply retention
+now**. New files go to the first enabled location (in the order added)
+that is reachable and above its reserve. A location cannot be removed
+while it holds recordings; untick "Use this location for new recordings"
+to stop writing to it. The folder of a location cannot be changed.
+
+Files are stored as `<location>\channel-<id>\<YYYY-MM-DD>\<hhmmss>-<random>.mp4`, with the date and time in UTC. Do not edit or
+move them by hand: playback finds files through the database, and an
+edited file fails integrity verification. Each finished file's SHA-256 is
+kept for verification. After a crash or power cut, files that were being
+written are marked *Interrupted* at the next start and remain playable.
+
+Recording schedules are set per camera on the **Recordings** page (see
+the user guide). Recordings of a deleted camera are kept until retention
+removes them and are visible only to users with access to all cameras.
+
+Local recording has been tested with the camera simulator only, not with
+real cameras; see docs/COMPATIBILITY.md.
+
+## Backup and restore
+
+Settings → Backup & Restore.
+
+- **Back up now** writes a consistent copy of the database to the backups
+  folder while the application runs.
+- **Restore** requires your password, verifies the file, and takes effect
+  at the next start. The database it replaces is kept beside it
+  (`culvms.db.before-restore-<time>`).
+- To restore a backup from another computer, copy the `.db` file into the
+  backups folder first (path under Settings → Diagnostics → Data folder).
+  Device passwords from another Windows account cannot be decrypted; enter
+  them again.
+
+Copy backups off the machine; a backup on the same disk does not protect
+against disk failure.
+
+## Audit log
+
+Settings → Audit Log shows sign-ins, failures, refused actions, device,
+user, permission and configuration changes, discovery scans, exports and
+backups. **Verify integrity** recomputes the hash chain and reports the
+first altered record, if any.
+
+## Diagnostics and troubleshooting
+
+Settings → Diagnostics shows CPU, memory, database, per-stream measured
+frame rate, bitrate, lost packets, frames skipped for slow viewers and
+reconnect counts.
+
+| Symptom | Likely cause and action |
+|---|---|
+| Tile: "Device rejected the credentials" | Wrong user/password, or the device needs a separate ONVIF/RTSP user. Fix it in the device dialog; streams reconnect immediately. |
+| Tile: "Cannot decode this stream" (H.265) | Windows has no HEVC decoder. Install the HEVC Video Extensions, or set the camera's stream (at least the sub stream) to H.264. |
+| Tile: "Reconnecting… 404" | The stream address is wrong for this model. Read channels over ONVIF or correct the address. |
+| Tile: "limit of N simultaneous live streams" | Raise the limit in Settings or show fewer cameras. |
+| "Read channels" fails, RTSP port reachable | ONVIF disabled on the device, wrong HTTP port, or no ONVIF user. |
+| Choppy video on large grids | Check Diagnostics: "skipped for slow viewers" rising means decoding cannot keep up — use sub streams, a smaller grid, or a faster GPU. "Lost packets" rising means a network problem. |
+| ONVIF discovery finds nothing | Devices are on another VLAN (multicast does not cross routers), or a firewall blocks UDP 3702. |
+
+Logs are in the log folder shown in Diagnostics (14 daily files kept).
+They never contain passwords. Set `CULVMS_LOG=debug` before starting for
+more detail.

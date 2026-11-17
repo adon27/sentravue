@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (format, lint, test)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            tests/camsim
+      # tauri-build embeds the frontend directory; an empty one is enough
+      # for compiling and testing the backend.
+      - name: Placeholder frontend output
+        shell: bash
+        run: mkdir -p dist && echo "<!doctype html><title>CUL VMS</title>" > dist/index.html
+      - name: Format
+        run: cargo fmt --check
+        working-directory: src-tauri
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: src-tauri
+      - name: Check all targets
+        run: cargo check --locked --all-targets
+        working-directory: src-tauri
+      - name: Unit and end-to-end tests
+        run: cargo test --locked
+        working-directory: src-tauri
+      - name: Simulator format, lint and tests
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+        working-directory: tests/camsim
+
+  frontend:
+    name: Frontend (types, tests, build)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  licences:
+    name: Licence policy
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Disallowed licences
+        run: python scripts/licenses.py --check
+      - name: Inventory is up to date
+        shell: bash
+        run: |
+          python scripts/licenses.py
+          git diff --exit-code -- THIRD_PARTY_LICENSES.md SBOM.md

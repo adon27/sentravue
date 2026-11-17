@@ -1,0 +1,42 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.log
+
+# Never commit runtime data, databases, recordings or secrets
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+recordings/
+snapshots/
+exports/
+backups/
+
+# Manufacturer SDK files must be supplied by the user, never committed
+sdk/
+*.dll
+
+# Editor and OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Simulator build output
+tests/camsim/target/
+scripts/e2e/out/
+release/
+
+# Site study material: device exports hold encrypted recorder credentials
+AD-ASSETS/
+
+# Per-session cargo build folders
+src-tauri/target-*/

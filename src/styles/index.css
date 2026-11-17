@@ -1,0 +1,278 @@
+@import "tailwindcss";
+
+/* Roboto is bundled with the application (it runs offline; the CSP allows
+   only local fonts). Latin subset, the weights the type scale uses. */
+@import "@fontsource/roboto/latin-400.css";
+@import "@fontsource/roboto/latin-500.css";
+@import "@fontsource/roboto/latin-600.css";
+@import "@fontsource/roboto/latin-700.css";
+@import "@fontsource/roboto-mono/latin-400.css";
+@import "@fontsource/roboto-mono/latin-500.css";
+
+/*
+ * CUL VMS design tokens: Material 3 dark with an Electric Blue accent.
+ * See docs/design/ for the references. Rules:
+ * - Status colours (online / critical / warning / info) only convey state
+ *   and are never replaced by the accent.
+ * - Small text never uses a colour below 4.5:1 on its surface (WCAG 2.2
+ *   AA). Where a specified fill is too dark for text, a lighter "-text"
+ *   variant is used for text and the fill keeps the specified value:
+ *   white on #3478F6 is 4.07:1, so filled buttons use --primary-strong
+ *   (#2F6FE6, 4.63:1); blue and red text use #8FB4FF and #FF8A92.
+ */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* accent */
+  --primary: #3478f6;
+  --primary-strong: #2f6fe6;
+  --primary-hover: #3f7ff0;
+  --on-primary: #ffffff;
+  --primary-container: #173b78;
+  --on-primary-container: #dce7ff;
+  --primary-text: #8fb4ff;
+  --primary-soft: rgba(52, 120, 246, 0.16);
+
+  /* surfaces */
+  --bg: #0b0f19;
+  --surface: #111827;
+  --container-lowest: #0d1421;
+  --container-low: #151f30;
+  --container: #1b2638;
+  --container-high: #222f43;
+  --container-highest: #2b394f;
+
+  /* text */
+  --text: #f4f6fc;
+  --text-secondary: #b8c4d8;
+  --text-muted: #8795ab;
+  --text-disabled: #68768b;
+
+  /* lines */
+  --outline: #46536a;
+  --outline-subtle: #2b374b;
+
+  /* status: fills, and text variants that meet AA on dark surfaces */
+  --ok: #20c878;
+  --crit: #f05c65;
+  --warn: #f2ad38;
+  --info: #3478f6;
+  --ok-text: #20c878;
+  --crit-text: #ff8a92;
+  --warn-text: #f2ad38;
+  --info-text: #8fb4ff;
+
+  --video-bg: #05080f;
+  --scrim: rgba(5, 8, 15, 0.66);
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+/* Light theme, kept because the "ui.theme" setting exists. Derived from the
+   same roles; the dark theme is the designed default. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --primary: #2f6fe6;
+  --primary-strong: #1f5fd0;
+  --primary-hover: #1a54bb;
+  --on-primary: #ffffff;
+  --primary-container: #dce7ff;
+  --on-primary-container: #0f2f66;
+  --primary-text: #1f5fd0;
+  --primary-soft: rgba(47, 111, 230, 0.12);
+  --bg: #eef1f6;
+  --surface: #ffffff;
+  --container-lowest: #f7f9fc;
+  --container-low: #f2f5f9;
+  --container: #eaeef4;
+  --container-high: #e2e7ef;
+  --container-highest: #d8dee8;
+  --text: #121a29;
+  --text-secondary: #3d4a5f;
+  --text-muted: #5a6779;
+  --text-disabled: #8a95a5;
+  --outline: #9aa5b6;
+  --outline-subtle: #d3d9e3;
+  --ok: #138a52;
+  --crit: #c9343e;
+  --warn: #a8690a;
+  --info: #1f5fd0;
+  --ok-text: #0f7a47;
+  --crit-text: #b52f38;
+  --warn-text: #8a5608;
+  --info-text: #1f5fd0;
+  --video-bg: #0b0f16;
+  --scrim: rgba(18, 26, 41, 0.45);
+  --shadow: 0 12px 32px rgba(20, 30, 50, 0.18);
+  --shadow-sm: 0 4px 12px rgba(20, 30, 50, 0.12);
+}
+
+@theme inline {
+  /* Names used across the pages. Older names map onto the new roles so
+     every screen picks up the new palette. */
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--container);
+  --color-surface-3: var(--container-high);
+  --color-c-lowest: var(--container-lowest);
+  --color-c-low: var(--container-low);
+  --color-c: var(--container);
+  --color-c-high: var(--container-high);
+  --color-c-highest: var(--container-highest);
+  --color-line: var(--outline-subtle);
+  --color-line-strong: var(--outline);
+  --color-fg: var(--text);
+  --color-muted: var(--text-secondary);
+  --color-faint: var(--text-muted);
+  --color-disabled: var(--text-disabled);
+  --color-accent: var(--primary);
+  --color-accent-strong: var(--primary-strong);
+  --color-accent-hover: var(--primary-hover);
+  --color-accent-fg: var(--on-primary);
+  --color-accent-soft: var(--primary-soft);
+  --color-accent-text: var(--primary-text);
+  --color-pc: var(--primary-container);
+  --color-on-pc: var(--on-primary-container);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-crit: var(--crit);
+  --color-info: var(--info);
+  --color-video: var(--video-bg);
+
+  --font-sans: "Roboto", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Roboto Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+
+  /* Radii: small controls 8, inputs 10, cards and panels 16, dialogs 20. */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-input: 10px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+}
+
+/* Text colours for status and accent use the AA text variants. These sit
+   outside Tailwind's layers so they win over the generated utilities. */
+.text-crit {
+  color: var(--crit-text);
+}
+.text-info,
+.text-accent {
+  color: var(--primary-text);
+}
+.text-ok {
+  color: var(--ok-text);
+}
+.text-warn {
+  color: var(--warn-text);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input,
+textarea,
+[data-selectable] {
+  user-select: text;
+}
+
+*:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--outline);
+  border-radius: 6px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--outline);
+  border-radius: 6px;
+  background: var(--container-highest);
+  color: var(--text-secondary);
+  font: 500 11px var(--font-sans);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+.rise {
+  animation: rise 140ms ease-out;
+}
+
+@keyframes slide-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+.slide-in {
+  animation: slide-in 180ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation-duration: 2.4s;
+  }
+  .rise,
+  .slide-in {
+    animation: none;
+  }
+  * {
+    transition: none !important;
+  }
+}

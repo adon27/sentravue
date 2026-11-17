@@ -1,0 +1,375 @@
+//! One camera stream: owns the connection task, reconnection policy and
+//! statistics, and publishes into a `Hub`.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use retina::client::SessionGroup;
+use tokio::sync::{broadcast, Semaphore};
+use tokio::task::JoinHandle;
+
+use super::hub::Hub;
+use super::rtsp::{self, RtspError, Sink};
+use super::types::{Frame, PlaybackRegistry, SessionState, StreamKey, StreamSource, StreamStats, VideoConfig};
+use crate::error::AppError;
+
+pub type ResolveFuture = Pin<Box<dyn Future<Output = Result<StreamSource, AppError>> + Send>>;
+/// Looks up where a stream lives. Supplied by the application layer so the
+/// engine has no dependency on the device inventory or credential store.
+pub type Resolver = Arc<dyn Fn(StreamKey) -> ResolveFuture + Send + Sync>;
+
+#[derive(Debug, Clone)]
+pub struct EngineEvent {
+    pub key: StreamKey,
+    pub state: SessionState,
+}
+
+/// Dependencies shared by every session.
+pub struct EngineShared {
+    pub resolver: Resolver,
+    /// Bounds simultaneous connection attempts (prevents reconnect storms
+    /// when, for example, a switch or recorder comes back).
+    pub connect_limiter: Arc<Semaphore>,
+    pub group: Arc<SessionGroup>,
+    pub events: broadcast::Sender<EngineEvent>,
+    pub epoch: Instant,
+    /// Open recorder playbacks (see `StreamKey::playback`).
+    pub playbacks: Arc<PlaybackRegistry>,
+}
+
+pub const BACKOFF_MIN: Duration = Duration::from_secs(1);
+pub const BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// Retry interval after the device rejected the credentials. Deliberately
+/// long: many recorders lock the account or the client address after a
+/// handful of failed logins.
+pub const AUTH_RETRY: Duration = Duration::from_secs(300);
+pub const ERROR_RETRY: Duration = Duration::from_secs(60);
+/// A playback interrupted with less than this left is treated as ended.
+const PLAYBACK_TAIL: Duration = Duration::from_secs(2);
+/// A connection that stayed up this long resets the backoff.
+const STABLE_AFTER: Duration = Duration::from_secs(30);
+
+/// Exponential backoff with jitter.
+#[derive(Debug)]
+pub struct Backoff {
+    current: Duration,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Backoff { current: BACKOFF_MIN }
+    }
+}
+
+impl Backoff {
+    pub fn reset(&mut self) {
+        self.current = BACKOFF_MIN;
+    }
+
+    /// Next delay: the current step with +/-25% jitter, then doubles.
+    pub fn next_delay(&mut self) -> Duration {
+        let base = self.current;
+        self.current = (self.current * 2).min(BACKOFF_MAX);
+        let mut b = [0u8; 2];
+        crate::util::fill_random(&mut b);
+        let r = u16::from_le_bytes(b) as f64 / u16::MAX as f64; // 0..=1
+        base.mul_f64(0.75 + 0.5 * r)
+    }
+}
+
+#[derive(Default)]
+struct Rate {
+    window_start: Option<Instant>,
+    frames: u32,
+    bytes: u64,
+    fps: f32,
+    kbps: u32,
+}
+
+#[derive(Default)]
+struct Counters {
+    frames: AtomicU64,
+    bytes: AtomicU64,
+    lost: AtomicU64,
+    reconnects: AtomicU64,
+    /// Milliseconds since the engine epoch of the last frame, plus one
+    /// (zero means "no frame yet").
+    last_frame_ms: AtomicU64,
+    rate: Mutex<Rate>,
+    /// First and last presentation time of the current connection
+    /// attempt (`i64::MIN`: none yet); a playback uses them to resume.
+    attempt_first_pts: AtomicI64,
+    attempt_last_pts: AtomicI64,
+}
+
+pub struct StreamSession {
+    pub key: StreamKey,
+    pub hub: Arc<Hub>,
+    counters: Counters,
+    created: Instant,
+    epoch: Instant,
+    task: Mutex<Option<JoinHandle<()>>>,
+    /// Set by the manager's reaper while the session has no consumers.
+    pub(super) idle_since: Mutex<Option<Instant>>,
+}
+
+struct SessionSink {
+    session: Arc<StreamSession>,
+}
+
+impl Sink for SessionSink {
+    fn on_config(&mut self, config: Arc<VideoConfig>) {
+        self.session.hub.publish_config(config);
+    }
+
+    fn on_frame(&mut self, frame: Frame, lost_packets: u16) {
+        let s = &self.session;
+        let len = frame.len() as u64;
+        let _ =
+            s.counters.attempt_first_pts.compare_exchange(i64::MIN, frame.pts_us, Ordering::Relaxed, Ordering::Relaxed);
+        s.counters.attempt_last_pts.store(frame.pts_us, Ordering::Relaxed);
+        s.counters.frames.fetch_add(1, Ordering::Relaxed);
+        s.counters.bytes.fetch_add(len, Ordering::Relaxed);
+        if lost_packets > 0 {
+            s.counters.lost.fetch_add(lost_packets as u64, Ordering::Relaxed);
+        }
+        let now = Instant::now();
+        s.counters.last_frame_ms.store(now.duration_since(s.epoch).as_millis() as u64 + 1, Ordering::Relaxed);
+        {
+            let mut rate = s.counters.rate.lock().unwrap_or_else(|e| e.into_inner());
+            let start = *rate.window_start.get_or_insert(now);
+            rate.frames += 1;
+            rate.bytes += len;
+            let elapsed = now.duration_since(start);
+            if elapsed >= Duration::from_secs(2) {
+                let secs = elapsed.as_secs_f32();
+                rate.fps = rate.frames as f32 / secs;
+                rate.kbps = (rate.bytes as f32 * 8.0 / 1000.0 / secs) as u32;
+                rate.frames = 0;
+                rate.bytes = 0;
+                rate.window_start = Some(now);
+            }
+        }
+        s.hub.publish_frame(Arc::new(frame));
+    }
+}
+
+impl StreamSession {
+    pub fn new(key: StreamKey, epoch: Instant) -> Arc<StreamSession> {
+        Arc::new(StreamSession {
+            key,
+            hub: Arc::new(Hub::new()),
+            counters: Counters::default(),
+            created: Instant::now(),
+            epoch,
+            task: Mutex::new(None),
+            idle_since: Mutex::new(None),
+        })
+    }
+
+    fn set_state(&self, shared: &EngineShared, state: SessionState) {
+        if self.hub.state() == state {
+            return;
+        }
+        if !matches!(state, SessionState::Live) {
+            let mut rate = self.counters.rate.lock().unwrap_or_else(|e| e.into_inner());
+            *rate = Rate::default();
+        }
+        self.hub.publish_state(state.clone());
+        let _ = shared.events.send(EngineEvent { key: self.key, state });
+    }
+
+    /// Starts (or restarts) the connection task.
+    pub fn start(self: &Arc<Self>, shared: Arc<EngineShared>) {
+        let mut task = self.task.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(old) = task.take() {
+            old.abort();
+        }
+        let session = self.clone();
+        *task = Some(tokio::spawn(async move { worker(session, shared).await }));
+    }
+
+    /// Stops the connection and ends every subscription.
+    pub fn stop(&self, shared: &EngineShared) {
+        if let Some(task) = self.task.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            task.abort();
+        }
+        self.set_state(shared, SessionState::Stopped);
+    }
+
+    pub fn stats(&self) -> StreamStats {
+        let state = self.hub.state();
+        let config = self.hub.config();
+        let (fps, kbps) = {
+            let rate = self.counters.rate.lock().unwrap_or_else(|e| e.into_inner());
+            (rate.fps, rate.kbps)
+        };
+        let live = matches!(state, SessionState::Live);
+        let last = self.counters.last_frame_ms.load(Ordering::Relaxed);
+        let now_ms = self.epoch.elapsed().as_millis() as u64 + 1;
+        StreamStats {
+            channel_id: self.key.channel_id,
+            profile: self.key.profile,
+            state: state.name().to_string(),
+            message: state.message().to_string(),
+            codec: config.as_ref().map(|c| c.codec.label().to_string()).unwrap_or_default(),
+            width: config.as_ref().map(|c| c.width).unwrap_or(0),
+            height: config.as_ref().map(|c| c.height).unwrap_or(0),
+            fps: if live { (fps * 10.0).round() / 10.0 } else { 0.0 },
+            bitrate_kbps: if live { kbps } else { 0 },
+            frames: self.counters.frames.load(Ordering::Relaxed),
+            bytes: self.counters.bytes.load(Ordering::Relaxed),
+            lost_packets: self.counters.lost.load(Ordering::Relaxed),
+            dropped_for_viewers: self.hub.dropped(),
+            reconnects: self.counters.reconnects.load(Ordering::Relaxed),
+            subscribers: self.hub.subscriber_count(),
+            uptime_secs: self.created.elapsed().as_secs(),
+            last_frame_age_ms: (last > 0).then(|| now_ms.saturating_sub(last)),
+        }
+    }
+}
+
+impl Drop for StreamSession {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.get_mut().unwrap_or_else(|e| e.into_inner()).take() {
+            task.abort();
+        }
+    }
+}
+
+/// How to react to the end of a connection attempt.
+pub fn after_failure(result: &Result<(), RtspError>, backoff: &mut Backoff) -> (SessionState, Duration) {
+    match result {
+        Ok(()) => (SessionState::Reconnecting("the device closed the stream".into()), backoff.next_delay()),
+        Err(RtspError::Auth) => (SessionState::AuthFailed, AUTH_RETRY),
+        Err(e @ (RtspError::Unsupported(_) | RtspError::BadAddress(_))) => {
+            (SessionState::Error(e.to_string()), ERROR_RETRY)
+        }
+        Err(e) => (SessionState::Reconnecting(e.to_string()), backoff.next_delay()),
+    }
+}
+
+async fn worker(session: Arc<StreamSession>, shared: Arc<EngineShared>) {
+    let mut backoff = Backoff::default();
+    loop {
+        session.set_state(&shared, SessionState::Connecting);
+        // Wait for a connection slot. The slot is released as soon as video
+        // flows, or when the attempt fails.
+        let permit = match shared.connect_limiter.clone().acquire_owned().await {
+            Ok(p) => p,
+            Err(_) => return, // engine shut down
+        };
+        let mut permit = Some(permit);
+        let mut live_at: Option<Instant> = None;
+        session.counters.attempt_first_pts.store(i64::MIN, Ordering::Relaxed);
+        session.counters.attempt_last_pts.store(i64::MIN, Ordering::Relaxed);
+
+        let result = match (shared.resolver)(session.key).await {
+            Err(e) => Err(RtspError::BadAddress(e.to_string())),
+            Ok(source) => {
+                let mut sink = SessionSink { session: session.clone() };
+                let on_playing = || {
+                    permit.take();
+                    live_at = Some(Instant::now());
+                    session.set_state(&shared, SessionState::Live);
+                };
+                rtsp::run(&source, shared.group.clone(), shared.epoch, &mut sink, on_playing).await
+            }
+        };
+        drop(permit);
+
+        if session.key.is_playback() {
+            // The recorder closes a playback when the requested range ends:
+            // that is the end, not a fault to reconnect from.
+            if result.is_ok() {
+                tracing::info!(
+                    channel = session.key.channel_id,
+                    playback = session.key.playback,
+                    "playback reached the end"
+                );
+                session.set_state(&shared, SessionState::Stopped);
+                return;
+            }
+            // A playback whose range cannot be played (closed, used up, not
+            // a recorder) is finished, not retried every minute.
+            if let Err(RtspError::BadAddress(reason)) = &result {
+                session.set_state(&shared, SessionState::Error(reason.clone()));
+                return;
+            }
+            // After a fault, resume where the video got to ...
+            let first = session.counters.attempt_first_pts.load(Ordering::Relaxed);
+            let last = session.counters.attempt_last_pts.load(Ordering::Relaxed);
+            if first != i64::MIN && last > first {
+                shared.playbacks.advance(session.key.playback, Duration::from_micros((last - first) as u64));
+            }
+            // ... unless (almost) nothing is left: some recorders simply
+            // close the connection at the end instead of ending the stream.
+            if shared.playbacks.remaining(session.key.playback).is_none_or(|r| r < PLAYBACK_TAIL) {
+                tracing::info!(
+                    channel = session.key.channel_id,
+                    playback = session.key.playback,
+                    "playback reached the end"
+                );
+                session.set_state(&shared, SessionState::Stopped);
+                return;
+            }
+        }
+
+        if live_at.map(|t| t.elapsed() >= STABLE_AFTER).unwrap_or(false) {
+            backoff.reset();
+        }
+        let (state, delay) = after_failure(&result, &mut backoff);
+        tracing::info!(
+            channel = session.key.channel_id,
+            profile = session.key.profile.as_str(),
+            state = state.name(),
+            reason = state.message(),
+            retry_in_ms = delay.as_millis() as u64,
+            "stream connection ended"
+        );
+        session.counters.reconnects.fetch_add(1, Ordering::Relaxed);
+        session.set_state(&shared, state);
+        tokio::time::sleep(delay).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_grows_is_bounded_and_resets() {
+        let mut b = Backoff::default();
+        let mut previous_base = Duration::ZERO;
+        for step in 0..12 {
+            let base = b.current;
+            let d = b.next_delay();
+            assert!(d >= base.mul_f64(0.75) && d <= base.mul_f64(1.25), "step {step}: {d:?} vs {base:?}");
+            assert!(base >= previous_base);
+            assert!(base <= BACKOFF_MAX);
+            previous_base = base;
+        }
+        assert_eq!(b.current, BACKOFF_MAX);
+        b.reset();
+        assert_eq!(b.current, BACKOFF_MIN);
+    }
+
+    #[test]
+    fn failure_policy() {
+        let mut b = Backoff::default();
+        let (s, d) = after_failure(&Err(RtspError::Auth), &mut b);
+        assert_eq!(s, SessionState::AuthFailed);
+        assert_eq!(d, AUTH_RETRY, "auth failures must not be retried quickly");
+        let (s, d) = after_failure(&Err(RtspError::Unsupported("x".into())), &mut b);
+        assert!(matches!(s, SessionState::Error(_)));
+        assert_eq!(d, ERROR_RETRY);
+        let (s, d) = after_failure(&Err(RtspError::Timeout("t".into())), &mut b);
+        assert!(matches!(s, SessionState::Reconnecting(_)));
+        assert!(d <= BACKOFF_MIN.mul_f64(1.25));
+        let (s, _) = after_failure(&Ok(()), &mut b);
+        assert!(matches!(s, SessionState::Reconnecting(_)));
+    }
+}

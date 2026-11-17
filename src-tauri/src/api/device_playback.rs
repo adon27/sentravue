@@ -1,0 +1,351 @@
+//! Playback of recordings stored on the recorders themselves (Dahua NVR /
+//! XVR, Hikvision DVR), as SmartPSS and iVMS-4200 do.
+//!
+//! - [`search_device_recordings`] builds the timeline for one camera.
+//! - [`open_device_playback`] returns a media-plane ticket for a stream
+//!   that plays from a chosen time. Seeking opens a new playback from the
+//!   new time (both vendor apps do the same); the old one closes when its
+//!   viewer disconnects.
+//!
+//! All times exchanged with the UI are this computer's local wall-clock
+//! time. Recorder clocks drift, and a recorder stamps footage with its
+//! own clock, so requests are shifted by the device's measured skew and
+//! results shifted back. Footage that happened at 17:30 on .227 (3 h 47 min
+//! slow) is found under 13:43 on the recorder, and shown at 17:30 here.
+
+use chrono::NaiveDateTime;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{audit_ok, permit_channel, session};
+use crate::app::Core;
+use crate::devices::{drivers, repo};
+use crate::error::{AppError, AppResult};
+use crate::security::permissions as p;
+use crate::stream::types::{PlaybackEntry, StreamKey, StreamProfile};
+
+/// Longest range one search may cover.
+pub const MAX_SEARCH_DAYS: i64 = 7;
+/// Playback speeds offered (RTSP `Scale`), as in SmartPSS (1/4 to 8x).
+pub const SPEEDS: &[f32] = &[0.25, 0.5, 1.0, 2.0, 4.0, 8.0];
+
+/// Checks a requested speed; `None` means normal speed.
+pub fn speed(requested: Option<f32>) -> AppResult<f32> {
+    let s = requested.unwrap_or(1.0);
+    if SPEEDS.iter().any(|v| (v - s).abs() < 1e-6) {
+        Ok(s)
+    } else {
+        Err(AppError::invalid("speed must be one of 0.25, 0.5, 1, 2, 4 or 8"))
+    }
+}
+
+/// Longest single playback request; the viewer reopens to go further.
+pub const MAX_PLAYBACK_HOURS: i64 = 24;
+
+const TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
+
+fn parse_local(label: &str, s: &str) -> AppResult<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(s.trim(), TIME_FORMAT)
+        .map_err(|_| AppError::invalid(format!("{label} must look like 2026-11-16T08:00:00")))
+}
+
+fn fmt(t: NaiveDateTime) -> String {
+    t.format(TIME_FORMAT).to_string()
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeviceSpan {
+    /// This computer's local time, `YYYY-MM-DDThh:mm:ss`.
+    pub start: String,
+    pub end: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeviceRecordings {
+    pub channel_id: i64,
+    /// Device clock minus this computer's, applied to every time here.
+    pub clock_skew_secs: i64,
+    /// False when the skew could not be measured and 0 was assumed.
+    pub skew_known: bool,
+    pub spans: Vec<DeviceSpan>,
+}
+
+struct Target {
+    creds: repo::DeviceCredentials,
+    number: i64,
+    device_name: String,
+    stored_skew: Option<i64>,
+}
+
+async fn target(core: &Core, channel_id: i64) -> AppResult<Target> {
+    let channel = repo::get_channel(&core.db, channel_id).await?;
+    let device = repo::get_device(&core.db, channel.device_id).await?;
+    if !drivers::supports(&device.driver) {
+        return Err(AppError::Unsupported(
+            "playback from the recorder is available for Dahua and Hikvision devices".into(),
+        ));
+    }
+    if !device.enabled {
+        return Err(AppError::invalid("the device is disabled"));
+    }
+    Ok(Target {
+        creds: repo::credentials(&core.db, device.id).await?,
+        number: channel.channel_number,
+        device_name: device.name,
+        stored_skew: device.clock_skew_secs,
+    })
+}
+
+/// Lists recordings of one camera between `from` and `to` (local time).
+pub async fn search_device_recordings(
+    core: &Core,
+    token: &str,
+    channel_id: i64,
+    from: &str,
+    to: &str,
+) -> AppResult<DeviceRecordings> {
+    let s = session(core, token)?;
+    permit_channel(core, &s, p::PLAYBACK_VIEW, channel_id).await?;
+    let (from, to) = (parse_local("start", from)?, parse_local("end", to)?);
+    if to <= from || to - from > chrono::Duration::days(MAX_SEARCH_DAYS) {
+        return Err(AppError::invalid(format!("search a range of up to {MAX_SEARCH_DAYS} days")));
+    }
+    let t = target(core, channel_id).await?;
+    // Measure the skew now (it drifts); fall back to the last reading.
+    let measured = drivers::check(&t.creds).await.ok().flatten();
+    if let Some(skew) = measured {
+        repo::set_device_clock(&core.db, t.creds.device_id, Some(skew)).await?;
+    }
+    let skew_opt = measured.or(t.stored_skew);
+    let skew = skew_opt.unwrap_or(0);
+    let shift = chrono::Duration::seconds(skew);
+    let spans = drivers::search_recordings(&t.creds, t.number, from + shift, to + shift).await?;
+    Ok(DeviceRecordings {
+        channel_id,
+        clock_skew_secs: skew,
+        skew_known: skew_opt.is_some(),
+        spans: spans
+            .into_iter()
+            .map(|r| DeviceSpan { start: fmt(r.start - shift), end: fmt(r.end - shift), kind: r.kind })
+            .collect(),
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PlaybackRequest {
+    pub channel_id: i64,
+    #[serde(default = "main_profile")]
+    pub profile: StreamProfile,
+    /// Local time to start from, `YYYY-MM-DDThh:mm:ss`.
+    pub start: String,
+    /// Local time to stop at; defaults to the end of that day.
+    #[serde(default)]
+    pub end: Option<String>,
+    /// Playback speed (default 1). To change speed while playing, reopen
+    /// from the current position with the new speed.
+    #[serde(default)]
+    pub speed: Option<f32>,
+}
+
+fn main_profile() -> StreamProfile {
+    StreamProfile::Main
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlaybackTicket {
+    /// Media-plane WebSocket address with a single-use ticket; the stream
+    /// uses the same wire format as live video.
+    pub url: String,
+    pub channel_id: i64,
+    pub profile: StreamProfile,
+    pub playback_id: u32,
+    /// Local time the video starts at, and the skew that was applied.
+    pub start: String,
+    pub end: String,
+    pub clock_skew_secs: i64,
+    /// Speed requested from the recorder. A recorder may ignore it and
+    /// play at normal speed; the frame timestamps show the actual rate.
+    pub speed: f32,
+}
+
+/// Opens a playback from the recorder, starting at `start`.
+pub async fn open_device_playback(core: &Core, token: &str, req: PlaybackRequest) -> AppResult<PlaybackTicket> {
+    let s = session(core, token)?;
+    permit_channel(core, &s, p::PLAYBACK_VIEW, req.channel_id).await?;
+    let start = parse_local("start", &req.start)?;
+    let end = match req.end.as_deref() {
+        Some(e) => parse_local("end", e)?,
+        None => start.date().and_hms_opt(23, 59, 59).expect("valid time"),
+    };
+    if end <= start || end - start > chrono::Duration::hours(MAX_PLAYBACK_HOURS) {
+        return Err(AppError::invalid(format!("play a range of up to {MAX_PLAYBACK_HOURS} hours")));
+    }
+    let scale = speed(req.speed)?;
+    let t = target(core, req.channel_id).await?;
+    let skew = t.stored_skew.unwrap_or(0);
+    let shift = chrono::Duration::seconds(skew);
+    let id = core.streams.playbacks().insert(PlaybackEntry {
+        channel_id: req.channel_id,
+        device_start: start + shift,
+        device_end: end + shift,
+        played: std::time::Duration::ZERO,
+        scale,
+    });
+    let key = StreamKey { channel_id: req.channel_id, profile: req.profile, playback: id };
+    let ticket = core.streams.issue_ticket_for(key, token);
+    // Viewing recorded footage is recorded, as exports are.
+    audit_ok(
+        core,
+        &s,
+        "playback.device_open",
+        format!("channel:{}", req.channel_id),
+        json!({ "device": t.device_name, "start": fmt(start), "end": fmt(end), "skew_secs": skew, "speed": scale }),
+    )
+    .await;
+    Ok(PlaybackTicket {
+        url: format!("ws://127.0.0.1:{}/stream?ticket={ticket}", core.media_port),
+        channel_id: req.channel_id,
+        profile: req.profile,
+        playback_id: id,
+        start: fmt(start),
+        end: fmt(end),
+        clock_skew_secs: skew,
+        speed: scale,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testkit::*;
+    use super::*;
+    use crate::devices::drivers::http::testserver;
+    use crate::devices::model::ChannelInput;
+
+    async fn hik_channel(f: &Fixture, port: u16) -> i64 {
+        let mut d = super::super::devices::tests::input("DVR .227", "127.0.0.1", "rtsp");
+        d.driver = "hikvision".into();
+        d.http_port = port as i64;
+        let dev = repo::create_device(&f.core.db, d).await.unwrap();
+        repo::create_channel(
+            &f.core.db,
+            dev.id,
+            ChannelInput {
+                channel_number: 1,
+                name: "Camera 01".into(),
+                enabled: true,
+                main_stream_url: "rtsp://127.0.0.1:554/Streaming/Channels/101".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .id
+    }
+
+    const SLOW_CLOCK: &str = r#"<Time xmlns="http://www.hikvision.com/ver20/XMLSchema"><timeMode>manual</timeMode><localTime>2000-01-01T00:00:00+05:30</localTime><timeZone>CST-5:30:00</timeZone></Time>"#;
+
+    #[tokio::test]
+    async fn search_shifts_times_by_the_recorder_clock_skew() {
+        let f = fixture().await;
+        let result = r#"<CMSearchResult xmlns="http://www.hikvision.com/ver20/XMLSchema"><responseStatusStrg>OK</responseStatusStrg><matchList>
+<searchMatchItem><timeSpan><startTime>2000-01-01T00:00:00Z</startTime><endTime>2000-01-01T01:00:00Z</endTime></timeSpan></searchMatchItem>
+</matchList></CMSearchResult>"#;
+        let (port, _, log) = testserver::start_recorded(
+            vec![("/ISAPI/System/time", 200, SLOW_CLOCK), ("/ISAPI/ContentMgmt/search", 200, result)],
+            Some("DS-7A08HQHI-K1"),
+        )
+        .await;
+        let ch = hik_channel(&f, port).await;
+        let now = chrono::Local::now().naive_local();
+        let (from, to) = (now - chrono::Duration::hours(1), now);
+        let r = search_device_recordings(&f.core, &f.admin.token, ch, &fmt(from), &fmt(to)).await.unwrap();
+        assert!(r.skew_known);
+        assert!(r.clock_skew_secs < -3600 * 24 * 365, "the test recorder runs in 2000");
+        // The recorder was asked about its own (year 2000) time ...
+        let search =
+            log.lock().unwrap().iter().find(|l| l.starts_with("POST /ISAPI/ContentMgmt/search")).cloned().unwrap();
+        assert!(search.contains("<startTime>1999-12-31T23"), "{search}");
+        // ... and the answer is shown in this computer's time.
+        assert_eq!(r.spans.len(), 1);
+        let start = NaiveDateTime::parse_from_str(&r.spans[0].start, TIME_FORMAT).unwrap();
+        assert!((start - (now - chrono::Duration::seconds(1))).num_seconds().abs() <= 5, "{start} vs {now}");
+    }
+
+    #[tokio::test]
+    async fn playback_ticket_opens_a_private_session_for_the_range() {
+        let f = fixture().await;
+        let port = testserver::start(vec![], None).await;
+        let ch = hik_channel(&f, port).await;
+        let t = open_device_playback(
+            &f.core,
+            &f.admin.token,
+            PlaybackRequest {
+                channel_id: ch,
+                profile: StreamProfile::Sub,
+                start: "2026-11-16T17:30:00".into(),
+                end: None,
+                speed: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(t.playback_id != 0);
+        assert_eq!(t.end, "2026-11-16T23:59:59");
+        let entry = f.core.streams.playbacks().get(t.playback_id).unwrap();
+        assert_eq!(entry.device_start.to_string(), "2026-11-16 17:30:00", "no skew known: unshifted");
+        let src = crate::app::resolve_playback(
+            &f.core.db,
+            f.core.streams.playbacks(),
+            StreamKey { channel_id: ch, profile: StreamProfile::Sub, playback: t.playback_id },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            src.url,
+            "rtsp://127.0.0.1:554/Streaming/tracks/102?starttime=20261116T173000Z&endtime=20261116T235959Z"
+        );
+        // After a fault 90 s in, the stream resumes 90 s later.
+        f.core.streams.playbacks().advance(t.playback_id, std::time::Duration::from_secs(90));
+        let src = crate::app::resolve_playback(
+            &f.core.db,
+            f.core.streams.playbacks(),
+            StreamKey { channel_id: ch, profile: StreamProfile::Sub, playback: t.playback_id },
+        )
+        .await
+        .unwrap();
+        assert!(src.url.contains("starttime=20261116T173130Z"), "{}", src.url);
+        let audit = f.core.audit.list(Some("playback.device_open"), None, None, None, 10, 0).await.unwrap();
+        assert_eq!(audit.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn playback_needs_permission_for_that_camera() {
+        let f = fixture().await;
+        let port = testserver::start(vec![], None).await;
+        let ch = hik_channel(&f, port).await;
+        // Live only, no playback.
+        let viewer = f.user_with("viewer", &[p::LIVE_VIEW], &[ch]).await;
+        let req = PlaybackRequest {
+            channel_id: ch,
+            profile: StreamProfile::Main,
+            start: "2026-11-16T08:00:00".into(),
+            end: None,
+            speed: None,
+        };
+        assert!(open_device_playback(&f.core, &viewer.token, req.clone()).await.is_err());
+        // Playback, but for another camera only.
+        let other_ch = hik_channel(&f, port + 1).await;
+        let other = f.user_with("other", &[p::PLAYBACK_VIEW], &[other_ch]).await;
+        assert!(open_device_playback(&f.core, &other.token, req.clone()).await.is_err());
+        // Playback for this camera: allowed.
+        let ok = f.user_with("allowed", &[p::PLAYBACK_VIEW], &[ch]).await;
+        assert!(open_device_playback(&f.core, &ok.token, req).await.is_ok());
+    }
+
+    #[test]
+    fn ranges_are_bounded() {
+        assert!(parse_local("start", "2026-11-16 08:00").is_err());
+        assert!(parse_local("start", "2026-11-16T08:00:00").is_ok());
+    }
+}
