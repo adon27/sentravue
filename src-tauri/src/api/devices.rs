@@ -193,24 +193,32 @@ pub enum Unmarked {
 }
 
 /// Reads which channels have a camera behind them (Dahua `getCameraState`,
-/// one read-only request) and stores the marks. Never asks a recorder that
-/// refused the request before (until its settings change); a refusal, or a
-/// recorder that no longer offers the call, clears the device's marks so a
-/// mark never outlives the answer that set it. A time-out keeps them.
+/// one read-only request) and stores the marks. A recorder that refused the
+/// request, or does not offer it (NVR .52, firmware 3.210, 17 Nov 2026,
+/// answers "Error ErrorID=2, Detail=Invalid Request!"), is not asked again
+/// until its settings change or the application restarts. A refusal, or no
+/// answer, clears the device's marks so a mark never outlives the answer
+/// that set it. A time-out keeps them.
 pub async fn read_camera_presence(core: &Core, device_id: i64) -> AppResult<()> {
-    if core.camera_state_refused.lock().map(|s| s.contains(&device_id)).unwrap_or(true) {
+    if core.camera_state_skipped.lock().map(|s| s.contains(&device_id)).unwrap_or(true) {
         return Ok(());
     }
+    let skip_from_now = |why: &str| {
+        tracing::info!(device_id, why, "camera state not asked again until the device settings change");
+        if let Ok(mut s) = core.camera_state_skipped.lock() {
+            s.insert(device_id);
+        }
+    };
     let d = repo::get_device(&core.db, device_id).await?;
     let creds = repo::credentials(&core.db, device_id).await?;
     let (states, why) = match crate::devices::drivers::empty_slots(&creds).await {
         Ok(Some(states)) => (states, Unmarked::CameraReported),
-        Ok(None) => (Default::default(), Unmarked::NoAnswer),
+        Ok(None) => {
+            skip_from_now("not offered");
+            (Default::default(), Unmarked::NoAnswer)
+        }
         Err(AppError::DeviceAuth) => {
-            tracing::warn!(device_id, "camera state refused; not asked again until the device settings change");
-            if let Ok(mut s) = core.camera_state_refused.lock() {
-                s.insert(device_id);
-            }
+            skip_from_now("refused");
             (Default::default(), Unmarked::NoAnswer)
         }
         Err(e) => {
@@ -226,7 +234,7 @@ pub async fn read_camera_presence(core: &Core, device_id: i64) -> AppResult<()> 
 /// marks, which the next import or health pass reads again with the new
 /// settings.
 pub async fn reset_camera_presence(core: &Core, device_id: i64, device_name: &str) -> AppResult<()> {
-    if let Ok(mut s) = core.camera_state_refused.lock() {
+    if let Ok(mut s) = core.camera_state_skipped.lock() {
         s.remove(&device_id);
     }
     store_camera_presence(core, device_id, device_name, &Default::default(), Unmarked::SettingsChanged).await?;
@@ -1409,6 +1417,11 @@ pub(crate) mod tests {
         let device = repo::get_device(&f.core.db, d.id).await.unwrap();
         crate::supervisor::refresh_camera_presence(&f.core, &device).await.unwrap();
         assert!(repo::list_channels(&f.core.db, Some(d.id)).await.unwrap().iter().all(|c| !c.no_camera));
+        // Not offered: not asked again until the settings change (simulated
+        // below by forgetting, which the settings change does).
+        assert!(f.core.camera_state_skipped.lock().unwrap().contains(&d.id));
+        let forget = || f.core.camera_state_skipped.lock().unwrap().remove(&d.id);
+        forget();
 
         let move_to = |port: u16| {
             let db = f.core.db.clone();
@@ -1466,11 +1479,18 @@ pub(crate) mod tests {
         move_to(port).await;
         crate::supervisor::refresh_camera_presence(&f.core, &device).await.unwrap();
         assert_eq!(marks().await, [false, true, false]);
-        let port = crate::devices::drivers::http::testserver::start(DAHUA_ROUTES.to_vec(), Some("Login to BA01")).await;
+        // NVR .52's own answer (firmware 3.210, 17 Nov 2026).
+        let port = crate::devices::drivers::http::testserver::start(
+            with_camera_state("Error\r\nErrorID=2, Detail=Invalid Request!\r\n"),
+            Some("Login to BA01"),
+        )
+        .await;
         move_to(port).await;
         crate::supervisor::refresh_camera_presence(&f.core, &device).await.unwrap();
         assert_eq!(marks().await, [false, false, false]);
         assert_eq!(events_with("no longer says which channels are empty").await, 1);
+        assert!(f.core.camera_state_skipped.lock().unwrap().contains(&d.id), "not asked again");
+        forget();
 
         // Refused (e.g. an account without that right): marks cleared, and
         // neither the health pass nor a "Re-read channels" asks again.
@@ -1487,7 +1507,7 @@ pub(crate) mod tests {
         move_to(port).await;
         crate::supervisor::refresh_camera_presence(&f.core, &device).await.unwrap();
         assert_eq!(marks().await, [false, false, false]);
-        assert!(f.core.camera_state_refused.lock().unwrap().contains(&d.id));
+        assert!(f.core.camera_state_skipped.lock().unwrap().contains(&d.id));
         let asked = || log.lock().unwrap().iter().filter(|r| r.contains("getCameraState")).count();
         let after_refusal = asked();
         crate::supervisor::refresh_camera_presence(&f.core, &device).await.unwrap();
@@ -1498,7 +1518,7 @@ pub(crate) mod tests {
         let mut changed = input("NVR .52 (MBA)", "127.0.0.1", "dahua");
         changed.http_port = port as i64;
         update_device(&f.core, t, d.id, changed).await.unwrap();
-        assert!(!f.core.camera_state_refused.lock().unwrap().contains(&d.id));
+        assert!(!f.core.camera_state_skipped.lock().unwrap().contains(&d.id));
     }
 
     #[tokio::test]

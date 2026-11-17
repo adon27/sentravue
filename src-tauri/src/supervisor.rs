@@ -343,12 +343,12 @@ pub async fn pass(core: &Arc<Core>, states: &mut States) -> AppResult<usize> {
 /// True when a Dahua recorder that has channels should be asked which of
 /// them have a camera: on its first healthy check after start or after its
 /// settings changed, then every [`CAMERA_STATE_REFRESH`]; never once it
-/// refused the request (`Core::camera_state_refused`).
+/// refused the request or showed it does not offer it (`Core::camera_state_skipped`).
 fn camera_presence_due(core: &Core, state: Option<&DeviceState>, d: &Device, now: Instant) -> bool {
     if d.driver != "dahua" || d.channel_count == 0 {
         return false;
     }
-    if core.camera_state_refused.lock().map(|s| s.contains(&d.id)).unwrap_or(true) {
+    if core.camera_state_skipped.lock().map(|s| s.contains(&d.id)).unwrap_or(true) {
         return false;
     }
     match state {
