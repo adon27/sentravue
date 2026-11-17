@@ -577,12 +577,18 @@ mod tests {
         let off_details: serde_json::Value = serde_json::from_str(&off.details).unwrap();
         assert_eq!(off_details["ended_at"], on.occurred_at.as_str());
         // Events from before periods were tracked get their end at start-up.
-        sqlx::query("INSERT INTO events (occurred_at, kind, severity, source, message, details) VALUES ('2026-01-01T00:00:00.000Z', 'device_offline', 'critical', 'system', 'old', '{}'), ('2026-01-01T00:10:00.000Z', 'device_online', 'info', 'system', 'old back', '{}')")
+        // (Only the last 30 days are looked at; older ones stay as they are.)
+        let ts = |hours: i64| (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let (down, up, ancient) = (ts(3), ts(2), ts(24 * 40));
+        sqlx::query("INSERT INTO events (occurred_at, kind, severity, source, message, details) VALUES (?, 'device_offline', 'critical', 'system', 'old', '{}'), (?, 'device_online', 'info', 'system', 'old back', 'not json'), (?, 'recording_missing', 'critical', 'system', 'ancient', 'not json')")
+            .bind(&down).bind(&up).bind(&ancient)
             .execute(&e.db).await.unwrap();
         e.close_past_periods().await.unwrap();
         let old: String = sqlx::query_scalar("SELECT json_extract(details, '$.ended_at') FROM events WHERE message = 'old'")
             .fetch_one(&e.db).await.unwrap();
-        assert_eq!(old, "2026-01-01T00:10:00.000Z");
+        assert_eq!(old, up);
+        let ancient_details: String = sqlx::query_scalar("SELECT details FROM events WHERE message = 'ancient'").fetch_one(&e.db).await.unwrap();
+        assert_eq!(ancient_details, "not json", "older than 30 days: untouched");
         // A second recovery does not re-close the old period.
         let again = e.record(ev(kind::DEVICE_ONLINE, "info", "NVR 1 is back online")).await.unwrap();
         assert_eq!(again.message, "NVR 1 is back online");
