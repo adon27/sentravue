@@ -6,12 +6,21 @@ management and CCTV surveillance application for Windows.
 Developed by **ADON DOMINIC** (creator, lead developer and maintainer).
 Licensed under the [Apache License 2.0](LICENSE).
 
-> **Status: development preview (0.1.0).** Live monitoring, device
-> management, PTZ, events, users/permissions and administration work and
-> are covered by automated tests against a camera simulator. **No real
-> camera or recorder has been tested yet**, and playback, local recording
-> and storage management are not implemented. This is not a production
-> release. See [Project status](#project-status).
+> **Status: release candidate 0.1.0 RC1, for the on-site live test.**
+> The following are implemented and covered by automated tests against
+> camera and recorder simulators:
+>
+> - live view
+> - Dahua and Hikvision recorder drivers
+> - recorder playback and export
+> - local recording and storage management
+> - online/offline status, recorder alarms and the recording health check
+> - time sync, users/permissions and administration
+>
+> **No real camera or recorder has been tested yet.** Not
+> production-verified until [docs/LIVE-TEST-CHECKLIST.md](docs/LIVE-TEST-CHECKLIST.md)
+> passes on site; see [docs/audit/READINESS.md](docs/audit/READINESS.md) and
+> [Project status](#project-status).
 
 > CUL VMS is an independent project. It is not an official product of, nor
 > endorsed by, the institution. See [COPYRIGHT.md](COPYRIGHT.md).
@@ -21,10 +30,15 @@ Licensed under the [Apache License 2.0](LICENSE).
 - **Live view** — 1/4/9/16/25/36/64-tile and custom grids (up to 16×16),
   drag and drop, maximise, full screen, snapshots, saved/shared/favourite
   layouts, keyboard shortcuts, automatic main/sub stream selection.
-- **Devices** — ONVIF, generic RTSP, and Dahua/Hikvision through their RTSP
-  address schemes plus ONVIF. Groups (site/building/floor/department),
-  connection test, channel discovery from the device, bulk operations,
-  inventory import/export (never containing passwords).
+- **Devices** — ONVIF, generic RTSP, and Dahua (HTTP CGI) and Hikvision
+  (ISAPI) recorder drivers. Groups (site/building/floor/department),
+  connection test, channel import from the recorder (automatic when it comes
+  online), SmartPSS and iVMS-4200 device-list import, LAN discovery, bulk
+  operations, inventory import/export (never containing passwords).
+- **Monitoring** — real-time online/offline status for every recorder,
+  recorder alarm events (video loss, tamper, disk errors and others),
+  automated recording health checks that report a recorder that is not
+  recording, and recorder time sync (once or daily, or NTP).
 - **Discovery** — ONVIF WS-Discovery, and port scanning restricted to
   private networks an administrator has explicitly authorised.
 - **Recording** — manual, continuous and weekly-scheduled recording to
@@ -32,7 +46,8 @@ Licensed under the [Apache License 2.0](LICENSE).
   files with SHA-256 integrity checks; retention by age and free space;
   crash recovery.
 - **Playback** — local recordings on a 24-hour timeline: seek, 0.25×–16×,
-  frame stepping, snapshot, export.
+  frame stepping, snapshot, export. Recordings stored on Dahua and Hikvision
+  recorders: search, playback with speed control, and clip export.
 - **PTZ** — pan/tilt/zoom, presets and preset tours through ONVIF.
 - **Events** — device offline/online, video loss/restored, rejected
   credentials, stream errors; history, search, acknowledgement, alerts.
@@ -113,22 +128,29 @@ Classification used throughout the documentation:
 | Area | Status |
 |---|---|
 | Device management, groups, import/export | Implemented, hardware validation pending |
+| Dahua / Hikvision recorder drivers, SmartPSS / iVMS-4200 import, LAN discovery | Implemented, simulator-tested; hardware validation pending |
+| Device supervisor: real-time online/offline status, automatic channel import | Implemented, simulator-tested; hardware validation pending |
+| Recorder time sync (once, daily, NTP) | Implemented, simulator-tested; hardware validation pending |
 | ONVIF discovery, probing, PTZ | Implemented, hardware validation pending |
 | RTSP live view (H.264) | Implemented, hardware validation pending |
-| H.265 / MJPEG live view | Implemented, **not tested at all** (no test source yet) |
+| H.265 / MJPEG live view | Implemented; H.265 decoder check at start-up; **no H.265 stream tested yet** |
 | Events and alarms (system-generated) | Implemented, hardware validation pending |
-| ONVIF / manufacturer event subscription, motion events | Not implemented |
+| Dahua / Hikvision recorder alarm events | Implemented, unit-tested only; hardware validation pending |
+| Recording health check (reports recorders not recording) | Implemented, unit-tested only; hardware validation pending |
+| ONVIF camera event subscription, motion events | Not implemented |
 | Users, permissions, audit, credential protection | Implemented and tested |
 | Dashboard, settings, backup/restore, diagnostics | Implemented and tested |
 | Local recording, storage management, retention | Implemented, tested with the simulator only (H.264); hardware validation pending |
 | Playback of local recordings | Implemented, tested with the simulator only (H.264); hardware validation pending |
-| Playback from NVRs/cameras (ONVIF Profile G) | Not implemented |
+| Playback and clip export from Dahua / Hikvision recorders | Implemented, simulator-tested (Dahua path; Hikvision URL only); hardware validation pending |
+| Playback from cameras through ONVIF Profile G | Not implemented |
 | Event-triggered recording | Not implemented |
 | Audio | Not implemented |
 | Multi-monitor video walls | Not implemented (single window, full screen) |
 | Dahua / Hikvision SDK integration | Not implemented (licensing; see docs/DECISIONS.md D8) |
 | Application auto-update | Not implemented |
-| Installer | Built; install/upgrade/uninstall test results in docs/PROGRESS.md |
+| Installer | [v0.1.0-rc.1](https://github.com/adon27/CUL-VMS/releases/tag/v0.1.0-rc.1) published; installed and smoke-tested on a test PC (docs/PROGRESS.md) |
+| Reliability (autostart, crash restart, WebView2 recovery, data-folder lock) | Implemented, verified on an installed build |
 
 ## Contributing
 
