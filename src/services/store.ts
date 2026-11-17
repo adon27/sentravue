@@ -6,6 +6,7 @@ import { api, errorMessage, isApiError, setSessionLostHandler, setToken, type Ap
 export type PageId =
   | "dashboard"
   | "live"
+  | "tour"
   | "devices"
   | "playback"
   | "recordings"

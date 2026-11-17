@@ -23,6 +23,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
+  Route,
   Plus,
   RotateCcw,
   Save,
@@ -42,6 +43,7 @@ import { VideoTile, type TileHandle } from "../modules/video/VideoTile";
 import { CameraList } from "../components/CameraList";
 import { Button, Confirm, ContextMenu, cx, EmptyState, Field, IconButton, Modal, Select, type MenuItem } from "../components/ui";
 import { fitTiles, layoutTiles, MAX_GRID, ViewEditor } from "./live/ViewEditor";
+import { loadTours, scheduleActive, tourHasCameras, tourTilesAt, type Tour } from "../services/tours";
 
 const PRESETS = [1, 2, 3, 4, 5, 6, 8] as const; // n x n: 1, 4, 9, 16, 25, 36, 64 tiles
 type Mode = "auto" | StreamProfile;
@@ -208,8 +210,76 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
     };
   }, [session.user_id, prefsAttempt]);
 
+  // ---- tours (Tour & Task) ----
+  const [tours, setTours] = useState<Tour[]>([]);
+  const [tourChoice, setTourChoice] = useState<string>("");
+  /** The running tour: what was on screen before, to put back when it stops. */
+  const [touring, setTouring] = useState<{ id: string; startedAt: number; scheduled: boolean; before: Working } | null>(null);
+  const touringRef = useRef(touring);
+  touringRef.current = touring;
   useEffect(() => {
     if (!restored) return;
+    loadTours()
+      .then((t) => {
+        setTours(t);
+        setTourChoice((c) => c || (t.find(tourHasCameras)?.id ?? ""));
+      })
+      .catch(() => undefined);
+  }, [restored]);
+
+  const startTour = useCallback(
+    (id: string, scheduled: boolean) => {
+      const t = tours.find((x) => x.id === id);
+      if (!t || !tourHasCameras(t)) return;
+      setMaximised(null);
+      setTouring((cur) => ({ id, startedAt: Date.now(), scheduled, before: cur?.before ?? working }));
+      setWorking({ rows: t.size, cols: t.size, tiles: tourTilesAt(t, 0), layoutId: null });
+      setSelected(0);
+    },
+    [tours, working],
+  );
+  const stopTour = useCallback(() => {
+    const cur = touringRef.current;
+    if (!cur) return;
+    setTouring(null);
+    setWorking(cur.before);
+  }, []);
+
+  // Advance the running tour once a second.
+  useEffect(() => {
+    if (!touring) return;
+    const t = tours.find((x) => x.id === touring.id);
+    if (!t) {
+      stopTour();
+      return;
+    }
+    const tick = () => {
+      const tiles = tourTilesAt(t, Math.floor((Date.now() - touring.startedAt) / 1000));
+      setWorking((w) => (w.rows === t.size && w.tiles.length === tiles.length && w.tiles.every((x, i) => x === tiles[i]) ? w : { rows: t.size, cols: t.size, tiles, layoutId: null }));
+    };
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [touring, tours, stopTour]);
+
+  // Scheduled tours start and stop by themselves; a tour started by hand is left alone.
+  useEffect(() => {
+    if (!restored) return;
+    const check = () => {
+      const cur = touringRef.current;
+      if (cur && !cur.scheduled) return;
+      const due = tours.find((t) => tourHasCameras(t) && scheduleActive(t.schedule, new Date()));
+      if (due && cur?.id !== due.id) startTour(due.id, true);
+      else if (!due && cur?.scheduled) stopTour();
+    };
+    check();
+    const timer = window.setInterval(check, 15_000);
+    return () => window.clearInterval(timer);
+  }, [restored, tours, startTour, stopTour]);
+
+  useEffect(() => {
+    if (!restored) return;
+    // A running tour changes the grid every few seconds; that is not saved.
+    if (touringRef.current) return;
     void patchLivePrefs({ rows: working.rows, cols: working.cols, tiles: working.tiles, layoutId: working.layoutId }).catch(() => undefined);
   }, [working, restored]);
 
@@ -703,6 +773,34 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
             <IconButton label="Reload view" size="md" className="!h-8 !w-8" disabled={!currentLayout} onClick={() => currentLayout && applyLayout(currentLayout)}>
               <RotateCcw size={16} />
             </IconButton>
+            <div className="mx-1 h-6 w-px bg-line" />
+            {/* Tour & Task, as in SmartPSS's Live View bar. */}
+            <Select
+              aria-label="Tour"
+              className="!h-8 !w-32 !text-xs"
+              value={touring?.id ?? tourChoice}
+              disabled={!!touring}
+              onChange={(e) => setTourChoice(e.target.value)}
+            >
+              <option value="">{tours.length === 0 ? "No tours" : "Choose a tour"}</option>
+              {tours.map((t) => (
+                <option key={t.id} value={t.id} disabled={!tourHasCameras(t)}>
+                  {t.name}
+                  {t.schedule.enabled ? " (scheduled)" : ""}
+                </option>
+              ))}
+            </Select>
+            <Button
+              size="sm"
+              variant={touring ? "filled" : "tonal"}
+              className="!h-8"
+              icon={touring ? <Square size={13} /> : <Route size={14} />}
+              disabled={!touring && !tours.find((t) => t.id === tourChoice && tourHasCameras(t))}
+              onClick={() => (touring ? stopTour() : startTour(tourChoice, false))}
+              title={touring?.scheduled ? "Running on its schedule; Stop pauses it until the schedule next starts it" : undefined}
+            >
+              {touring ? (touring.scheduled ? "Stop scheduled tour" : "Stop tour") : "Start tour"}
+            </Button>
             <div className="mx-1 hidden h-6 w-px bg-line xl:block" />
             <span className="hidden truncate text-[11.5px] text-muted 2xl:inline" aria-live="off">
               {stats.data ? (

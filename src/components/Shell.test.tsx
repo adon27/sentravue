@@ -66,7 +66,7 @@ describe("navigation model", () => {
     const unavailable = NAV_SECTIONS.flatMap((s) => s.items)
       .filter((i) => i.kind === "unavailable")
       .map((i) => i.label);
-    expect(unavailable.sort()).toEqual(["Analytics", "Heat Map", "PC NVR", "People Counting", "Reports", "Tour & Task", "Video Wall"]);
+    expect(unavailable.sort()).toEqual(["Analytics", "Heat Map", "PC NVR", "People Counting", "Reports", "Video Wall"]);
   });
 
   it("offers a live-view-only user just Live View (owner's requirement 5f)", () => {

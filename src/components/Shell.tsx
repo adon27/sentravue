@@ -39,6 +39,7 @@ import { DashboardPage } from "../pages/Dashboard";
 import { DevicesPage } from "../pages/Devices";
 import { EventsPage } from "../pages/Events";
 import { LiveViewPage } from "../pages/LiveView";
+import { ToursPage } from "../pages/Tours";
 import { LogsPage } from "../pages/Logs";
 import { PlaybackPage } from "../pages/Playback";
 import { PtzPage } from "../pages/Ptz";
@@ -90,7 +91,7 @@ export const NAV_SECTIONS: Array<{ title: string; items: NavEntry[] }> = [
       { kind: "page", id: "devices", label: "Devices", icon: <Server size={ICON} />, permissions: ["devices.view"] },
       { kind: "unavailable", key: "people", label: "People Counting", icon: <UsersRound size={ICON} />, reason: "Needs camera analytics support; not available yet." },
       { kind: "unavailable", key: "heatmap", label: "Heat Map", icon: <MapPin size={ICON} />, reason: "Needs camera analytics support; not available yet." },
-      { kind: "unavailable", key: "tour", label: "Tour & Task", icon: <Route size={ICON} />, reason: "Camera tours and tasks are not available yet." },
+      { kind: "page", id: "tour", label: "Tour & Task", icon: <Route size={ICON} />, permissions: ["layouts.shared"], alsoRequires: ["live.view"] },
       { kind: "unavailable", key: "pcnvr", label: "PC NVR", icon: <HardDriveDownload size={ICON} />, reason: "Serving recordings to other clients is not available yet. Local recording is under Recordings." },
     ],
   },
@@ -664,6 +665,7 @@ export function Shell({ locked }: { locked: boolean }) {
           <PageErrorBoundary key={current} page={current}>
             {current === "dashboard" && <DashboardPage eventTick={eventTick} />}
             {current === "live" && <LiveViewPage paused={locked} />}
+            {current === "tour" && <ToursPage />}
             {current === "devices" && <DevicesPage />}
             {current === "playback" && <PlaybackPage />}
             {current === "events" && <EventsPage eventTick={eventTick} />}
