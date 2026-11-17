@@ -427,6 +427,39 @@ export function PlaybackPage() {
   const [recState, setRecState] = useState<RecorderState>("idle");
   const [recPos, setRecPos] = useState<number | null>(null);
   const [recSpeed, setRecSpeed] = useState(1);
+  /** Playback grid, as in SmartPSS: 1 camera, or 4 / 9 / 16 played together on one timeline. */
+  const [layout, setLayout] = useState<1 | 4 | 9 | 16>(1);
+  const tileRefs = useRef(new Map<number, RecorderPlayerHandle>());
+  const [tileStates, setTileStates] = useState<Record<number, RecorderState>>({});
+  const gridGroups = nvr && layout > 1 ? deviceGroups.slice(0, layout) : [];
+  const grid = gridGroups.length > 0;
+
+  /** Plays every camera from `t` (each from its first recording after `t`; one with none there stops). */
+  const playAt = (t: number, sp = recSpeed): boolean => {
+    if (!grid) {
+      const at = activeDevice?.spans.find((s) => t < s.end);
+      if (!at) return false;
+      recorder.current?.play(Math.max(t, at.start), sp);
+      return true;
+    }
+    let any = false;
+    for (const g of gridGroups) {
+      const h = tileRefs.current.get(g.channelId);
+      const at = g.spans.find((s) => t < s.end);
+      if (at && h) {
+        h.play(Math.max(t, at.start), sp);
+        any = true;
+      } else {
+        h?.stop();
+      }
+    }
+    return any;
+  };
+  const stopAll = () => {
+    if (grid) tileRefs.current.forEach((h) => h.stop());
+    else recorder.current?.stop();
+  };
+  const anyPlaying = grid ? Object.values(tileStates).some((s) => s === "playing" || s === "opening") : recState === "playing" || recState === "opening";
 
   useEffect(() => {
     const v = video.current!;
@@ -473,13 +506,8 @@ export function PlaybackPage() {
 
   const pick = (t: number) => {
     if (nvr) {
-      if (!activeDevice) return;
-      const at = activeDevice.spans.find((sp) => t < sp.end);
-      if (!at) {
-        toast("info", "The recorder has nothing after that time in this period.");
-        return;
-      }
-      recorder.current?.play(Math.max(t, at.start), recSpeed);
+      if (!grid && !activeDevice) return;
+      if (!playAt(t)) toast("info", "The recorder has nothing after that time in this period.");
       return;
     }
     const hit = locate(list, t);
@@ -502,8 +530,11 @@ export function PlaybackPage() {
 
   const togglePlay = () => {
     if (nvr) {
-      if (recState === "playing" || recState === "opening") recorder.current?.stop();
-      else if (activeDevice && activeDevice.spans.length > 0) pick(recPos ?? activeDevice.spans[0].start);
+      if (anyPlaying) stopAll();
+      else {
+        const first = grid ? Math.min(...gridGroups.flatMap((g) => g.spans.map((s) => s.start))) : activeDevice?.spans[0]?.start;
+        if (first !== undefined && Number.isFinite(first)) pick(recPos ?? first);
+      }
       return;
     }
     if (!v) return;
@@ -536,7 +567,7 @@ export function PlaybackPage() {
 
   const snapshot = async () => {
     if (nvr) {
-      const blob = await recorder.current?.snapshot();
+      const blob = await (grid && activeId !== null ? tileRefs.current.get(activeId) : recorder.current)?.snapshot();
       if (!blob || recPos === null) {
         toast("warning", "No picture is available to capture yet.");
         return;
@@ -657,9 +688,20 @@ export function PlaybackPage() {
                 // From the recorder one camera plays at a time: ticking a single
                 // camera chooses it (replacing the previous one) and searches it
                 // at once, as in SmartPSS.
-                if (on && ids.length === 1 && source === "nvr") {
+                if (on && ids.length === 1 && source === "nvr" && layout === 1) {
                   setPicked(new Set(ids));
                   runSearch(ids, query?.range ?? presetRange("today"), type, source);
+                  return;
+                }
+                // Playback grid: ticked cameras are added, one per window, and
+                // searched together (as many as the grid has windows).
+                if (source === "nvr" && layout > 1) {
+                  const next = new Set(picked);
+                  ids.forEach((id) => (on ? next.add(id) : next.delete(id)));
+                  const chosen = [...next].filter((id) => recordable.has(id)).slice(0, layout);
+                  setPicked(new Set(chosen));
+                  if (chosen.length > 0) runSearch(chosen, query?.range ?? presetRange("today"), type, source);
+                  if (on && [...next].length > layout) toast("info", `The grid has ${layout} windows; choose a larger grid for more cameras.`);
                   return;
                 }
                 setPicked((prev) => {
@@ -762,7 +804,33 @@ export function PlaybackPage() {
               {`Recorder clock ${activeDevice.skew > 0 ? "+" : "−"}${Math.abs(activeDevice.skew)} s, corrected`}
             </Badge>
           )}
-          <span className="ml-auto text-[11px] text-faint">{nvr ? "From the recorder · one camera plays at a time" : "Recordings on this computer · one camera plays at a time"}</span>
+          {nvr ? (
+            <div role="group" aria-label="Playback windows" className="ml-auto flex items-center gap-0.5 rounded-lg border border-line p-0.5">
+              {([1, 4, 9, 16] as const).map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  aria-pressed={layout === n}
+                  title={n === 1 ? "One camera" : `${n} cameras played together`}
+                  onClick={() => {
+                    stopAll();
+                    setTileStates({});
+                    setLayout(n);
+                    // Going to one window keeps the selected camera only.
+                    if (n === 1 && query && query.ids.length > 1 && activeId !== null) {
+                      setPicked(new Set([activeId]));
+                      setQuery({ ...query, ids: [activeId] });
+                    }
+                  }}
+                  className={cx("tabular h-7 min-w-7 rounded-[7px] px-1 text-xs font-medium", layout === n ? "bg-accent-strong text-accent-fg" : "text-muted hover:text-fg")}
+                >
+                  {n}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <span className="ml-auto text-[11px] text-faint">Recordings on this computer · one camera plays at a time</span>
+          )}
           {can("export.video") && (
             <Button size="sm" variant="tonal" icon={<Download size={13} />} onClick={() => setExportsOpen(true)}>
               Exports{activeExports > 0 ? ` (${activeExports})` : ""}
@@ -773,8 +841,52 @@ export function PlaybackPage() {
         <div className="relative flex min-h-0 flex-1 items-center justify-center bg-video">
           {nvr && activeDevice && (
             <div className="absolute inset-0">
-              <RecorderPlayer key={activeDevice.channelId} ref={recorder} channelId={activeDevice.channelId} profile="main" onState={(st) => setRecState(st)} onPosition={setRecPos} />
-              {recState === "idle" && (
+              {grid ? (
+                <div className="grid h-full w-full gap-0.5 bg-line" style={{ gridTemplateColumns: `repeat(${Math.sqrt(layout)}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${Math.sqrt(layout)}, minmax(0, 1fr))` }}>
+                  {Array.from({ length: layout }, (_, i) => gridGroups[i] ?? null).map((g, i) =>
+                    g ? (
+                      <div
+                        key={g.channelId}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Window ${i + 1}: ${g.name}`}
+                        aria-pressed={activeId === g.channelId}
+                        onClick={() => setActive(g.channelId)}
+                        className={cx("relative min-h-0 min-w-0 bg-video", activeId === g.channelId && "outline outline-2 -outline-offset-2 outline-accent")}
+                      >
+                        <RecorderPlayer
+                          ref={(h) => {
+                            if (h) tileRefs.current.set(g.channelId, h);
+                            else tileRefs.current.delete(g.channelId);
+                          }}
+                          channelId={g.channelId}
+                          profile="sub"
+                          onState={(st) => {
+                            setTileStates((m) => ({ ...m, [g.channelId]: st }));
+                            if (g.channelId === activeId) setRecState(st);
+                          }}
+                          onPosition={(ms) => {
+                            if (g.channelId === activeId) setRecPos(ms);
+                          }}
+                        />
+                        <span className="pointer-events-none absolute left-1.5 top-1 z-20 truncate text-[11px] font-medium text-white drop-shadow">{g.name}</span>
+                        {(tileStates[g.channelId] ?? "idle") === "idle" && (
+                          <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-[11.5px] text-muted">
+                            {g.error ? "Recordings could not be listed" : g.spans.length === 0 ? "No recordings in this period" : recPos !== null ? "No recording at this time" : "Choose a time"}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <div key={`empty${i}`} className="flex min-h-0 items-center justify-center bg-video text-[11.5px] text-faint">
+                        Tick a camera to add it
+                      </div>
+                    ),
+                  )}
+                </div>
+              ) : (
+                <RecorderPlayer key={activeDevice.channelId} ref={recorder} channelId={activeDevice.channelId} profile="main" onState={(st) => setRecState(st)} onPosition={setRecPos} />
+              )}
+              {!grid && recState === "idle" && (
                 <div className="absolute inset-0 flex items-center justify-center">
                   {device.loading ? (
                     <Spinner label="Asking the recorder for its recordings" />
@@ -874,7 +986,7 @@ export function PlaybackPage() {
                   const v = Number(e.target.value);
                   setRecSpeed(v);
                   // Changing speed reopens playback at the current position.
-                  if (recPos !== null && (recState === "playing" || recState === "opening")) recorder.current?.play(recPos, v);
+                  if (recPos !== null && anyPlaying) playAt(recPos, v);
                 }}
               >
                 {RECORDER_SPEEDS.map((s) => (
@@ -983,7 +1095,7 @@ export function PlaybackPage() {
             range={range}
             bars={
               nvr
-                ? (activeDevice?.spans ?? []).map((sp, i) => ({
+                ? (grid ? gridGroups.flatMap((g) => g.spans) : (activeDevice?.spans ?? [])).map((sp, i) => ({
                     key: `d${i}`,
                     start: sp.start,
                     end: sp.end,

@@ -224,3 +224,31 @@ describe("Split: mark a clip on the timeline and download it", () => {
     expect(screen.queryByRole("dialog", { name: "Export clip from the recorder" })).toBeNull();
   });
 });
+
+describe("Multi-camera playback (as in SmartPSS's playback grid)", () => {
+  it("plays several cameras together on one timeline", async () => {
+    await renderPage();
+    const windows = screen.getByRole("group", { name: "Playback windows" });
+    fireEvent.click(within(windows).getByRole("button", { name: "4" }));
+    expect(screen.getByRole("button", { name: "Window 1: Reading Hall" })).toBeTruthy();
+    expect(screen.getAllByText("Tick a camera to add it")).toHaveLength(3);
+
+    // In the grid, ticking a camera adds it to the next window.
+    fireEvent.change(screen.getByLabelText("Search cameras"), { target: { value: "Stacks" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("checkbox", { name: /Stacks/ }));
+    });
+    expect(await screen.findByRole("button", { name: "Window 2: Stacks" })).toBeTruthy();
+    expect(screen.getByText("Recordings could not be listed")).toBeTruthy();
+
+    // Clicking the shared timeline plays every camera that has a recording then.
+    const bar = screen.getByRole("slider", { name: "Time of day" });
+    bar.getBoundingClientRect = () => ({ left: 0, width: 1000, top: 0, height: 36, right: 1000, bottom: 36, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    await act(async () => {
+      fireEvent.click(bar, { clientX: 400 }); // 09:36
+    });
+    const opened = invoke.mock.calls.filter((c) => c[0] === "open_device_playback").map((c) => (c[1] as { request: { channel_id: number; profile: string } }).request);
+    expect(opened.map((r) => r.profile)).toEqual(["sub"]); // grids play sub streams
+    expect(opened.map((r) => r.channel_id)).toEqual([100]);
+  });
+});
