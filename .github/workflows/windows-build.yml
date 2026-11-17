@@ -6,7 +6,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  # write: a tag push prepares a draft release (see the last step).
+  contents: write
 
 jobs:
   installer:
@@ -44,3 +45,15 @@ jobs:
           name: cul-vms-windows-x64
           path: release/
           if-no-files-found: error
+      # A version tag also prepares a DRAFT release with the installer and
+      # checksums attached. It stays a draft (not public) until someone
+      # publishes it by hand, so publishing remains a manual decision.
+      - name: Draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-rc') }}
+          name: CUL VMS ${{ github.ref_name }}
+          files: release/*
+          fail_on_unmatched_files: true
