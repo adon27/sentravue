@@ -1,10 +1,39 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useApp } from "./services/store";
 import { LockScreen, LoginScreen, SetupScreen } from "./pages/Auth";
 import { Shell } from "./components/Shell";
-import { Spinner } from "./components/ui";
+import { Confirm, Spinner } from "./components/ui";
 
 export function App() {
+  const [askClose, setAskClose] = useState(false);
+  // The window's X asks first: closing stops live view, alarms and
+  // recordings. (A second X within 10 s closes anyway.)
+  useEffect(() => {
+    const un = listen("vms://close-requested", () => setAskClose(true));
+    return () => {
+      void un.then((f) => f());
+    };
+  }, []);
+  return (
+    <>
+      <Screen />
+      {askClose && (
+        <Confirm
+          title="Close CUL VMS?"
+          message="Live view, alarms and recordings stop until CUL VMS is opened again."
+          confirmLabel="Close CUL VMS"
+          danger
+          onCancel={() => setAskClose(false)}
+          onConfirm={() => void invoke("confirm_close").catch(() => setAskClose(false))}
+        />
+      )}
+    </>
+  );
+}
+
+function Screen() {
   const phase = useApp((s) => s.phase);
   const fatal = useApp((s) => s.fatal);
   const boot = useApp((s) => s.boot);

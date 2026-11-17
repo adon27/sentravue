@@ -172,6 +172,7 @@ const UNAUTHENTICATED_BY_DESIGN: &[(&str, &str)] = &[
     ("login", "sign-in"),
     ("auto_login", "opt-in automatic sign-in with a DPAPI-protected secret"),
     ("logout", "idempotent: an unknown token is a successful no-op"),
+    ("confirm_close", "closes the window after the user confirms; anyone at the desk can press X anyway"),
 ];
 
 /// How a camera-scoped function answers a user who holds its permission

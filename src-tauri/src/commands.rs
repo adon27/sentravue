@@ -22,6 +22,15 @@ type Ctx<'a> = State<'a, Arc<Core>>;
 
 // ---- authentication ----------------------------------------------------------
 
+/// The user confirmed closing the window (see `close_guard`). No session is
+/// needed: anyone at the desk can close the window with X anyway.
+#[tauri::command]
+fn confirm_close(app: tauri::AppHandle) {
+    crate::close_guard::confirm();
+    tracing::info!("closing CUL VMS (confirmed by the user)");
+    app.exit(0);
+}
+
 #[tauri::command]
 async fn app_status(core: Ctx<'_>) -> AppResult<auth::AppStatus> {
     auth::app_status(&core).await
@@ -637,6 +646,7 @@ async fn delete_recordings(core: Ctx<'_>, token: String, ids: Vec<i64>) -> AppRe
 
 pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
+        confirm_close,
         app_status,
         setup_admin,
         login,

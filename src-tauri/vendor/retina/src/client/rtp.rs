@@ -188,6 +188,22 @@ impl InorderParser {
             return Ok(None);
         }
 
+        // CUL VMS patch: until the first RTP packet arrives, the ssrc and
+        // sequence number expected come only from the PLAY response's
+        // RTP-Info. Hikvision recorders' playback sends something else
+        // (seen on site, .228, 18 Nov 2026: every playback ended at once
+        // with "Out-of-order packet or large loss"). The first packet sets
+        // them instead; later packets are checked as before.
+        if self.seen_rtp_packets == 0 {
+            if matches!(self.ssrc, Some(s) if matches!(s.init, InitialExpectation::PlayResponseHeader) && s.ssrc != header.ssrc())
+            {
+                self.ssrc = None;
+            }
+            if matches!(self.seq, Some(s) if matches!(s.init, InitialExpectation::PlayResponseHeader)) {
+                self.seq = None;
+            }
+        }
+
         let sequence_number = header.sequence_number();
         let ssrc = header.ssrc();
         let loss =
@@ -654,6 +670,18 @@ mod tests {
         assert!(!push_rtp(&mut parser, &mut timeline, 23162, 8, 0x111).unwrap());
         assert!(push_rtp(&mut parser, &mut timeline, 2, 96, 0x110).unwrap());
         assert!(push_rtp(&mut parser, &mut timeline, 3, 96, 0x112).is_err());
+    }
+
+    /// CUL VMS patch. Hikvision playback: the PLAY response's RTP-Info names
+    /// an ssrc and sequence number the stream then does not use. The first
+    /// packet sets them; a change after that is still an error.
+    #[test]
+    fn play_response_expectation_yields_to_the_first_packet() {
+        let mut timeline = Timeline::new(None, 90_000, None).unwrap();
+        let mut parser = InorderParser::new(Some(0x20ba_fee9), Some(100), 96, UnknownRtcpSsrcPolicy::Default);
+        assert!(push_rtp(&mut parser, &mut timeline, 40_000, 96, 0x0000_1234).unwrap(), "first packet taken");
+        assert!(push_rtp(&mut parser, &mut timeline, 40_001, 96, 0x0000_1234).unwrap());
+        assert!(push_rtp(&mut parser, &mut timeline, 40_002, 96, 0x0000_9999).is_err(), "then checked as before");
     }
 
     /// A sender report from an unexpected SSRC is dropped without setting the

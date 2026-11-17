@@ -255,6 +255,58 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Closing the main window: one click on X used to end live view, alarms
+/// and recordings with no question (seen on site, 18 Nov 2026). The first
+/// close is held and the window asks; a confirmed close goes through. A
+/// second close within [`close_guard::AGAIN_WITHIN`] also goes through, so
+/// the application can always be closed even if the page cannot answer.
+pub mod close_guard {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    pub const AGAIN_WITHIN: Duration = Duration::from_secs(10);
+    static CONFIRMED: AtomicBool = AtomicBool::new(false);
+    static LAST_REQUEST: Mutex<Option<Instant>> = Mutex::new(None);
+
+    /// True when this close request may go ahead; otherwise it is noted.
+    pub fn may_close() -> bool {
+        may_close_at(Instant::now())
+    }
+
+    fn may_close_at(now: Instant) -> bool {
+        if CONFIRMED.load(Ordering::SeqCst) {
+            return true;
+        }
+        let mut last = LAST_REQUEST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|t| now.saturating_duration_since(t) < AGAIN_WITHIN) {
+            return true;
+        }
+        *last = Some(now);
+        false
+    }
+
+    /// The user confirmed closing.
+    pub fn confirm() {
+        CONFIRMED.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn first_close_asks_second_close_soon_after_goes_through() {
+            let t = Instant::now();
+            assert!(!may_close_at(t), "the first click on X asks");
+            assert!(may_close_at(t + Duration::from_secs(3)), "a second click within 10 s closes");
+            assert!(!may_close_at(t + Duration::from_secs(60)), "a click much later asks again");
+            confirm();
+            assert!(may_close_at(t + Duration::from_secs(200)), "a confirmed close goes through");
+        }
+    }
+}
+
 pub fn run() {
     install_panic_hook();
     let app = tauri::Builder::default()
@@ -289,6 +341,18 @@ pub fn run() {
         }
     };
     app.run(|handle, event| {
+        // Closing the window asks first (live view, alarms and recordings
+        // stop with it); see `close_guard`.
+        if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } =
+            &event
+        {
+            if label == "main" && !close_guard::may_close() {
+                api.prevent_close();
+                if let Err(e) = handle.emit("vms://close-requested", ()) {
+                    tracing::warn!(error = %e, "could not ask the window to confirm closing");
+                }
+            }
+        }
         // `Exit` fires once the event loop is ending, whatever closed the
         // app (window, tray, Windows sign-out). Finish recordings and merge
         // the database log before the process goes away.

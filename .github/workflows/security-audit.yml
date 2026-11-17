@@ -43,4 +43,29 @@ jobs:
       - name: Shipped dependencies (must be clean)
         run: npm audit --omit=dev --audit-level=low
       - name: Build tools (high and critical fail)
-        run: npm audit --audit-level=high
+        # GHSA-fc5q-39xc-vjpf (picomatch ReDoS, published 18 Nov 2026) has
+        # no fixed release yet and reaches only the build and test tools
+        # (vite, vitest), never the installed application, which the step
+        # above keeps clean. It alone is let through; any other high or
+        # critical advisory still fails. Remove the filter once picomatch
+        # ships a fix.
+        run: |
+          npm audit --audit-level=high --json > audit.json || true
+          node -e '
+            const a = require("./audit.json");
+            const allowed = new Set(["GHSA-fc5q-39xc-vjpf"]);
+            const bad = [];
+            for (const [name, v] of Object.entries(a.vulnerabilities || {})) {
+              if (!["high", "critical"].includes(v.severity)) continue;
+              const own = (v.via || []).filter((x) => typeof x === "object");
+              // Only advisories found in this package itself; ones it merely
+              // depends on are judged on the package that has them.
+              if (own.length === 0) continue;
+              for (const x of own) {
+                const id = (x.url || "").split("/").pop();
+                if (!allowed.has(id)) bad.push(`${name}: ${x.title} (${id})`);
+              }
+            }
+            if (bad.length) { console.error(bad.join("\n")); process.exit(1); }
+            console.log("no high or critical advisories beyond the allowed list");
+          '
