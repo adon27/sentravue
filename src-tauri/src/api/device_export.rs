@@ -610,7 +610,12 @@ async fn pull(
         return Err(e);
     }
     let (bytes, sha) = finished?;
-    let gaps = GapSummary { count: gaps.count, missing_us: gaps.missing_us, reconnects: gaps.reconnects, unverified_joints: 0 };
+    let gaps = GapSummary {
+        count: gaps.count,
+        missing_us: gaps.missing_us,
+        reconnects: gaps.reconnects,
+        unverified_joints: 0,
+    };
     write_report(core, id, job, &path, (bytes, sha), media, note, gaps, skew, range_secs).await
 }
 
@@ -809,7 +814,14 @@ async fn copy_part(
     let deadline = Instant::now() + Duration::from_secs_f64(span_us as f64 / 1e6 * 2.0 + 120.0);
     let file = tokio::fs::File::create(&path).await.map_err(|e| format!("cannot write a temporary file: {e}"))?;
     let mut out = tokio::io::BufWriter::new(file);
-    let mut part = Part { path: path.clone(), config: None, first_key: None, first_pts: 0, frames: 0, gaps: GapTracker::default() };
+    let mut part = Part {
+        path: path.clone(),
+        config: None,
+        first_key: None,
+        first_pts: 0,
+        frames: 0,
+        gaps: GapTracker::default(),
+    };
     let first_frame_by = Instant::now() + PART_FIRST_FRAME;
     let result: Result<(), String> = async {
         loop {
@@ -956,8 +968,12 @@ async fn pull_parts(
             _ = tick.tick() => {
                 let copied: i64 = done.iter().map(|d| d.load(Ordering::Relaxed)).sum();
                 let p = (copied as f64 / total_us.max(1) as f64 * 0.95) as f32;
+                // Bytes copied so far: the part files as they grow (they
+                // include the short overlaps, so slightly more than the clip).
+                let bytes: u64 = (0..n).filter_map(|i| std::fs::metadata(temp(i)).ok()).map(|m| m.len()).sum();
                 core.exports.update(id, |j| {
                     j.progress = p.min(0.95);
+                    j.bytes = bytes;
                     j.file = path.display().to_string();
                 });
             }

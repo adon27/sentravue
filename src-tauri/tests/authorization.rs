@@ -98,6 +98,9 @@ const GATED: &[(&str, &str)] = &[
     ("export_device_clip", p::EXPORT_VIDEO),
     ("list_device_exports", p::EXPORT_VIDEO),
     ("cancel_device_export", p::EXPORT_VIDEO),
+    ("reveal_device_export", p::EXPORT_VIDEO),
+    ("save_snapshot", p::EXPORT_VIDEO),
+    ("rename_channel", p::DEVICES_MANAGE),
     ("recording_health", p::PLAYBACK_VIEW), // live.view or playback.view
     // live view
     ("camera_tree", p::LIVE_VIEW),
@@ -153,6 +156,8 @@ const SESSION_ONLY: &[(&str, &str)] = &[
     ("change_password", "changes the caller's own password (current password required)"),
     ("list_permissions", "static permission catalogue"),
     ("get_settings", "every signed-in user reads settings (theme, stream preferences)"),
+    ("file_folders", "where snapshots and clips are saved on this computer; no camera data"),
+    ("open_folder", "opens this computer's own snapshot or clip folder; never a path from the caller"),
     ("get_preference", "the caller's own UI preference"),
     ("set_preference", "the caller's own UI preference"),
     ("dashboard", "any signed-in user; content is restricted to the caller's scope"),
@@ -333,7 +338,9 @@ async fn fixture() -> Fx {
     let event_id = core
         .events
         .record(NewEvent {
-            kind: cul_vms_lib::events::kind::MOTION,
+            // Motion is off by default (Settings > Alerts) and hidden from lists;
+            // a device event is always kept.
+            kind: cul_vms_lib::events::kind::DEVICE_EVENT,
             severity: "critical",
             source: "system",
             device_id: Some(device_id),
@@ -516,11 +523,20 @@ async fn call(fx: &Fx, cmd: &str, t: &str) -> AppResult<()> {
                 start: "2026-11-16T08:00:00".into(),
                 end: "2026-11-16T08:05:00".into(),
                 speed: None,
+                path: None,
             },
         )
         .await),
         "list_device_exports" => ok(device_export::list_device_exports(c, t).await),
         "cancel_device_export" => ok(device_export::cancel_device_export(c, t, 1).await),
+        // No job 1 exists: past the permission check this is "not found", so no Explorer window opens.
+        "reveal_device_export" => ok(device_export::reveal_device_export(c, t, 1).await),
+        "save_snapshot" => ok(cul_vms_lib::api::files::save_snapshot(c, t, "test.jpg", "/9j/2w==").await),
+        "file_folders" => ok(cul_vms_lib::api::files::folders(c, t).await),
+        // An unknown folder name: past the session check this is refused, so no Explorer window opens.
+        "open_folder" => ok(cul_vms_lib::api::files::open_folder(c, t, "neither").await),
+        // Same name as before; the fixture's RTSP device is renamed in CUL VMS only (no network).
+        "rename_channel" => ok(devices::rename_channel(c, t, ch, "Camera 1").await),
         "recording_health" => ok(cul_vms_lib::api::recording_health::recording_health(c, t).await),
         "decoder_capability" => ok(system::decoder_capability(c, t).await),
         // ---- live view ----

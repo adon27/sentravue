@@ -254,7 +254,8 @@ pub fn replace_name(xml: &str, name: &str) -> Option<String> {
 pub async fn rename_channel(http: &DeviceHttp, number: i64, name: &str) -> AppResult<()> {
     if !(1..=IP_CHANNEL_OFFSET).contains(&number) {
         return Err(AppError::Unsupported(
-            "IP cameras behind a Hikvision NVR are renamed in CUL VMS only; rename them on the NVR to change it there".into(),
+            "IP cameras behind a Hikvision NVR are renamed in CUL VMS only; rename them on the NVR to change it there"
+                .into(),
         ));
     }
     let path = format!("/ISAPI/System/Video/inputs/channels/{number}");
@@ -262,7 +263,8 @@ pub async fn rename_channel(http: &DeviceHttp, number: i64, name: &str) -> AppRe
     if !(200..=299).contains(&r.status) {
         return Err(AppError::Unsupported("the device does not offer renaming this channel".into()));
     }
-    let body = replace_name(&r.body, name).ok_or_else(|| AppError::Device("the device's channel settings have no name".into()))?;
+    let body = replace_name(&r.body, name)
+        .ok_or_else(|| AppError::Device("the device's channel settings have no name".into()))?;
     isapi_put(http, &path, &body).await
 }
 
@@ -357,7 +359,8 @@ mod tests {
 
     #[test]
     fn rename_changes_only_the_channel_name() {
-        let xml = "<VideoInputChannel><id>2</id><name>Camera 02</name><videoFormat>PAL</videoFormat></VideoInputChannel>";
+        let xml =
+            "<VideoInputChannel><id>2</id><name>Camera 02</name><videoFormat>PAL</videoFormat></VideoInputChannel>";
         assert_eq!(
             replace_name(xml, "Gate <A>").unwrap(),
             "<VideoInputChannel><id>2</id><name>Gate &lt;A&gt;</name><videoFormat>PAL</videoFormat></VideoInputChannel>"

@@ -24,8 +24,9 @@ Apache-2.0 or MIT alternative.
 ## Modified components
 
 - **retina 0.4.22** (MIT OR Apache-2.0) is included as a copy in
-  `src-tauri/vendor/retina` with one small addition: the RTSP `Scale` header
-  for recorder playback speed. The change is described in
+  `src-tauri/vendor/retina` with small additions: the RTSP `Scale` and
+  `Rate-Control` headers for recorder playback and export, Digest-only
+  authentication, and H.265 fixes. The changes are described in
   `src-tauri/vendor/retina/CUL-VMS-PATCH.md`.
 
 ## Fonts
@@ -36,7 +37,7 @@ Apache-2.0 or MIT alternative.
 
 ## Policy result
 
-- Distributed components: 360 (352 Rust crates, 8 npm packages)
+- Distributed components: 364 (355 Rust crates, 9 npm packages)
 - Components needing licence review: 0
 - GPL / AGPL / source-available components: 0
 
@@ -52,9 +53,9 @@ All distributed components are under permissive licences accepted by the project
 
 ## Licence summary (distributed components)
 
-- MIT OR Apache-2.0: 176
-- MIT: 75
-- Apache-2.0 OR MIT: 36
+- MIT OR Apache-2.0: 177
+- MIT: 76
+- Apache-2.0 OR MIT: 38
 - Unicode-3.0: 18
 - MIT/Apache-2.0: 14
 - Unlicense OR MIT: 9
@@ -289,6 +290,7 @@ All distributed components are under permissive licences accepted by the project
 | reqwest | 0.13.5 | MIT OR Apache-2.0 |
 | retina | 0.4.22 | MIT OR Apache-2.0 |
 | rfc6381-codec | 0.3.0 | MIT/Apache-2.0 |
+| rfd | 0.17.2 | MIT |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT |
 | rustls-pki-types | 1.16.0 | MIT OR Apache-2.0 |
 | same-file | 1.0.6 | Unlicense/MIT |
@@ -346,10 +348,12 @@ All distributed components are under permissive licences accepted by the project
 | tauri | 2.12.5 | Apache-2.0 OR MIT |
 | tauri-codegen | 2.7.4 | Apache-2.0 OR MIT |
 | tauri-macros | 2.7.4 | Apache-2.0 OR MIT |
+| tauri-plugin-dialog | 2.8.4 | Apache-2.0 OR MIT |
+| tauri-plugin-fs | 2.7.1 | Apache-2.0 OR MIT |
 | tauri-plugin-single-instance | 2.5.5 | Apache-2.0 OR MIT |
 | tauri-runtime | 2.12.2 | Apache-2.0 OR MIT |
 | tauri-runtime-wry | 2.12.3 | Apache-2.0 OR MIT |
-| tauri-utils | 2.10.2 | Apache-2.0 OR MIT |
+| tauri-utils | 2.10.3 | Apache-2.0 OR MIT |
 | tendril | 0.5.1 | MIT OR Apache-2.0 |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 |
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 |
@@ -443,6 +447,7 @@ All distributed components are under permissive licences accepted by the project
 | @fontsource/roboto | 5.3.0 | OFL-1.1 |
 | @fontsource/roboto-mono | 5.3.0 | OFL-1.1 |
 | @tauri-apps/api | 2.12.4 | Apache-2.0 OR MIT |
+| @tauri-apps/plugin-dialog | 2.8.4 | MIT OR Apache-2.0 |
 | lucide-react | 1.73.0 | ISC |
 | react | 19.3.1 | MIT |
 | react-dom | 19.3.1 | MIT |

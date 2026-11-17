@@ -28,8 +28,20 @@ playback.
   answers only Digest challenges. A camera or any host answering at its
   address that asks for `Basic` gets no credentials (the session fails with
   an authentication error) instead of the password in plain text. Dahua
-  and Hikvision recorders use Digest for RTSP. This matches the HTTP side
-  of CUL VMS, which never sends Basic (`src/devices/onvif/digest.rs`).
+  and Hikvision recorders use Digest for RTSP. (The HTTP side of CUL VMS
+  answers Basic only for very old Dahua firmware that offers nothing else,
+  sends it only to that device, and logs a warning; RTSP never does.)
+
+- `src/rtsp/msg.rs` and `src/client/mod.rs`: header `RATE_CONTROL`
+  ("Rate-Control") and `PlayOptions::no_rate_control()`; when set, `play()`
+  sends `Rate-Control: no`, which Dahua recorders take as "send every frame
+  as fast as the connection allows". Used only for clip exports; not set for
+  live video or on-screen playback.
+
+- `src/codec/h265.rs`: fragments of filler data (`FD_NUT`) inside a key
+  frame are dropped instead of being treated as a broken picture. Some
+  Dahua recorders send them, and the published crate then discarded the
+  key frame.
 
 - `src/codec/h265.rs`: public `parameters_from_vps_sps_pps`, the H.265
   counterpart of the published `h264::parameters_from_sps_and_pps`. The

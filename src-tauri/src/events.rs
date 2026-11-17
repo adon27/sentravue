@@ -332,14 +332,16 @@ impl EventEngine {
     /// ending event of the same device and camera. Safe to run at every start.
     pub async fn close_past_periods(&self) -> AppResult<()> {
         // Recent events only: older ones are history and the scan stays short.
-        let since = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let since =
+            (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         for (end, starts) in ENDS {
             let mut qb = sqlx::QueryBuilder::new(
                 "UPDATE events SET details = json_set(CASE WHEN json_valid(details) THEN details ELSE '{}' END, '$.ended_at', \
                  (SELECT MIN(x.occurred_at) FROM events x WHERE x.kind = ",
             );
             qb.push_bind(end.to_string());
-            qb.push(" AND x.id > events.id AND x.device_id IS events.device_id AND x.channel_id IS events.channel_id)) \
+            qb.push(
+                " AND x.id > events.id AND x.device_id IS events.device_id AND x.channel_id IS events.channel_id)) \
                      WHERE occurred_at >= ",
             );
             qb.push_bind(since.clone());
@@ -353,7 +355,12 @@ impl EventEngine {
     }
 
     /// The open (not yet ended) event of `kind` for this device / camera, if any.
-    async fn open_condition(&self, device_id: Option<i64>, channel_id: Option<i64>, kind: &str) -> AppResult<Option<Event>> {
+    async fn open_condition(
+        &self,
+        device_id: Option<i64>,
+        channel_id: Option<i64>,
+        kind: &str,
+    ) -> AppResult<Option<Event>> {
         let id: Option<i64> = sqlx::query_scalar(
             "SELECT MAX(id) FROM events WHERE device_id IS ? AND channel_id IS ? AND kind = ? \
              AND json_extract(CASE WHEN json_valid(details) THEN details ELSE '{}' END, '$.ended_at') IS NULL",
@@ -608,16 +615,22 @@ mod tests {
         assert_eq!(off_details["ended_at"], on.occurred_at.as_str());
         // Events from before periods were tracked get their end at start-up.
         // (Only the last 30 days are looked at; older ones stay as they are.)
-        let ts = |hours: i64| (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let ts = |hours: i64| {
+            (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        };
         let (down, up, ancient) = (ts(3), ts(2), ts(24 * 40));
         sqlx::query("INSERT INTO events (occurred_at, kind, severity, source, message, details) VALUES (?, 'device_offline', 'critical', 'system', 'old', '{}'), (?, 'device_online', 'info', 'system', 'old back', 'not json'), (?, 'recording_missing', 'critical', 'system', 'ancient', 'not json')")
             .bind(&down).bind(&up).bind(&ancient)
             .execute(&e.db).await.unwrap();
         e.close_past_periods().await.unwrap();
-        let old: String = sqlx::query_scalar("SELECT json_extract(details, '$.ended_at') FROM events WHERE message = 'old'")
-            .fetch_one(&e.db).await.unwrap();
+        let old: String =
+            sqlx::query_scalar("SELECT json_extract(details, '$.ended_at') FROM events WHERE message = 'old'")
+                .fetch_one(&e.db)
+                .await
+                .unwrap();
         assert_eq!(old, up);
-        let ancient_details: String = sqlx::query_scalar("SELECT details FROM events WHERE message = 'ancient'").fetch_one(&e.db).await.unwrap();
+        let ancient_details: String =
+            sqlx::query_scalar("SELECT details FROM events WHERE message = 'ancient'").fetch_one(&e.db).await.unwrap();
         assert_eq!(ancient_details, "not json", "older than 30 days: untouched");
         // A second recovery does not re-close the old period.
         let again = e.record(ev(kind::DEVICE_ONLINE, "info", "NVR 1 is back online")).await.unwrap();

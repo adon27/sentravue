@@ -884,6 +884,7 @@ async fn recorder_clip_is_exported_to_mp4_with_checksum_and_report() {
             start: "2026-11-16T17:58:00".into(),
             end: "2026-11-16T17:58:03".into(),
             speed: None,
+            path: None,
         },
     )
     .await
@@ -926,6 +927,7 @@ async fn cancelled_recorder_export_leaves_no_partial_file() {
             start: "2026-11-16T08:00:00".into(),
             end: "2026-11-16T08:10:00".into(),
             speed: None,
+            path: None,
         },
     )
     .await
@@ -958,6 +960,7 @@ async fn recorder_export_at_four_times_speed_uses_rtsp_scale() {
             start: "2026-11-16T09:00:00".into(),
             end: "2026-11-16T09:00:08".into(),
             speed: Some(4.0),
+            path: None,
         },
     )
     .await
@@ -985,6 +988,7 @@ async fn recorder_export_at_four_times_speed_uses_rtsp_scale() {
                 start: "2026-11-16T09:00:00".into(),
                 end: "2026-11-16T09:00:08".into(),
                 speed: Some(bad),
+                path: None,
             },
         )
         .await;

@@ -7,7 +7,7 @@ Target: Windows 10/11 x64 (x86_64-pc-windows-msvc).
 
 ## Runtime components (distributed in the installer)
 
-### Rust crates (352)
+### Rust crates (355)
 
 | Component | Version | Licence |
 |---|---|---|
@@ -217,6 +217,7 @@ Target: Windows 10/11 x64 (x86_64-pc-windows-msvc).
 | reqwest | 0.13.5 | MIT OR Apache-2.0 |
 | retina | 0.4.22 | MIT OR Apache-2.0 |
 | rfc6381-codec | 0.3.0 | MIT/Apache-2.0 |
+| rfd | 0.17.2 | MIT |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT |
 | rustls-pki-types | 1.16.0 | MIT OR Apache-2.0 |
 | same-file | 1.0.6 | Unlicense/MIT |
@@ -274,10 +275,12 @@ Target: Windows 10/11 x64 (x86_64-pc-windows-msvc).
 | tauri | 2.12.5 | Apache-2.0 OR MIT |
 | tauri-codegen | 2.7.4 | Apache-2.0 OR MIT |
 | tauri-macros | 2.7.4 | Apache-2.0 OR MIT |
+| tauri-plugin-dialog | 2.8.4 | Apache-2.0 OR MIT |
+| tauri-plugin-fs | 2.7.1 | Apache-2.0 OR MIT |
 | tauri-plugin-single-instance | 2.5.5 | Apache-2.0 OR MIT |
 | tauri-runtime | 2.12.2 | Apache-2.0 OR MIT |
 | tauri-runtime-wry | 2.12.3 | Apache-2.0 OR MIT |
-| tauri-utils | 2.10.2 | Apache-2.0 OR MIT |
+| tauri-utils | 2.10.3 | Apache-2.0 OR MIT |
 | tendril | 0.5.1 | MIT OR Apache-2.0 |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 |
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 |
@@ -364,13 +367,14 @@ Target: Windows 10/11 x64 (x86_64-pc-windows-msvc).
 | zlib-rs | 0.6.8 | Zlib |
 | zmij | 1.0.23 | MIT |
 
-### JavaScript packages (8)
+### JavaScript packages (9)
 
 | Component | Version | Licence |
 |---|---|---|
 | @fontsource/roboto | 5.3.0 | OFL-1.1 |
 | @fontsource/roboto-mono | 5.3.0 | OFL-1.1 |
 | @tauri-apps/api | 2.12.4 | Apache-2.0 OR MIT |
+| @tauri-apps/plugin-dialog | 2.8.4 | MIT OR Apache-2.0 |
 | lucide-react | 1.73.0 | ISC |
 | react | 19.3.1 | MIT |
 | react-dom | 19.3.1 | MIT |
@@ -386,7 +390,7 @@ Target: Windows 10/11 x64 (x86_64-pc-windows-msvc).
 
 ## Build-time only (not distributed)
 
-### Rust build dependencies (18)
+### Rust build dependencies (19)
 
 | Component | Version | Licence |
 |---|---|---|
@@ -402,6 +406,7 @@ Target: Windows 10/11 x64 (x86_64-pc-windows-msvc).
 | static_vcruntime | 3.0.0 | MIT OR Apache-2.0 OR Zlib |
 | string_cache_codegen | 0.6.1 | MIT OR Apache-2.0 |
 | tauri-build | 2.7.4 | Apache-2.0 OR MIT |
+| tauri-plugin | 2.7.3 | Apache-2.0 OR MIT |
 | tauri-winres | 0.3.7 | MIT |
 | vcpkg | 0.2.15 | MIT/Apache-2.0 |
 | version_check | 0.9.5 | MIT/Apache-2.0 |

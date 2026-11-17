@@ -179,8 +179,9 @@ Apache-2.0 or MIT alternative.
 ## Modified components
 
 - **retina 0.4.22** (MIT OR Apache-2.0) is included as a copy in
-  `src-tauri/vendor/retina` with one small addition: the RTSP `Scale` header
-  for recorder playback speed. The change is described in
+  `src-tauri/vendor/retina` with small additions: the RTSP `Scale` and
+  `Rate-Control` headers for recorder playback and export, Digest-only
+  authentication, and H.265 fixes. The changes are described in
   `src-tauri/vendor/retina/CUL-VMS-PATCH.md`.
 
 ## Fonts
