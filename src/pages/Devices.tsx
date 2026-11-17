@@ -60,7 +60,8 @@ import { timeCapable, TimeSyncDialog } from "./devices/TimeSync";
 import { bucketOf, countDevices, descendantIds, displayStatus, filterDevices, formatSkew, groupPath, paginate, type Bucket, type Query, type SortKey } from "./devices/model";
 
 type OptionalColumn = "location" | "serial" | "clock";
-const COLUMN_LABEL: Record<OptionalColumn, string> = { location: "Location", serial: "Serial", clock: "Clock" };
+// Location and Clock fit only in a wide window (1600 px or more).
+const COLUMN_LABEL: Record<OptionalColumn, string> = { location: "Location (wide window)", serial: "Serial", clock: "Clock (wide window)" };
 const DEVICE_EVENTS = new Set(["device_offline", "device_online", "device_auth_failed", "clock_skew", "device_event"]);
 
 function readColumns(): Set<OptionalColumn> {
@@ -110,6 +111,34 @@ function CountButton({ label, count, active, tone, onClick }: { label: string; c
   );
 }
 
+/** What deleting devices removes; for several, their names and how many the filter hides. */
+function DeleteMessage({ ids, all, shown }: { ids: number[]; all: Device[]; shown: Device[] }) {
+  const names = ids.map((id) => all.find((d) => d.id === id)?.name ?? `Device ${id}`);
+  const visible = new Set(shown.map((d) => d.id));
+  const hidden = ids.filter((id) => !visible.has(id)).length;
+  const one = ids.length === 1;
+  return (
+    <div className="space-y-2">
+      <p>
+        {one ? "The device and all of its cameras are" : "These devices and all of their cameras are"} removed from CUL VMS, with their live view tiles and permissions. Local
+        recording schedules for {one ? "its" : "their"} cameras stop. Recordings on the recorder are not affected. This cannot be undone.
+      </p>
+      {!one && (
+        <ul className="max-h-40 list-disc overflow-auto pl-5 text-fg">
+          {names.map((n, i) => (
+            <li key={`${ids[i]}`}>{n}</li>
+          ))}
+        </ul>
+      )}
+      {hidden > 0 && (
+        <p className="font-medium text-warn">
+          {hidden} of {ids.length} {hidden === 1 ? "is" : "are"} hidden by the current filter.
+        </p>
+      )}
+    </div>
+  );
+}
+
 // ---- page ----------------------------------------------------------------------
 
 export function DevicesPage() {
@@ -129,6 +158,11 @@ export function DevicesPage() {
   const [columns, setColumns] = useState(readColumns);
   const [checked, setChecked] = useState<Set<number>>(new Set());
   const [drawer, setDrawer] = useState<DrawerState | null>(null);
+  const [moveTo, setMoveTo] = useState("");
+  const [confirmDisable, setConfirmDisable] = useState<number[] | null>(null);
+  const [discoveryResults, setDiscoveryResults] = useState<DiscoveredEntry[] | null>(null);
+  const [addedHosts, setAddedHosts] = useState<Set<string>>(new Set());
+  const [fromDiscovery, setFromDiscovery] = useState(false);
   const [configure, setConfigure] = useState<{ id: number; importing: boolean } | null>(null);
   const [discovery, setDiscovery] = useState(false);
   const [newPlace, setNewPlace] = useState(false);
@@ -162,6 +196,18 @@ export function DevicesPage() {
     });
     return () => void unlisten.then((f) => f());
   }, [reloadDevices]);
+
+  // A recorder chosen in search (Ctrl+K) opens here.
+  const focusDevice = useApp((s) => s.focusDevice);
+  useEffect(() => {
+    if (focusDevice === null || !devices.data) return;
+    useApp.setState({ focusDevice: null });
+    if (devices.data.some((d) => d.id === focusDevice)) {
+      setTab("list");
+      setDrawer(null);
+      setConfigure({ id: focusDevice, importing: false });
+    }
+  }, [focusDevice, devices.data]);
 
   const query: Query = useMemo(
     () => ({
@@ -247,7 +293,7 @@ export function DevicesPage() {
     setBackingUp(true);
     const b = await attempt(() => api.createBackup());
     setBackingUp(false);
-    if (b) toast("success", `Backup created: ${b.name}. Manage backups in Settings → Backup & Restore.`, { label: "Open", run: () => useApp.getState().go("settings") });
+    if (b) toast("success", `Backup created: ${b.name}. Manage backups in Settings › Backup & Restore.`, { label: "Open", run: () => useApp.getState().openSettings("backup") });
   };
 
   const rowMenu = (d: Device): MenuItem[] => {
@@ -431,20 +477,10 @@ export function DevicesPage() {
                   <Button size="sm" variant="tonal" onClick={() => void setEnabled(selectedIds, true)}>
                     Enable
                   </Button>
-                  <Button size="sm" variant="tonal" onClick={() => void setEnabled(selectedIds, false)}>
+                  <Button size="sm" variant="tonal" onClick={() => setConfirmDisable(selectedIds)}>
                     Disable
                   </Button>
-                  <Select
-                    aria-label="Move selected devices to location"
-                    className="!h-7 !w-44 !text-xs"
-                    value=""
-                    onChange={async (e) => {
-                      const v = e.target.value;
-                      if (v === "") return;
-                      await attempt(() => api.moveDevices(selectedIds, v === "none" ? null : Number(v)), "Location changed.");
-                      void devices.reload();
-                    }}
-                  >
+                  <Select aria-label="Move selected devices to location" className="!h-7 !w-44 !text-xs" value={moveTo} onChange={(e) => setMoveTo(e.target.value)}>
                     <option value="">Move to location…</option>
                     <option value="none">Not set</option>
                     {groupOptions(allGroups).map((g) => (
@@ -453,6 +489,18 @@ export function DevicesPage() {
                       </option>
                     ))}
                   </Select>
+                  <Button
+                    size="sm"
+                    variant="tonal"
+                    disabled={moveTo === ""}
+                    onClick={async () => {
+                      const ok = await attempt(() => api.moveDevices(selectedIds, moveTo === "none" ? null : Number(moveTo)), "Location changed.");
+                      if (ok !== undefined) setMoveTo("");
+                      void devices.reload();
+                    }}
+                  >
+                    Apply
+                  </Button>
                   <Button size="sm" variant="danger" icon={<Trash2 size={13} />} onClick={() => setConfirmDelete(selectedIds)}>
                     Delete
                   </Button>
@@ -690,12 +738,24 @@ export function DevicesPage() {
           state={drawer}
           groups={allGroups}
           onGroupsChanged={() => void groups.reload()}
-          onClose={() => setDrawer(null)}
+          onClose={() => {
+            setDrawer(null);
+            // Back to the Auto Search results it was opened from.
+            if (fromDiscovery) {
+              setFromDiscovery(false);
+              setDiscovery(true);
+            }
+          }}
           onImported={() => void devices.reload()}
           onSaved={(d, isNew) => {
             setDrawer(null);
             setConfigure({ id: d.id, importing: isNew });
             reloadAll();
+            if (fromDiscovery) {
+              setFromDiscovery(false);
+              setAddedHosts((prev) => new Set(prev).add(d.host));
+              setDiscovery(true);
+            }
           }}
         />
       )}
@@ -717,9 +777,14 @@ export function DevicesPage() {
       {menu && <ContextMenu x={menu.x} y={menu.y} label={`Actions for ${menu.device.name}`} items={rowMenu(menu.device)} onClose={() => setMenu(null)} />}
       {discovery && (
         <DiscoveryDialog
+          results={discoveryResults}
+          onResults={setDiscoveryResults}
+          added={addedHosts}
           onClose={() => setDiscovery(false)}
           onAdd={(d: DiscoveredEntry) => {
+            // The results stay; Auto Search opens again after the device is added or the form closed.
             setDiscovery(false);
+            setFromDiscovery(true);
             const maker = d.manufacturer_hint.toLowerCase();
             openAdd("manual", {
               ...emptyDevice(typeof location === "number" ? location : null),
@@ -752,10 +817,24 @@ export function DevicesPage() {
           }}
         />
       )}
+      {confirmDisable && (
+        <Confirm
+          title={`Disable ${confirmDisable.length} device${confirmDisable.length === 1 ? "" : "s"}?`}
+          message={`Alerts and time sync stop for ${confirmDisable.length} device${confirmDisable.length === 1 ? "" : "s"}.`}
+          confirmLabel="Disable"
+          danger
+          onCancel={() => setConfirmDisable(null)}
+          onConfirm={() => {
+            const ids = confirmDisable;
+            setConfirmDisable(null);
+            void setEnabled(ids, false);
+          }}
+        />
+      )}
       {confirmDelete && (
         <Confirm
           title={confirmDelete.length === 1 ? `Delete ${all.find((d) => d.id === confirmDelete[0])?.name ?? "device"}?` : `Delete ${confirmDelete.length} devices?`}
-          message="The device and all of its cameras are removed from CUL VMS, with their live view tiles and permissions. Recordings on the recorder are not affected. This cannot be undone."
+          message={<DeleteMessage ids={confirmDelete} all={all} shown={filtered} />}
           confirmLabel={confirmDelete.length === 1 ? "Delete device" : `Delete ${confirmDelete.length} devices`}
           danger
           busy={deleting}

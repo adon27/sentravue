@@ -1,10 +1,10 @@
 // First-run setup, sign-in, lock screen and password change.
 
-import { Lock, LogOut } from "lucide-react";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { Lock, LogOut, TriangleAlert } from "lucide-react";
+import { useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { api, errorMessage } from "../services/api";
 import { useApp } from "../services/store";
-import { Button, Checkbox, Field, Input, Modal, Notice } from "../components/ui";
+import { Button, Checkbox, Field, Input, Modal, Notice, PasswordInput } from "../components/ui";
 import { Logo } from "../components/Logo";
 
 function AuthFrame({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
@@ -32,6 +32,23 @@ function AuthFrame({ title, subtitle, children }: { title: string; subtitle: str
 }
 
 const PASSWORD_HINT = "At least 10 characters, with letters and at least one digit or symbol.";
+
+/** Password box with a show / hide button and a Caps Lock warning (sign-in and lock screen). */
+function SignInPassword({ value, onChange, autoFocus }: { value: string; onChange: (v: string) => void; autoFocus?: boolean }) {
+  const [caps, setCaps] = useState(false);
+  const check = (e: KeyboardEvent<HTMLInputElement>) => setCaps(e.getModifierState?.("CapsLock") ?? false);
+  return (
+    <>
+      <PasswordInput value={value} onChange={(e) => onChange(e.target.value)} onKeyDown={check} onKeyUp={check} onBlur={() => setCaps(false)} autoComplete="current-password" autoFocus={autoFocus} required />
+      {caps && (
+        <span role="status" className="mt-1 flex items-center gap-1 text-xs text-warn">
+          <TriangleAlert size={12} aria-hidden />
+          Caps Lock is on
+        </span>
+      )}
+    </>
+  );
+}
 
 export function SetupScreen() {
   const signedIn = useApp((s) => s.signedIn);
@@ -116,7 +133,7 @@ export function LoginScreen() {
           <Input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoFocus required />
         </Field>
         <Field label="Password">
-          <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+          <SignInPassword value={password} onChange={setPassword} />
         </Field>
         {allowRemember && (
           <div>
@@ -141,6 +158,7 @@ export function LockScreen() {
   const session = useApp((s) => s.session);
   const unlocked = useApp((s) => s.unlocked);
   const signOut = useApp((s) => s.signOut);
+  const alerts = useApp((s) => s.alertsWhileLocked);
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -167,9 +185,14 @@ export function LockScreen() {
         <p className="mb-4 mt-1 text-xs text-muted">
           Signed in as <span className="text-fg">{session?.display_name || session?.username}</span>. Enter your password to continue.
         </p>
+        {alerts > 0 && (
+          <div role="status" className="mb-3 rounded-[10px] border border-crit/45 bg-crit/8 px-3 py-2 text-[13px] font-medium text-crit">
+            {alerts} critical alert{alerts === 1 ? "" : "s"} while locked
+          </div>
+        )}
         <form onSubmit={submit} className="space-y-3 text-left">
           <Field label="Password">
-            <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" autoFocus required />
+            <SignInPassword value={password} onChange={setPassword} autoFocus />
           </Field>
           {error && <Notice tone="crit">{error}</Notice>}
           <Button type="submit" variant="primary" busy={busy} className="w-full">

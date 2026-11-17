@@ -81,8 +81,8 @@ export function CommandPalette({ pages, onClose }: { pages: Array<{ id: PageId; 
         label: d.name || d.host,
         detail: [d.host, d.model].filter(Boolean).join(" · "),
         icon: <Server size={16} />,
-        status: d.enabled ? d.status : "idle",
-        run: () => go("devices"),
+        status: d.enabled ? d.status : "disabled",
+        run: () => useApp.getState().openDevice(d.id),
       });
     }
     if (tree) {
@@ -97,7 +97,7 @@ export function CommandPalette({ pages, onClose }: { pages: Array<{ id: PageId; 
           label: c.name,
           detail: [deviceName.get(c.device_id), hosts.get(c.device_id), place !== null ? groupName.get(place) : undefined].filter(Boolean).join(" · "),
           icon: <Cctv size={16} />,
-          status: c.enabled ? c.status : "idle",
+          status: c.enabled ? c.status : "disabled",
           run: () => go("live", c.id),
         });
       }

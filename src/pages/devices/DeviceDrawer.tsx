@@ -8,19 +8,20 @@ import { useEffect, useRef, useState } from "react";
 import { api, errorMessage, MAX_PASSWORD_TRIES, type Device, type DeviceDriver, type DeviceGroup, type DeviceInput, type DeviceKind, type ImportResult, type TestResult, type VendorImportResult } from "../../services/api";
 import { deviceKindLabel, driverLabel } from "../../services/format";
 import { useApp } from "../../services/store";
-import { Badge, Button, Checkbox, cx, Drawer, Field, IconButton, Input, Notice, PasswordInput, SegmentedControl, Select, Status } from "../../components/ui";
+import { Badge, Button, Checkbox, Confirm, cx, Drawer, Field, IconButton, Input, Notice, PasswordInput, SegmentedControl, Select, Status } from "../../components/ui";
 import { GroupDialog, groupOptions } from "./dialogs";
 import { validateDevice, type FormErrors } from "./model";
 
 const KINDS: DeviceKind[] = ["nvr", "dvr", "hybrid_dvr", "ip_camera"];
 const DRIVERS: DeviceDriver[] = ["dahua", "hikvision", "onvif", "rtsp"];
 
+/** Short hint under the Integration field. */
 const DRIVER_HELP: Record<DeviceDriver, string> = {
-  auto: "CUL VMS asks the device what it is (Dahua, Hikvision, ONVIF or RTSP) without logging in, then reads its type, model and channels after the first login.",
-  onvif: "Standards-based. Channels, stream addresses and PTZ are read from the device.",
-  hikvision: "Hikvision's own web interface, RTSP addresses, plus ONVIF when enabled. Channels are imported automatically after adding.",
-  dahua: "Dahua's own web interface, RTSP addresses, plus ONVIF when enabled. Channels are imported automatically after adding.",
-  rtsp: "Any camera with an RTSP address. You enter each stream address yourself. No PTZ or discovery.",
+  auto: "Finds the brand by itself. Cameras are read after adding.",
+  onvif: "Standard. Cameras and PTZ are read from the device.",
+  hikvision: "Hikvision. Cameras are read after adding.",
+  dahua: "Dahua. Cameras are read after adding.",
+  rtsp: "Any camera. You type each stream address. No PTZ.",
 };
 
 export function emptyDevice(groupId: number | null): DeviceInput {
@@ -100,6 +101,7 @@ export function DeviceDrawer({
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [newPlace, setNewPlace] = useState(false);
+  const [askDiscard, setAskDiscard] = useState(false);
   const userRef = useRef<HTMLInputElement>(null);
   const set = <K extends keyof DeviceInput>(key: K, value: DeviceInput[K]) => {
     setForm((f) => ({ ...f, [key]: value }));
@@ -163,12 +165,16 @@ export function DeviceDrawer({
     }
   };
 
+  // Closing with unsaved changes asks first.
+  const dirty = tab === "manual" && JSON.stringify(form) !== JSON.stringify(state.initial);
+  const close = () => (dirty ? setAskDiscard(true) : onClose());
+
   const testTone = test ? (test.auth_failed ? "crit" : test.onvif || (test.http_reachable && test.rtsp_reachable) ? "ok" : test.rtsp_reachable || test.http_reachable ? "warn" : "crit") : "info";
 
   return (
     <Drawer
       title={isNew ? "Add Device" : `Edit ${state.device!.name}`}
-      onClose={onClose}
+      onClose={close}
       width={392}
       header={
         isNew ? (
@@ -189,7 +195,7 @@ export function DeviceDrawer({
       footer={
         tab === "manual" ? (
           <>
-            <Button variant="tonal" className="!h-10" onClick={onClose}>
+            <Button variant="tonal" className="!h-10" onClick={close}>
               Cancel
             </Button>
             <Button variant="filled" className="!h-10" busy={busy} onClick={() => void save()}>
@@ -229,8 +235,8 @@ export function DeviceDrawer({
                 </Select>
               </Field>
             )}
-            <Field label="Integration" required>
-              <Select value={form.driver} onChange={(e) => set("driver", e.target.value as DeviceDriver)} title={DRIVER_HELP[form.driver]}>
+            <Field label="Integration" required hint={DRIVER_HELP[form.driver]}>
+              <Select value={form.driver} onChange={(e) => set("driver", e.target.value as DeviceDriver)}>
                 {(isNew ? (["auto", ...DRIVERS] as DeviceDriver[]) : DRIVERS).map((d) => (
                   <option key={d} value={d}>
                     {d === "auto" ? "Automatic (recommended)" : driverLabel(d).replace(" (RTSP + ONVIF)", "")}
@@ -239,11 +245,6 @@ export function DeviceDrawer({
               </Select>
             </Field>
           </div>
-          <Field label="Method to add">
-            <Select value="ip" onChange={() => undefined}>
-              <option value="ip">IP / Domain</option>
-            </Select>
-          </Field>
           <Field label="IP address or host name" required error={shown("host")}>
             <Input value={form.host} onChange={(e) => set("host", e.target.value)} onBlur={() => touch("host")} aria-invalid={!!shown("host")} placeholder="e.g. 192.0.2.32" spellCheck={false} inputMode="url" />
           </Field>
@@ -362,6 +363,19 @@ export function DeviceDrawer({
             setNewPlace(false);
             onGroupsChanged();
             set("group_id", g.id);
+          }}
+        />
+      )}
+      {askDiscard && (
+        <Confirm
+          title="Discard changes?"
+          message="Your changes to this device are not saved."
+          confirmLabel="Discard"
+          danger
+          onCancel={() => setAskDiscard(false)}
+          onConfirm={() => {
+            setAskDiscard(false);
+            onClose();
           }}
         />
       )}

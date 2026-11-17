@@ -518,6 +518,8 @@ export interface VmsEvent {
   acknowledged_at: string | null;
   device_name: string | null;
   channel_name: string | null;
+  /** Who acknowledged it (full name or user name); missing from older backends. */
+  acknowledged_by_name?: string | null;
 }
 
 export interface EventFilter {
@@ -930,6 +932,9 @@ export const api = {
   eventCounts: () => call<EventCounts>("event_counts"),
   acknowledgeEvent: (id: number) => call<VmsEvent>("acknowledge_event", { id }),
   acknowledgeAllEvents: (upToId: number) => call<number>("acknowledge_all_events", { upToId }),
+  /** Acknowledges the open events the filter matches, up to `upToId` (needs channels.all). */
+  acknowledgeMatchingEvents: (upToId: number, filter: Omit<EventFilter, "limit" | "offset" | "unacknowledged_only">) =>
+    call<number>("acknowledge_all_events", { upToId, filter }),
 
   dashboard: () => call<Dashboard>("dashboard"),
   /** null while the start-up check is still running. */

@@ -20,14 +20,13 @@ function HoldButton({ label, onStart, onStop, children, className }: { label: st
     held.current = false;
     onStop();
   };
-  // Stop even if the pointer is released outside the button or the
-  // window loses focus: a camera must never keep moving unattended.
+  // Stop even if the pointer is released outside the button, the touch is
+  // cancelled or the window loses focus: a camera must never keep moving unattended.
   useEffect(() => {
-    window.addEventListener("mouseup", stop);
-    window.addEventListener("blur", stop);
+    const events = ["pointerup", "pointercancel", "mouseup", "touchend", "touchcancel", "blur"] as const;
+    for (const ev of events) window.addEventListener(ev, stop);
     return () => {
-      window.removeEventListener("mouseup", stop);
-      window.removeEventListener("blur", stop);
+      for (const ev of events) window.removeEventListener(ev, stop);
       stop();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -37,7 +36,11 @@ function HoldButton({ label, onStart, onStop, children, className }: { label: st
       type="button"
       title={`${label} (hold)`}
       aria-label={label}
-      onMouseDown={start}
+      // Pointer events cover mouse, pen and touch; mousedown stays for
+      // older input paths (start is ignored while already held).
+      onPointerDown={(e) => e.button === 0 && start()}
+      onMouseDown={(e) => e.button === 0 && start()}
+      onContextMenu={(e) => e.preventDefault()}
       onKeyDown={(e) => (e.key === " " || e.key === "Enter") && !e.repeat && start()}
       onKeyUp={(e) => (e.key === " " || e.key === "Enter") && stop()}
       onBlur={stop}
@@ -62,7 +65,9 @@ export function PtzPage({ paused }: { paused: boolean }) {
   const [newPreset, setNewPreset] = useState("");
   const [remove, setRemove] = useState<Preset | null>(null);
   const [tour, setTour] = useState<{ dwell: number; index: number } | null>(null);
-  const [dwell, setDwell] = useState(10);
+  /** What is typed in the stay box; checked when the box loses focus. */
+  const [dwellText, setDwellText] = useState("10");
+  const clampDwell = (v: number) => (Number.isFinite(v) ? Math.max(3, Math.min(600, Math.round(v))) : 10);
 
   useEffect(() => {
     if (channelId === null && cameras.length > 0) setChannelId(cameras[0].id);
@@ -78,11 +83,13 @@ export function PtzPage({ paused }: { paused: boolean }) {
     }
   };
 
+  // Only a camera in the PTZ list is asked for its capabilities.
+  const known = channelId !== null && cameras.some((c) => c.id === channelId);
   useEffect(() => {
     setCaps(null);
     setPresets(null);
     setTour(null);
-    if (channelId === null) return;
+    if (channelId === null || !known) return;
     let cancelled = false;
     api
       .ptzCapabilities(channelId)
@@ -95,15 +102,15 @@ export function PtzPage({ paused }: { paused: boolean }) {
     return () => {
       cancelled = true;
     };
-  }, [channelId, toast]);
+  }, [channelId, known, toast]);
 
-  // Preset tour: visits each preset in turn, dwelling at each. It runs in
+  // Preset patrol: visits each preset in turn, staying at each. It runs in
   // this window and stops when the page is left or the session locks.
   useEffect(() => {
     if (!tour || channelId === null || !presets || presets.length < 2 || paused) return;
     const preset = presets[tour.index % presets.length];
     void api.ptzGotoPreset(channelId, preset.token).catch((e) => {
-      toast("error", `Tour stopped: ${errorMessage(e)}`);
+      toast("error", `Patrol stopped: ${errorMessage(e)}`);
       setTour(null);
     });
     const timer = window.setTimeout(() => setTour((t) => (t ? { ...t, index: t.index + 1 } : t)), tour.dwell * 1000);
@@ -132,8 +139,13 @@ export function PtzPage({ paused }: { paused: boolean }) {
         icon={<Move size={22} />}
         title="PTZ"
         actions={
-          <Select aria-label="Camera" className="w-64" value={channelId ?? ""} onChange={(e) => setChannelId(Number(e.target.value))} disabled={cameras.length === 0}>
+          <Select aria-label="Camera" className="w-64" value={camera ? camera.id : ""} onChange={(e) => setChannelId(Number(e.target.value))} disabled={cameras.length === 0}>
             {cameras.length === 0 && <option value="">No PTZ cameras</option>}
+            {cameras.length > 0 && !camera && (
+              <option value="" disabled>
+                Choose a PTZ camera
+              </option>
+            )}
             {cameras.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -146,6 +158,11 @@ export function PtzPage({ paused }: { paused: boolean }) {
         <div className="p-5">
           <Notice tone="crit">The camera list could not be loaded: {tree.error}</Notice>
         </div>
+      ) : cameras.length > 0 && !camera ? (
+        // Opened for a camera without PTZ (or one no longer available).
+        <EmptyState icon={<Move size={28} />} title="This camera has no PTZ">
+          Choose a PTZ camera from the list at the top.
+        </EmptyState>
       ) : cameras.length === 0 || !camera ? (
         <EmptyState icon={<Move size={28} />} title="No PTZ cameras available">
           A camera appears here when its device reports an ONVIF PTZ service and the camera's profile has a PTZ configuration. Use "Read channels from
@@ -237,12 +254,32 @@ export function PtzPage({ paused }: { paused: boolean }) {
                       </div>
                       <div className="flex items-end gap-1.5 border-t border-line pt-2">
                         <div className="w-28">
-                          <Field label="Tour dwell (s)">
-                            <Input type="number" min={3} max={600} value={dwell} onChange={(e) => setDwell(Math.max(3, Math.min(600, Number(e.target.value))))} />
+                          <Field label="Stay (s)">
+                            <Input
+                              type="number"
+                              min={3}
+                              max={600}
+                              value={dwellText}
+                              onChange={(e) => setDwellText(e.target.value)}
+                              onBlur={() => {
+                                const v = clampDwell(Number(dwellText));
+                                setDwellText(String(v));
+                              }}
+                            />
                           </Field>
                         </div>
-                        <Button className="flex-1" variant={tour ? "danger" : "secondary"} disabled={!presets || presets.length < 2} onClick={() => setTour((t) => (t ? null : { dwell, index: 0 }))}>
-                          {tour ? "Stop tour" : "Start preset tour"}
+                        <Button
+                          className="flex-1"
+                          variant={tour ? "danger" : "secondary"}
+                          disabled={!presets || presets.length < 2}
+                          title="Visits each preset in turn"
+                          onClick={() => {
+                            const v = clampDwell(Number(dwellText));
+                            setDwellText(String(v));
+                            setTour((t) => (t ? null : { dwell: v, index: 0 }));
+                          }}
+                        >
+                          {tour ? "Stop patrol" : "Start preset patrol"}
                         </Button>
                       </div>
                     </div>

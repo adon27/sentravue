@@ -20,6 +20,13 @@ export const PRESET_PERMISSIONS: Record<Preset, string[]> = {
   live_playback_export: ["live.view", "playback.view", "export.video"],
 };
 
+/** Start of the name of the role created for a preset. Exported for tests. */
+export const PRESET_NAME: Record<Preset, string> = {
+  live: "Live view",
+  live_playback: "Live view and playback",
+  live_playback_export: "Live view, playback and export",
+};
+
 /** Permissions for a preset plus the optional events permission. Exported for tests. */
 export function permissionsFor(preset: Preset, events: boolean): string[] {
   return [...PRESET_PERMISSIONS[preset], ...(events ? ["events.view"] : [])].sort();
@@ -58,7 +65,7 @@ export function RestrictedUserDialog({ tree, hosts, roles, onSaved, onClose }: {
   const permissions = permissionsFor(preset, events);
   const reuse = useMemo(() => matchingRole(roles, permissions, [...cameras]), [roles, permissions, cameras]);
   const who = displayName.trim() || username.trim();
-  const roleName = `${preset === "live" ? "Live view" : "Live view and playback"}: ${who || "new user"}`.slice(0, 64);
+  const roleName = `${PRESET_NAME[preset]}: ${who || "new user"}`.slice(0, 64);
 
   const errors = {
     username: username.trim() === "" ? "Enter a user name." : undefined,
@@ -186,7 +193,7 @@ export function RestrictedUserDialog({ tree, hosts, roles, onSaved, onClose }: {
               }
             />
           </div>
-          {show(errors.cameras) ? <span className="text-xs text-crit">{errors.cameras}</span> : <span className="text-[11px] text-faint">Tick a recorder or place to give all of its cameras.</span>}
+          {show(errors.cameras) ? <span className="text-xs text-crit">{errors.cameras}</span> : <span className="text-[11px] text-faint">Ticking a recorder or place gives the cameras it has now. Cameras added later must be added under Roles.</span>}
         </section>
       </div>
     </Modal>

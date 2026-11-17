@@ -72,6 +72,26 @@ function UserDialog({ user, roles, onSaved, onClose }: { user: User | null; role
   );
 }
 
+/** "All" tick box for one recorder's cameras in the role camera list. */
+function RecorderToggle({ ids, chosen, name, onChange }: { ids: number[]; chosen: number[]; name: string; onChange: (ids: number[], on: boolean) => void }) {
+  const n = ids.filter((id) => chosen.includes(id)).length;
+  return (
+    <label className="inline-flex min-h-6 cursor-pointer items-center gap-1.5 text-[11px] text-muted">
+      <input
+        type="checkbox"
+        aria-label={`All cameras of ${name}`}
+        className="h-4 w-4 accent-[var(--primary)]"
+        checked={n > 0 && n === ids.length}
+        ref={(el) => {
+          if (el) el.indeterminate = n > 0 && n < ids.length;
+        }}
+        onChange={(e) => onChange(ids, e.target.checked)}
+      />
+      All
+    </label>
+  );
+}
+
 function RoleDialog({ role, permissions, tree, onSaved, onClose }: { role: Role | null; permissions: PermissionInfo[]; tree: CameraTree | null; onSaved: () => void; onClose: () => void }) {
   const [form, setForm] = useState<RoleInput>({
     name: role?.name ?? "",
@@ -87,6 +107,12 @@ function RoleDialog({ role, permissions, tree, onSaved, onClose }: { role: Role 
     setForm((f) => {
       const list = f[key] as Array<string | number>;
       return { ...f, [key]: on ? [...list, value] : list.filter((v) => v !== value) };
+    });
+
+  const setChannels = (ids: number[], on: boolean) =>
+    setForm((f) => {
+      const rest = f.channel_ids.filter((id) => !ids.includes(id));
+      return { ...f, channel_ids: on ? [...rest, ...ids] : rest };
     });
 
   const save = async () => {
@@ -152,7 +178,10 @@ function RoleDialog({ role, permissions, tree, onSaved, onClose }: { role: Role 
                 if (channels.length === 0) return null;
                 return (
                   <div key={d.id}>
-                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-faint">{d.name}</div>
+                    <div className="mb-1 flex items-center gap-2">
+                      <span className="flex-1 text-[10px] font-semibold uppercase tracking-wide text-faint">{d.name}</span>
+                      <RecorderToggle ids={channels.map((c) => c.id)} chosen={form.channel_ids} name={d.name} onChange={(ids, on) => setChannels(ids, on)} />
+                    </div>
                     {channels.map((c) => (
                       <Checkbox key={c.id} label={c.name} checked={form.channel_ids.includes(c.id)} onChange={(e) => toggle("channel_ids", c.id, e.target.checked)} className="flex py-0.5" />
                     ))}
@@ -179,6 +208,7 @@ export function UsersPage() {
   const can = useApp((s) => s.can);
   const devices = usePolling(() => (can("devices.view") ? api.listDevices() : Promise.resolve([])), 0);
   const hosts = new Map((devices.data ?? []).map((d) => [d.id, d.host]));
+  const permissionText = new Map((permissions.data ?? []).map((p) => [p.name, p.description] as const));
   const [restricted, setRestricted] = useState(false);
   const [userDialog, setUserDialog] = useState<{ user: User | null } | null>(null);
   const [roleDialog, setRoleDialog] = useState<{ role: Role | null } | null>(null);
@@ -300,7 +330,9 @@ export function UsersPage() {
                   {!admin && (
                     <div className="mt-2 flex flex-wrap gap-1">
                       {r.permissions.map((p) => (
-                        <Badge key={p}>{p}</Badge>
+                        <span key={p} title={p}>
+                          <Badge>{permissionText.get(p) ?? p}</Badge>
+                        </span>
                       ))}
                       {r.permissions.length === 0 && <span className="text-xs text-faint">No permissions</span>}
                     </div>

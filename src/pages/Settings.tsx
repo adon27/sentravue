@@ -17,12 +17,41 @@ import { Badge, Button, Card, Checkbox, Confirm, cx, EmptyState, Field, IconButt
 
 // ---- general -------------------------------------------------------------------
 
+/** Clearer labels than the backend's for a few settings. */
+const LABEL: Record<string, string> = {
+  "stream.main_stream_max_tiles": "High-quality stream up to this many tiles",
+};
+
+/** Settings that take effect only after CUL VMS restarts. */
+const RESTART_ONLY = new Set(["stream.max_connecting"]);
+
+/** Switches that ask before turning off, with what stops. */
+const CONFIRM_OFF: Record<string, string> = {
+  "events.device_alarms": "Recorder alarms stop: no alerts for recorder disks, tampering, alarm inputs or motion.",
+  "recording.health_check": "CUL VMS stops checking that recorders are recording. You are not told when a camera stops recording.",
+};
+
+/** Words for choice values. Exported for tests. */
+export function optionLabel(o: string): string {
+  const words: Record<string, string> = {
+    "prefer-hardware": "Prefer hardware (GPU)",
+    "prefer-software": "Prefer software (CPU)",
+    "no-preference": "No preference",
+    off: "Off",
+    dark: "Dark",
+    light: "Light",
+  };
+  return words[o] ?? o.replace(/-/g, " ");
+}
+
 function SettingRow({ def, value, editable, onSaved }: { def: SettingDefinition; value: string; editable: boolean; onSaved: () => void }) {
   const [draft, setDraft] = useState(value);
   const [busy, setBusy] = useState(false);
+  const [askOff, setAskOff] = useState(false);
+  const label = LABEL[def.key] ?? def.label;
   const save = async (v: string) => {
     setBusy(true);
-    const stored = await attempt(() => api.setSetting(def.key, v), `${def.label} updated.`);
+    const stored = await attempt(() => api.setSetting(def.key, v), RESTART_ONLY.has(def.key) ? `${label} saved. It applies after CUL VMS restarts.` : `${label} updated.`);
     setBusy(false);
     if (stored !== undefined) {
       setDraft(stored);
@@ -34,33 +63,42 @@ function SettingRow({ def, value, editable, onSaved }: { def: SettingDefinition;
   return (
     <div className={cx("grid items-center gap-4 border-b border-line/60 px-4 py-2.5 last:border-0", def.kind.type === "folder" ? "grid-cols-[200px_1fr]" : "grid-cols-[1fr_220px]")}>
       <div>
-        <div className="text-[13px] font-medium">{def.label}</div>
+        <div className="text-[13px] font-medium">{label}</div>
         {def.help && <div className="mt-0.5 text-xs text-muted">{def.help}</div>}
+        {RESTART_ONLY.has(def.key) && <div className="mt-0.5 text-xs text-warn">Applies after restart</div>}
       </div>
       <div>
         {def.kind.type === "bool" ? (
           <Checkbox
             label={draft === "true" ? "On" : "Off"}
-            aria-label={def.label}
+            aria-label={label}
             checked={draft === "true"}
             disabled={!editable || busy}
-            onChange={(e) => void save(e.target.checked ? "true" : "false")}
+            onChange={(e) => (!e.target.checked && CONFIRM_OFF[def.key] ? setAskOff(true) : void save(e.target.checked ? "true" : "false"))}
           />
         ) : def.kind.type === "folder" ? (
           <FolderInput def={def} draft={draft} value={value} setDraft={setDraft} editable={editable} busy={busy} save={save} />
         ) : def.kind.type === "choice" ? (
-          <Select value={draft} disabled={!editable || busy} onChange={(e) => void save(e.target.value)} aria-label={def.label}>
-            {def.kind.options.map((o) => (
-              <option key={o} value={o}>
-                {o.replace(/-/g, " ")}
-              </option>
-            ))}
-          </Select>
+          // Saved only with Save (or Enter), so arrow keys in the list do not change it.
+          <div className="flex gap-1.5">
+            <Select value={draft} disabled={!editable || busy} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === "Enter" && draft !== value && void save(draft)} aria-label={label}>
+              {def.kind.options.map((o) => (
+                <option key={o} value={o}>
+                  {optionLabel(o)}
+                </option>
+              ))}
+            </Select>
+            {draft !== value && (
+              <Button variant="primary" busy={busy} onClick={() => void save(draft)}>
+                Save
+              </Button>
+            )}
+          </div>
         ) : (
           <div className="flex gap-1.5">
             <Input
               type="number"
-              aria-label={def.label}
+              aria-label={label}
               min={def.kind.min}
               max={def.kind.max}
               value={draft}
@@ -76,6 +114,19 @@ function SettingRow({ def, value, editable, onSaved }: { def: SettingDefinition;
           </div>
         )}
       </div>
+      {askOff && (
+        <Confirm
+          title={`Turn off "${label}"?`}
+          message={CONFIRM_OFF[def.key]}
+          confirmLabel="Turn off"
+          danger
+          onCancel={() => setAskOff(false)}
+          onConfirm={() => {
+            setAskOff(false);
+            void save("false");
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -158,8 +209,8 @@ function NetworkTab() {
           {editable && (
             <div className="flex items-end gap-2">
               <div className="w-48">
-                <Field label="Network (CIDR)">
-                  <Input value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder="192.168.10.0/24" spellCheck={false} />
+                <Field label="Network (e.g. 192.0.2.0/24)">
+                  <Input value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder="192.0.2.0/24" spellCheck={false} />
                 </Field>
               </div>
               <div className="w-64">
@@ -229,14 +280,44 @@ function NetworkTab() {
 
 // ---- backup --------------------------------------------------------------------
 
+/**
+ * The restore scheduled in this run of CUL VMS. A staged restore is applied
+ * when CUL VMS next starts, so it can only be pending within this run;
+ * there is no backend call to ask, so this is kept here.
+ */
+let pendingRestore: string | null = null;
+
 function BackupTab() {
   const backups = usePolling(() => api.listBackups(), 0);
   const [busy, setBusy] = useState(false);
   const [restore, setRestore] = useState<BackupFile | null>(null);
   const [remove, setRemove] = useState<BackupFile | null>(null);
   const [password, setPassword] = useState("");
+  const [pending, setPending] = useState<string | null>(pendingRestore);
+  const setPendingRestore = (name: string | null) => {
+    pendingRestore = name;
+    setPending(name);
+  };
+  const cancelRestore = async () => {
+    const cancelled = await attempt(() => api.cancelRestore());
+    if (cancelled === undefined) return;
+    setPendingRestore(null);
+    useApp.getState().toast("info", cancelled ? "Restore cancelled." : "No restore was scheduled.");
+  };
   return (
     <div className="flex-1 space-y-4 overflow-auto p-5">
+      {pending && (
+        <Notice tone="warn">
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="flex-1">
+              Restore of <span className="tabular">{pending}</span> scheduled – restart CUL VMS to apply.
+            </span>
+            <Button size="sm" variant="tonal" onClick={() => void cancelRestore()}>
+              Cancel restore
+            </Button>
+          </span>
+        </Notice>
+      )}
       <Card
         title="Database backups"
         actions={
@@ -291,15 +372,12 @@ function BackupTab() {
           </Table>
         )}
       </Card>
-      <Button
-        variant="ghost"
-        onClick={async () => {
-          const cancelled = await attempt(() => api.cancelRestore());
-          if (cancelled !== undefined) useApp.getState().toast("info", cancelled ? "The pending restore was cancelled." : "No restore is pending.");
-        }}
-      >
-        Cancel a pending restore
-      </Button>
+      {!pending && (
+        // A restore scheduled before CUL VMS was last opened is not known here.
+        <Button variant="ghost" onClick={() => void cancelRestore()}>
+          Cancel a scheduled restore, if any
+        </Button>
+      )}
 
       {restore && (
         <Modal
@@ -318,6 +396,7 @@ function BackupTab() {
                     return true;
                   });
                   if (ok) {
+                    setPendingRestore(restore.name);
                     setRestore(null);
                     setPassword("");
                     useApp.getState().toast("warning", "Restore scheduled. Close and reopen CUL VMS to apply it. The current database will be kept beside the restored one.");
@@ -375,15 +454,98 @@ const AUDIT_AREAS = [
   ["audit.", "Audit log"],
 ] as const;
 
+const AUDIT_LIMIT = 500;
+
+const ACTION_LABEL: Record<string, string> = {
+  "access.denied": "Refused (no permission)",
+  "audit.verify": "Audit log checked",
+  "auth.login": "Signed in",
+  "auth.logout": "Signed out",
+  "auth.lock": "Locked",
+  "auth.unlock": "Unlocked",
+  "auth.auto_login_enabled": "Automatic sign-in turned on",
+  "setup.first_admin": "First administrator created",
+  "backup.create": "Backup created",
+  "backup.delete": "Backup deleted",
+  "backup.restore_staged": "Restore scheduled",
+  "backup.restore_cancelled": "Restore cancelled",
+  "channel.bulk_move": "Cameras moved to a place",
+  "config.export": "Device list exported",
+  "config.import": "Device list imported",
+  "config.network_authorised": "Network allowed for search",
+  "config.network_removed": "Network removed from search",
+  "config.setting": "Setting changed",
+  "config.shared_layout_saved": "Shared layout saved",
+  "config.shared_layout_deleted": "Shared layout deleted",
+  "device.create": "Device added",
+  "device.update": "Device changed",
+  "device.delete": "Device deleted",
+  "device.bulk_enable": "Devices enabled or disabled",
+  "device.bulk_move": "Devices moved",
+  "device.probe": "Device read",
+  "device.time_sync": "Device time set",
+  "device.ntp_enable": "Device NTP set",
+  "device.import_vendor_list": "Devices imported",
+  "device.channel_create": "Camera added",
+  "device.channel_update": "Camera changed",
+  "device.channel_rename": "Camera renamed",
+  "device.channel_delete": "Camera deleted",
+  "device.channels_generated": "Cameras created",
+  "device.group_create": "Place created",
+  "device.group_update": "Place changed",
+  "device.group_delete": "Place deleted",
+  "discovery.onvif": "Auto Search",
+  "discovery.scan": "Range scan",
+  "event.acknowledge": "Event acknowledged",
+  "event.acknowledge_all": "Events acknowledged (all)",
+  "export.snapshot": "Snapshot saved",
+  "export.recording": "Recording exported",
+  "export.device_clip": "Clip downloaded",
+  "export.device_clip_started": "Clip download started",
+  "permission.role_create": "Role created",
+  "permission.role_update": "Role changed",
+  "permission.role_delete": "Role deleted",
+  "permission.user_role_changed": "User's role changed",
+  "playback.device_open": "Recorder playback opened",
+  "ptz.preset_set": "PTZ preset saved",
+  "ptz.preset_removed": "PTZ preset removed",
+  "recording.start": "Recording started",
+  "recording.stop": "Recording stopped",
+  "recording.verify": "Recording checked",
+  "storage.location_added": "Storage location added",
+  "storage.location_updated": "Storage location changed",
+  "storage.location_removed": "Storage location removed",
+  "storage.retention_run": "Old recordings removed",
+  "user.create": "User created",
+  "user.update": "User changed",
+  "user.delete": "User deleted",
+  "user.change_password": "Password changed",
+};
+
+/** Readable name of an audit action; unknown codes are shown in words. Exported for tests. */
+export function auditActionLabel(action: string): string {
+  if (ACTION_LABEL[action]) return ACTION_LABEL[action];
+  const words = action.replace(/[._]/g, " ").trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function toIso(local: string): string | undefined {
+  if (!local) return undefined;
+  const d = new Date(local);
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+}
+
 export function AuditTab() {
   const [prefix, setPrefix] = useState("");
   const [username, setUsername] = useState("");
-  const query: AuditQuery = { action_prefix: prefix || undefined, username: username.trim() || undefined, limit: 500 };
-  const records = usePolling(() => api.listAudit(query), 0, [prefix, username]);
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const query: AuditQuery = { action_prefix: prefix || undefined, username: username.trim() || undefined, from: toIso(from), to: toIso(to), limit: AUDIT_LIMIT };
+  const records = usePolling(() => api.listAudit(query), 0, [prefix, username, from, to]);
   const [verifying, setVerifying] = useState(false);
   return (
     <>
-      <div className="flex items-center gap-2 border-b border-line bg-surface px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface px-3 py-2">
         <Select aria-label="Action area" className="!h-7 w-52 text-xs" value={prefix} onChange={(e) => setPrefix(e.target.value)}>
           {AUDIT_AREAS.map(([v, l]) => (
             <option key={v} value={v}>
@@ -392,6 +554,14 @@ export function AuditTab() {
           ))}
         </Select>
         <Input className="!h-7 w-44" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="User name (exact)" aria-label="User name" />
+        <label className="flex items-center gap-1.5 text-xs text-muted">
+          From
+          <Input type="datetime-local" value={from} onChange={(e) => setFrom(e.target.value)} className="!h-7 w-44 text-xs" />
+        </label>
+        <label className="flex items-center gap-1.5 text-xs text-muted">
+          To
+          <Input type="datetime-local" value={to} onChange={(e) => setTo(e.target.value)} className="!h-7 w-44 text-xs" />
+        </label>
         <IconButton label="Refresh" onClick={() => void records.reload()}>
           <RefreshCw size={15} />
         </IconButton>
@@ -420,6 +590,10 @@ export function AuditTab() {
       ) : records.data.length === 0 ? (
         <EmptyState title="No audit records match" />
       ) : (
+        <>
+        <p role="status" className="border-b border-line bg-surface px-3 py-1 text-xs text-muted">
+          {records.data.length >= AUDIT_LIMIT ? `Showing latest ${AUDIT_LIMIT}. Use the dates to see older records.` : `${records.data.length} record(s)`}
+        </p>
         <Table className="flex-1">
           <thead>
             <tr>
@@ -436,7 +610,9 @@ export function AuditTab() {
               <tr key={r.id} className="hover:bg-surface-2">
                 <Td className="tabular whitespace-nowrap text-muted">{formatDateTime(r.occurred_at)}</Td>
                 <Td>{r.username || "–"}</Td>
-                <Td className="font-mono text-xs">{r.action}</Td>
+                <Td className="whitespace-nowrap" title={r.action}>
+                  {auditActionLabel(r.action)}
+                </Td>
                 <Td className="text-muted">{r.target || "–"}</Td>
                 <Td>
                   <Status status={r.outcome} />
@@ -448,6 +624,7 @@ export function AuditTab() {
             ))}
           </tbody>
         </Table>
+        </>
       )}
     </>
   );
@@ -457,6 +634,9 @@ export function AuditTab() {
 
 function DiagnosticsTab() {
   const diag = usePolling(() => api.diagnostics(), 3000);
+  // Camera names for the stream list (falls back to the number if not allowed to list cameras).
+  const cams = usePolling(() => api.listChannels(null).catch(() => api.cameraTree().then((t) => t.channels).catch(() => [])), 0);
+  const camName = new Map((cams.data ?? []).map((c) => [c.id, c.name] as const));
   if (!diag.data) return diag.error ? <div className="p-4"><Notice tone="crit">{diag.error}</Notice></div> : <Spinner />;
   const d = diag.data;
   const h = d.health;
@@ -495,7 +675,7 @@ function DiagnosticsTab() {
           <Table>
             <thead>
               <tr>
-                <Th>Channel</Th>
+                <Th>Camera</Th>
                 <Th>Stream</Th>
                 <Th>State</Th>
                 <Th>Video</Th>
@@ -510,7 +690,7 @@ function DiagnosticsTab() {
             <tbody>
               {d.engine.streams.map((s) => (
                 <tr key={`${s.channel_id}-${s.profile}`}>
-                  <Td className="tabular">#{s.channel_id}</Td>
+                  <Td title={`Camera #${s.channel_id}`}>{camName.get(s.channel_id) ?? `#${s.channel_id}`}</Td>
                   <Td>{s.profile}</Td>
                   <Td title={s.message}>
                     <Status status={s.state} />

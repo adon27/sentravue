@@ -37,7 +37,7 @@ import { useApp, type PageId } from "../services/store";
 import { usePolling } from "../hooks";
 import { statusChangeText, useStatusChanges, type StatusChange } from "../services/liveStatus";
 import { Logo } from "../components/Logo";
-import { cx, EmptyState, IconButton, Modal, Notice, Spinner, StatusDot, statusTone, Table, Td, Th, UnavailableBadge } from "../components/ui";
+import { cx, EmptyState, IconButton, Modal, Notice, Spinner, StatusDot, statusLabel, statusTone, Table, Td, Th, UnavailableBadge } from "../components/ui";
 
 interface Module {
   label: string;
@@ -199,7 +199,7 @@ function OfflineNow({ refreshKey }: { refreshKey: unknown }) {
                   {d.name} <span className="font-normal text-faint">· {d.kind === "device" ? "NVR / DVR" : "Camera"}</span>
                 </div>
                 <div className="truncate text-[11px] text-muted" title={d.detail}>
-                  {d.detail || d.status.replace("_", " ")}
+                  {d.detail || statusLabel(d.status)}
                   {d.since && ` · ${d.sinceKind === "changed" ? "since" : "last seen"} ${formatRelative(d.since)}`}
                 </div>
               </div>
@@ -302,7 +302,7 @@ function RecordingCard({ eventTick }: { eventTick: number }) {
       <p className="text-xs text-muted">
         The recording check is turned off.{" "}
         {can("settings.manage") && (
-          <button type="button" className="text-primary underline-offset-2 hover:underline" onClick={() => openSettings("general")}>
+          <button type="button" className="min-h-6 font-medium text-accent underline underline-offset-2 hover:no-underline" onClick={() => openSettings("general")}>
             Turn it on in Settings
           </button>
         )}
@@ -358,6 +358,22 @@ function RecordingCard({ eventTick }: { eventTick: number }) {
   );
 }
 
+/**
+ * "System healthy" or "Needs attention", with the reasons. Offline
+ * recorders and cameras not recording count, not only the database and
+ * storage. Exported for tests.
+ */
+export function systemHealth(i: { databaseOk: boolean; unreachableStorage: number; recordersOffline: number; recording: RecordingHealthReport | null }): { healthy: boolean; reasons: string[] } {
+  const reasons: string[] = [];
+  if (!i.databaseOk) reasons.push("Database not responding");
+  if (i.recordersOffline > 0) reasons.push(`${i.recordersOffline} recorder${i.recordersOffline === 1 ? "" : "s"} offline`);
+  const r = i.recording?.enabled ? i.recording.summary : null;
+  if (r && r.channels_missing > 0) reasons.push(`${r.channels_missing} camera${r.channels_missing === 1 ? "" : "s"} not recording`);
+  if (r && r.disk_problems > 0) reasons.push(`${r.disk_problems} recorder disk problem${r.disk_problems === 1 ? "" : "s"}`);
+  if (i.unreachableStorage > 0) reasons.push(`${i.unreachableStorage} storage location${i.unreachableStorage === 1 ? "" : "s"} not reachable`);
+  return { healthy: reasons.length === 0, reasons };
+}
+
 const RECORDER_KINDS = new Set(["nvr", "dvr", "hybrid_dvr"]);
 
 /** Every NVR / DVR: reachable, cameras recording, disk. Opened from "System healthy". */
@@ -403,8 +419,8 @@ function RecorderHealthModal({ onClose }: { onClose: () => void }) {
                     </Td>
                     <Td>
                       <span className="flex items-center gap-1.5">
-                        <StatusDot tone={statusTone(d.enabled ? d.status : "idle")} />
-                        <span className={d.status === "online" ? "" : "text-crit"}>{d.enabled ? d.status.replace(/_/g, " ") : "disabled"}</span>
+                        <StatusDot tone={statusTone(d.enabled ? d.status : "disabled")} />
+                        <span className={d.status === "online" || !d.enabled ? "" : "text-crit"}>{statusLabel(d.enabled ? d.status : "disabled")}</span>
                       </span>
                     </Td>
                     <Td className="tabular text-right">{d.channel_count}</Td>
@@ -462,7 +478,7 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
   const diskTotal = disks.reduce((n, s) => n + (s.total_bytes ?? 0), 0);
   const diskFree = disks.reduce((n, s) => n + (s.free_bytes ?? 0), 0);
   const unreachable = data.storage.filter((s) => !s.available);
-  const healthy = h.database_ok && unreachable.length === 0;
+  const { healthy, reasons } = systemHealth({ databaseOk: h.database_ok, unreachableStorage: unreachable.length, recordersOffline: data.recorders.offline, recording: recHealth.data ?? null });
   const scoped = data.devices.total === 0 && data.storage.length === 0 && !can("devices.view");
   // Modules that are not built yet ("Soon") are not shown on Home.
   const modules = MODULES.filter((m) => !m.unavailable && (!m.permissions || m.permissions.some(can)));
@@ -584,9 +600,8 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
               </span>
               <div className="min-w-0">
                 <div className="text-[15px] font-medium">{healthy ? "System healthy" : "Needs attention"}</div>
-                <div className="truncate text-xs text-muted">
-                  {h.database_ok ? "Database OK" : "Database not responding"}
-                  {unreachable.length > 0 && ` · ${unreachable.length} storage location(s) not reachable`}
+                <div className={cx("truncate text-xs", healthy ? "text-muted" : "text-crit")} title={reasons.join(" · ") || undefined}>
+                  {healthy ? "Database OK" : reasons.join(" · ")}
                 </div>
               </div>
               {can("devices.view") && (
@@ -647,7 +662,7 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
             <div className="mb-1.5 flex items-center">
               <h2 className="flex-1 text-[17px] font-semibold">Recent events</h2>
               {can("events.view") && (
-                <button type="button" className="text-[12.5px] font-medium text-accent hover:underline" onClick={() => go("events")}>
+                <button type="button" className="min-h-6 px-1 text-[12.5px] font-medium text-accent hover:underline" onClick={() => go("events")}>
                   View all
                 </button>
               )}

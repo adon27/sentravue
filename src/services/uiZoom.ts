@@ -15,7 +15,8 @@ export function autoSize(cssWidth: number): number {
   if (cssWidth >= 2800) return 1.75;
   if (cssWidth >= 2300) return 1.5; // 1440p / 4K at 150%
   if (cssWidth >= 1700) return 1.15; // 1080p
-  return 1; // small laptops
+  if (cssWidth >= 1200) return 1; // laptops
+  return 0.9; // small screens
 }
 
 export function loadInterfaceSize(): InterfaceSize {

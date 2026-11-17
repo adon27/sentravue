@@ -13,6 +13,8 @@ import { fromLocalInput, toLocalInput } from "./search";
 
 const HEADLINE = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
 const FIELD = new Intl.DateTimeFormat(undefined, { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+const DATE = new Intl.DateTimeFormat(undefined, { day: "2-digit", month: "2-digit", year: "numeric" });
+const TIME = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 
 /** Sets the date of `value` to `day`, keeping its time of day. Exported for tests. */
 export function withDay(value: number, day: number): number {
@@ -116,12 +118,20 @@ export function DateTimePicker({
         aria-expanded={open}
         onClick={() => (open ? setOpen(false) : show())}
         className={cx(
-          "tabular flex h-9 w-full items-center gap-2 rounded-[10px] border bg-c-lowest px-2.5 text-left text-[12.5px] text-fg hover:border-line-strong",
+          "tabular flex min-h-11 w-full items-center gap-2 rounded-[10px] border bg-c-lowest px-2.5 py-1 text-left text-[12.5px] text-fg hover:border-line-strong",
           open ? "border-accent" : "border-line",
         )}
       >
         <CalendarDays size={15} className="shrink-0 text-accent" aria-hidden />
-        <span className="min-w-0 flex-1 truncate">{Number.isFinite(ms) ? FIELD.format(new Date(ms)) : "Choose…"}</span>
+        {/* Date and time on two lines, so the narrow panel never cuts the time off. */}
+        {Number.isFinite(ms) ? (
+          <span className="flex min-w-0 flex-1 flex-col leading-tight">
+            <span className="truncate">{DATE.format(new Date(ms))}</span>
+            <span className="truncate font-medium">{TIME.format(new Date(ms))}</span>
+          </span>
+        ) : (
+          <span className="min-w-0 flex-1 truncate">Choose…</span>
+        )}
       </button>
       {open && (
         <div

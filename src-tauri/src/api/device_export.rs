@@ -112,13 +112,30 @@ impl Exports {
     }
 }
 
-/// `MB_Reception_20261116_175800-180300.mp4`: letters, digits, `-` and `_`.
-pub fn clip_name(camera: &str, start: NaiveDateTime, end: NaiveDateTime) -> String {
-    let mut name: String =
-        camera.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-    name = name.trim_matches('_').chars().take(60).collect();
+/// Letters, digits, `-` and `_` only, at most `max` characters.
+fn safe_part(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    for c in s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }) {
+        // One `_` for any run of other characters.
+        if c == '_' && (out.is_empty() || out.ends_with('_')) {
+            continue;
+        }
+        out.push(c);
+    }
+    out.trim_end_matches('_').chars().take(max).collect::<String>().trim_end_matches('_').to_string()
+}
+
+/// `MB_Reception_Library_NVR_20261116_175800-180300.mp4`: camera, recorder
+/// (camera names repeat across recorders), start and end; letters, digits,
+/// `-` and `_` only.
+pub fn clip_name(camera: &str, recorder: &str, start: NaiveDateTime, end: NaiveDateTime) -> String {
+    let mut name = safe_part(camera, 60);
     if name.is_empty() {
         name = "Camera".into();
+    }
+    let recorder = safe_part(recorder, 40);
+    if !recorder.is_empty() {
+        name = format!("{name}_{recorder}");
     }
     format!("{name}_{}-{}.mp4", start.format("%Y%m%d_%H%M%S"), end.format("%H%M%S"))
 }
@@ -370,7 +387,8 @@ pub async fn export_device_clip(core: &Core, token: &str, req: ExportRequest) ->
     let core = core.self_arc();
     let actor = s.actor();
     tokio::spawn(async move {
-        let skew = device.clock_skew_secs.unwrap_or(0);
+        // None: the recorder clock was never checked; 0 is assumed and the report says so.
+        let skew = device.clock_skew_secs;
         run_job(&core, &actor, id, device.id, req.profile, (start, end, scale), skew, target, cancel_rx).await;
     });
     Ok(job)
@@ -439,7 +457,7 @@ async fn run_job(
     device_id: i64,
     profile: StreamProfile,
     (start, end, scale): (NaiveDateTime, NaiveDateTime, f32),
-    skew: i64,
+    skew: Option<i64>,
     target: Option<PathBuf>,
     mut cancel: watch::Receiver<bool>,
 ) {
@@ -496,7 +514,7 @@ async fn pull(
     job: &ExportJob,
     profile: StreamProfile,
     (start, end, scale): (NaiveDateTime, NaiveDateTime, f32),
-    skew: i64,
+    skew: Option<i64>,
     target: Option<PathBuf>,
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<String, String> {
@@ -511,7 +529,7 @@ async fn pull(
         None => {
             let clip_dir = crate::api::files::clip_dir(core).await;
             tokio::fs::create_dir_all(&clip_dir).await.map_err(|e| e.to_string())?;
-            unique_path(&clip_dir, &clip_name(&job.camera, start, end))
+            unique_path(&clip_dir, &clip_name(&job.camera, &job.device, start, end))
         }
     };
     let range_secs = (end - start).num_seconds().max(1) as f64;
@@ -519,7 +537,7 @@ async fn pull(
     if parts > 1 {
         return pull_parts(core, id, job, profile, (start, end, scale), skew, path, cancel, parts).await;
     }
-    let shift = chrono::Duration::seconds(skew);
+    let shift = chrono::Duration::seconds(skew.unwrap_or(0));
     let playback = core.streams.playbacks().insert(PlaybackEntry {
         channel_id: job.channel_id,
         device_start: start + shift,
@@ -628,6 +646,12 @@ struct GapSummary {
     unverified_joints: u32,
 }
 
+/// The job and report note when the recorder clock offset was never measured
+/// (0 was assumed, so times may be off by the recorder's drift).
+fn clock_note(skew: Option<i64>) -> Option<&'static str> {
+    skew.is_none().then_some("the recorder clock was not checked; times may be off by its drift")
+}
+
 /// Writes the JSON report beside the clip and finishes the job record.
 #[allow(clippy::too_many_arguments)]
 async fn write_report(
@@ -639,7 +663,7 @@ async fn write_report(
     media: f64,
     mut note: String,
     gaps: GapSummary,
-    skew: i64,
+    skew: Option<i64>,
     range_secs: f64,
 ) -> Result<String, String> {
     if note.is_empty() && media + 2.0 < range_secs {
@@ -667,6 +691,11 @@ async fn write_report(
         );
         note = if note.is_empty() { r } else { format!("{note}; {r}") };
     }
+    // An unknown clock offset is not hidden behind a 0 in the report.
+    let clock_checked = skew.is_some();
+    if let Some(c) = clock_note(skew) {
+        note = if note.is_empty() { c.to_string() } else { format!("{note}; {c}") };
+    }
     let report = json!({
         "file": path.file_name().map(|n| n.to_string_lossy().to_string()),
         "sha256": sha,
@@ -676,7 +705,8 @@ async fn write_report(
         "channel_id": job.channel_id,
         "start_local": job.start,
         "end_local": job.end,
-        "recorder_clock_skew_secs": skew,
+        "recorder_clock_skew_secs": skew.unwrap_or(0),
+        "recorder_clock_checked": clock_checked,
         "media_seconds": (media * 10.0).round() / 10.0,
         "gaps": gaps.count,
         "reconnects": gaps.reconnects,
@@ -896,7 +926,7 @@ async fn pull_parts(
     job: &ExportJob,
     profile: StreamProfile,
     (start, end, scale): (NaiveDateTime, NaiveDateTime, f32),
-    skew: i64,
+    skew: Option<i64>,
     path: PathBuf,
     cancel: &mut watch::Receiver<bool>,
     n: usize,
@@ -916,7 +946,9 @@ async fn pull_parts(
         let (s, e) = ranges[i];
         let (core, c, d, tmp, channel_id) = (core.clone(), cancel.clone(), done[i].clone(), temp(i), job.channel_id);
         d.store(0, Ordering::Relaxed);
-        tasks.spawn(async move { (i, copy_part(core, channel_id, profile, (s, e, scale), skew, tmp, c, d).await) });
+        tasks.spawn(async move {
+            (i, copy_part(core, channel_id, profile, (s, e, scale), skew.unwrap_or(0), tmp, c, d).await)
+        });
     };
     while tasks.len() < limit {
         let Some(i) = queue.pop_front() else { break };
@@ -1082,17 +1114,33 @@ mod tests {
     fn clip_names_are_safe_and_readable() {
         let t = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap();
         assert_eq!(
-            clip_name("MB Reception", t("2026-11-16 17:58:00"), t("2026-11-16 18:03:00")),
-            "MB_Reception_20261116_175800-180300.mp4"
+            clip_name("MB Reception", "Library NVR", t("2026-11-16 17:58:00"), t("2026-11-16 18:03:00")),
+            "MB_Reception_Library_NVR_20261116_175800-180300.mp4"
+        );
+        // Same camera name on two recorders: two different names.
+        assert_ne!(
+            clip_name("Camera 01", "Gate NVR", t("2026-11-16 00:00:00"), t("2026-11-16 00:00:05")),
+            clip_name("Camera 01", "Hostel DVR", t("2026-11-16 00:00:00"), t("2026-11-16 00:00:05"))
         );
         assert_eq!(
-            clip_name("../..\\x", t("2026-11-16 00:00:00"), t("2026-11-16 00:00:05")),
+            clip_name("../..\\x", "..\\..", t("2026-11-16 00:00:00"), t("2026-11-16 00:00:05")),
             "x_20261116_000000-000005.mp4"
         );
         assert_eq!(
-            clip_name("???", t("2026-11-16 00:00:00"), t("2026-11-16 00:00:05")),
+            clip_name("???", "", t("2026-11-16 00:00:00"), t("2026-11-16 00:00:05")),
             "Camera_20261116_000000-000005.mp4"
         );
+        assert_eq!(
+            clip_name("Cam  :  1", "NVR-2 (Main)", t("2026-11-16 00:00:00"), t("2026-11-16 00:00:05")),
+            "Cam_1_NVR-2_Main_20261116_000000-000005.mp4"
+        );
+    }
+
+    #[test]
+    fn an_unchecked_recorder_clock_is_noted() {
+        assert!(clock_note(None).is_some_and(|n| n.contains("not checked")));
+        assert_eq!(clock_note(Some(0)), None, "checked, no offset");
+        assert_eq!(clock_note(Some(-42)), None, "checked, corrected");
     }
 
     /// SEC-05: a user sees and cancels only their own exports of cameras in

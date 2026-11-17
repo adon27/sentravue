@@ -55,6 +55,28 @@ export function validRange(r: Range): string | null {
   return null;
 }
 
+/** The search period from the Start and End fields (NaN when a field is empty or invalid). */
+export function rangeFromText(fromText: string, toText: string): Range {
+  return { from: fromText ? fromLocalInput(fromText) : NaN, to: toText ? fromLocalInput(toText) : NaN };
+}
+
+/** "17/11 00:00 – 18/11 00:00", local time. */
+export function periodLabel(r: Range): string {
+  const f = (ms: number) => {
+    const d = new Date(ms);
+    return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  return `${f(r.from)} – ${f(r.to)}`;
+}
+
+/** "HH:MM" or "HH:MM:SS" on the day of `day` (local); NaN when not a time. */
+export function timeOnDay(day: number, hhmmss: string): number {
+  const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(hhmmss.trim());
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59 || Number(m[3] ?? 0) > 59) return NaN;
+  const d = new Date(day);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), Number(m[1]), Number(m[2]), Number(m[3] ?? 0)).getTime();
+}
+
 export const RECORD_TYPES = [
   { id: "", label: "All types" },
   { id: "continuous", label: "Continuous" },
@@ -62,6 +84,30 @@ export const RECORD_TYPES = [
   { id: "manual", label: "Manual" },
   { id: "event", label: "Event" },
 ] as const;
+
+/** Types each source can tell apart. Recorders: timed, manual, event (motion, alarm…). This computer: continuous, scheduled, manual. */
+export function recordTypesFor(source: "nvr" | "local") {
+  return RECORD_TYPES.filter((t) => (source === "nvr" ? t.id !== "scheduled" : t.id !== "event"));
+}
+
+export function recordTypeLabel(type: string): string {
+  return RECORD_TYPES.find((t) => t.id === type)?.label ?? type;
+}
+
+/** The record type of a recorder span kind ("timing", "motion", "alarm", "manual"…). */
+export function recorderKindType(kind: string): "continuous" | "manual" | "event" {
+  const k = kind.trim().toLowerCase();
+  if (k === "" || k === "timing" || k === "regular" || k === "general" || k === "continuous" || k === "schedule" || k === "scheduled") return "continuous";
+  if (k === "manual") return "manual";
+  return "event";
+}
+
+/** Whether a recorder span of `kind` matches the type filter ("" = all). */
+export function recorderKindWanted(kind: string, type: string): boolean {
+  if (!type) return true;
+  // "Scheduled" and "Continuous" are both the recorder's timed recording.
+  return recorderKindType(kind) === (type === "scheduled" ? "continuous" : type);
+}
 
 export interface CameraResult {
   channelId: number;

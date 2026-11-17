@@ -6,10 +6,20 @@ import { api, type EventFilter, type VmsEvent } from "../services/api";
 import { eventKindLabel, eventPeriod, formatDateTime, RECORDER_ALARM_KINDS } from "../services/format";
 import { attempt, useApp } from "../services/store";
 import { usePolling } from "../hooks";
-import { Button, Checkbox, cx, EmptyState, IconButton, Input, Modal, Notice, PageHeader, Select, Spinner, Status, Table, Td, Th } from "../components/ui";
+import { Button, Checkbox, Confirm, cx, EmptyState, IconButton, Input, Modal, Notice, PageHeader, Select, Spinner, Status, Table, Td, Th } from "../components/ui";
 
 const KINDS = ["device_offline", "device_online", "device_auth_failed", "video_loss", "video_restored", "stream_error", "storage_warning", "storage_critical", "recording_error", "device_event", "clock_skew", "decoder_support", "app_recovered", "recording_missing", "recording_restored", "recorder_disk_error", "recorder_disk_full", "recorder_no_disk", "recorder_disk_ok"];
 const PAGE = 200;
+/** Most open events counted before asking; more than this shows as "1000+". */
+const ACK_COUNT_LIMIT = 1000;
+
+/** The question asked before "Acknowledge all". Exported for tests. */
+export function acknowledgeAllQuestion(open: number, critical: number, capped: boolean, filtered: boolean): string {
+  const n = capped ? `${open}+` : String(open);
+  const m = capped ? `at least ${critical}` : String(critical);
+  const what = `Acknowledge ${n} open event${open === 1 && !capped ? "" : "s"} (${m} critical)?`;
+  return filtered ? `${what} Only events that match the filters.` : what;
+}
 
 function toIso(local: string): string | undefined {
   if (!local) return undefined;
@@ -27,6 +37,8 @@ export function EventsPage({ eventTick }: { eventTick: number }) {
   const [openOnly, setOpenOnly] = useState(false);
   const [limit, setLimit] = useState(PAGE);
   const [detail, setDetail] = useState<VmsEvent | null>(null);
+  const [ackAsk, setAckAsk] = useState<{ upTo: number; open: number; critical: number; capped: boolean } | null>(null);
+  const [ackBusy, setAckBusy] = useState(false);
 
   const filter: EventFilter = {
     kind: kind || undefined,
@@ -55,9 +67,30 @@ export function EventsPage({ eventTick }: { eventTick: number }) {
     }
   };
 
+  // "Acknowledge all" covers what the filters show (type, severity, search, dates).
+  const ackFilter = { kind: filter.kind, severity: filter.severity, search: filter.search, from: filter.from, to: filter.to };
+  const filtered = Object.values(ackFilter).some((v) => v !== undefined);
+  const askAcknowledgeAll = async () => {
+    const open = await attempt(() => api.listEvents({ ...ackFilter, unacknowledged_only: true, limit: ACK_COUNT_LIMIT }));
+    if (!open) return;
+    if (open.length === 0) {
+      useApp.getState().toast("info", "No open events match the filters.");
+      return;
+    }
+    setAckAsk({
+      upTo: open.reduce((max, e) => Math.max(max, e.id), 0),
+      open: open.length,
+      critical: open.filter((e) => e.severity === "critical").length,
+      capped: open.length >= ACK_COUNT_LIMIT,
+    });
+  };
+
   const acknowledgeAll = async () => {
-    const newest = rows.reduce((max, e) => Math.max(max, e.id), 0);
-    const n = await attempt(() => api.acknowledgeAllEvents(newest));
+    if (!ackAsk) return;
+    setAckBusy(true);
+    const n = await attempt(() => api.acknowledgeMatchingEvents(ackAsk.upTo, ackFilter));
+    setAckBusy(false);
+    setAckAsk(null);
     if (n !== undefined) {
       useApp.getState().toast("success", `${n} event(s) acknowledged.`);
       void events.reload();
@@ -73,7 +106,7 @@ export function EventsPage({ eventTick }: { eventTick: number }) {
         actions={
           <>
             {can("events.acknowledge") && can("channels.all") && (
-              <Button icon={<CheckCheck size={14} />} disabled={openCount === 0} onClick={() => void acknowledgeAll()}>
+              <Button icon={<CheckCheck size={14} />} disabled={openCount === 0} onClick={() => void askAcknowledgeAll()}>
                 Acknowledge all
               </Button>
             )}
@@ -155,7 +188,7 @@ export function EventsPage({ eventTick }: { eventTick: number }) {
                   {e.message}
                 </Td>
                 <Td className="tabular whitespace-nowrap text-xs text-muted">{eventPeriod(e) ?? ""}</Td>
-                <Td className="whitespace-nowrap text-xs">{e.acknowledged_at ? <span className="text-muted">Acknowledged</span> : <span className="font-medium text-warn">Open</span>}</Td>
+                <Td className="whitespace-nowrap text-xs">{e.acknowledged_at ? <span className="text-muted" title={e.acknowledged_by_name ? `By ${e.acknowledged_by_name}, ${formatDateTime(e.acknowledged_at)}` : undefined}>Acknowledged</span> : <span className="font-medium text-warn">Open</span>}</Td>
                 <Td className="text-right">
                   {!e.acknowledged_at && can("events.acknowledge") && (
                     <IconButton
@@ -194,7 +227,10 @@ export function EventsPage({ eventTick }: { eventTick: number }) {
                   Acknowledge
                 </Button>
               )}
-              <Button onClick={() => setDetail(null)}>Close</Button>
+              {/* Focus starts on Close, so Enter never acknowledges by accident. */}
+              <Button data-autofocus onClick={() => setDetail(null)}>
+                Close
+              </Button>
             </>
           }
         >
@@ -224,9 +260,19 @@ export function EventsPage({ eventTick }: { eventTick: number }) {
               {detail.details}
             </dd>
             <dt className="text-muted">Acknowledged</dt>
-            <dd>{detail.acknowledged_at ? formatDateTime(detail.acknowledged_at) : "Not yet"}</dd>
+            <dd>{detail.acknowledged_at ? `${formatDateTime(detail.acknowledged_at)}${detail.acknowledged_by_name ? ` by ${detail.acknowledged_by_name}` : ""}` : "Not yet"}</dd>
           </dl>
         </Modal>
+      )}
+      {ackAsk && (
+        <Confirm
+          title="Acknowledge all"
+          message={acknowledgeAllQuestion(ackAsk.open, ackAsk.critical, ackAsk.capped, filtered)}
+          confirmLabel="Acknowledge"
+          busy={ackBusy}
+          onCancel={() => setAckAsk(null)}
+          onConfirm={() => void acknowledgeAll()}
+        />
       )}
     </>
   );

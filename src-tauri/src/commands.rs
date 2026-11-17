@@ -510,8 +510,13 @@ async fn acknowledge_event(core: Ctx<'_>, token: String, id: i64) -> AppResult<E
 }
 
 #[tauri::command]
-async fn acknowledge_all_events(core: Ctx<'_>, token: String, up_to_id: i64) -> AppResult<u64> {
-    events::acknowledge_all(&core, &token, up_to_id).await
+async fn acknowledge_all_events(
+    core: Ctx<'_>,
+    token: String,
+    up_to_id: i64,
+    filter: Option<EventFilter>,
+) -> AppResult<u64> {
+    events::acknowledge_matching(&core, &token, up_to_id, filter).await
 }
 
 // ---- system --------------------------------------------------------------------

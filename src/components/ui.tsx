@@ -353,6 +353,10 @@ const STATUS_LABEL: Record<string, string> = {
   waiting: "Waiting for video",
   disabled: "Disabled",
   no_camera: "No camera",
+  // Event severities.
+  critical: "Critical",
+  warning: "Warning",
+  info: "Info",
 };
 
 export function statusLabel(status: string): string {
@@ -519,7 +523,7 @@ export function SortTh<K extends string>({ label, column, sort, onSort, classNam
   const active = sort.key === column;
   return (
     <Th className={className} aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}>
-      <button type="button" onClick={() => onSort(column)} className={cx("-mx-1 inline-flex items-center gap-1 rounded px-1 hover:text-fg", active && "text-fg")}>
+      <button type="button" onClick={() => onSort(column)} className={cx("-mx-1 inline-flex min-h-6 items-center gap-1 rounded px-1 hover:text-fg", active && "text-fg")}>
         {label}
         {active ? sort.dir === "asc" ? <ArrowUp size={13} aria-hidden /> : <ArrowDown size={13} aria-hidden /> : <ChevronsUpDown size={13} aria-hidden className="text-faint" />}
       </button>
@@ -738,8 +742,10 @@ export function Modal({ title, onClose, children, footer, width = 520, icon, dis
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
-    // Focus the first control so keyboard users start inside the dialog.
-    const first = panel.current?.querySelector<HTMLElement>("input, select, textarea, button:not([data-close])");
+    // Focus the first control so keyboard users start inside the dialog,
+    // or the one marked data-autofocus (e.g. Close rather than an action).
+    const first =
+      panel.current?.querySelector<HTMLElement>("[data-autofocus]") ?? panel.current?.querySelector<HTMLElement>("input, select, textarea, button:not([data-close])");
     (first ?? panel.current)?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -889,15 +895,17 @@ export function ContextMenu({ x, y, items, onClose, label = "Actions" }: { x: nu
       else if (e.key === "End") buttons[buttons.length - 1]?.focus();
       else return;
       e.preventDefault();
+      // Other window key handlers (Live View tiles, Playback) do not also act.
+      e.stopImmediatePropagation();
     };
     window.addEventListener("mousedown", close);
     window.addEventListener("blur", close);
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     ref.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
     return () => {
       window.removeEventListener("mousedown", close);
       window.removeEventListener("blur", close);
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
     };
   }, [onClose]);
 

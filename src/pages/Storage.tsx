@@ -37,6 +37,21 @@ function SpaceBar({ loc }: { loc: StorageLocation }) {
   );
 }
 
+/**
+ * What saving a location changes that cannot be undone: fewer days kept
+ * (older recordings are deleted), or no location left for recording.
+ * Exported for tests.
+ */
+export function saveWarnings(rows: StorageLocation[], id: number | null, input: LocationInput): string[] {
+  const out: string[] = [];
+  const before = id === null ? undefined : rows.find((r) => r.id === id);
+  if (before && input.retention_days < before.retention_days)
+    out.push(`Recordings in "${before.name}" older than ${input.retention_days} days are deleted at the next cleanup (now kept ${before.retention_days} days).`);
+  const othersInUse = rows.some((r) => r.id !== id && r.enabled);
+  if (!input.enabled && !othersInUse && before?.enabled) out.push("No other location is in use: local recording stops.");
+  return out;
+}
+
 export function StoragePage({ embedded = false }: { embedded?: boolean } = {}) {
   const can = useApp((s) => s.can);
   const manage = can("storage.manage");
@@ -44,10 +59,14 @@ export function StoragePage({ embedded = false }: { embedded?: boolean } = {}) {
   const [editing, setEditing] = useState<{ id: number | null; input: LocationInput } | null>(null);
   const [removing, setRemoving] = useState<StorageLocation | null>(null);
   const [busy, setBusy] = useState(false);
+  const [askRetention, setAskRetention] = useState(false);
+  const [askSave, setAskSave] = useState<string[] | null>(null);
   const rows = locations.data ?? [];
+  const warnings = editing ? saveWarnings(rows, editing.id, editing.input) : [];
 
   const save = async () => {
     if (!editing) return;
+    setAskSave(null);
     setBusy(true);
     const { id, input } = editing;
     const ok = await attempt(
@@ -80,6 +99,7 @@ export function StoragePage({ embedded = false }: { embedded?: boolean } = {}) {
   };
 
   const applyRetention = async () => {
+    setAskRetention(false);
     setBusy(true);
     const n = await attempt(() => api.runRetention());
     setBusy(false);
@@ -101,7 +121,7 @@ export function StoragePage({ embedded = false }: { embedded?: boolean } = {}) {
           <>
             {manage && (
               <>
-                <Button icon={<Eraser size={14} />} busy={busy && !editing && !removing} disabled={rows.length === 0} onClick={() => void applyRetention()}>
+                <Button icon={<Eraser size={14} />} busy={busy && !editing && !removing} disabled={rows.length === 0} onClick={() => setAskRetention(true)}>
                   Apply retention now
                 </Button>
                 <Button variant="primary" icon={<FolderPlus size={14} />} onClick={() => setEditing({ id: null, input: { ...BLANK } })}>
@@ -149,7 +169,7 @@ export function StoragePage({ embedded = false }: { embedded?: boolean } = {}) {
                   manage && (
                     <>
                       <IconButton
-                        label="Edit"
+                        label={`Edit ${loc.name}`}
                         onClick={() =>
                           setEditing({
                             id: loc.id,
@@ -159,7 +179,7 @@ export function StoragePage({ embedded = false }: { embedded?: boolean } = {}) {
                       >
                         <Pencil size={14} />
                       </IconButton>
-                      <IconButton label="Remove" onClick={() => setRemoving(loc)}>
+                      <IconButton label={`Remove ${loc.name}`} onClick={() => setRemoving(loc)}>
                         <Trash2 size={14} />
                       </IconButton>
                     </>
@@ -201,7 +221,7 @@ export function StoragePage({ embedded = false }: { embedded?: boolean } = {}) {
           footer={
             <>
               <Button onClick={() => setEditing(null)}>Cancel</Button>
-              <Button variant="primary" busy={busy} onClick={() => void save()}>
+              <Button variant="primary" busy={busy} onClick={() => (warnings.length > 0 ? setAskSave(warnings) : void save())}>
                 {editing.id === null ? "Add" : "Save"}
               </Button>
             </>
@@ -226,14 +246,59 @@ export function StoragePage({ embedded = false }: { embedded?: boolean } = {}) {
               </Field>
             </div>
             <Checkbox label="Use this location for new recordings" checked={editing.input.enabled} onChange={(e) => set("enabled", e.target.checked)} />
+            {warnings.map((w) => (
+              <Notice key={w} tone="warn">
+                {w}
+              </Notice>
+            ))}
           </div>
         </Modal>
       )}
 
+      {askSave && editing && (
+        <Confirm
+          title="Save storage location?"
+          danger
+          busy={busy}
+          confirmLabel="Save"
+          onCancel={() => setAskSave(null)}
+          onConfirm={() => void save()}
+          message={
+            <ul className="list-disc space-y-1 pl-5">
+              {askSave.map((w) => (
+                <li key={w}>{w}</li>
+              ))}
+            </ul>
+          }
+        />
+      )}
+      {askRetention && (
+        <Confirm
+          title="Apply retention now?"
+          danger
+          confirmLabel="Delete old recordings"
+          onCancel={() => setAskRetention(false)}
+          onConfirm={() => void applyRetention()}
+          message={
+            <>
+              <p className="mb-2">These recordings are deleted now:</p>
+              <ul className="list-disc space-y-1 pl-5">
+                {rows.map((l) => (
+                  <li key={l.id}>
+                    {l.name}: older than {l.retention_days} days{l.oldest_recording ? ` (oldest is ${formatDateTime(l.oldest_recording)})` : " (none yet)"}
+                    {l.free_bytes !== null && l.free_bytes < l.min_free_gb * 1024 ** 3 && ", and the oldest until " + l.min_free_gb + " GB is free"}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-2">This cannot be undone.</p>
+            </>
+          }
+        />
+      )}
       {removing && removing.recordings > 0 && (
         <Modal title="Location still in use" onClose={() => setRemoving(null)} width={420} footer={<Button onClick={() => setRemoving(null)}>Close</Button>}>
           <p className="text-[13px] text-muted">
-            "{removing.name}" holds {removing.recordings} recording(s), so it cannot be removed. Delete them on the Recordings page, wait for retention to remove them, or
+            "{removing.name}" holds {removing.recordings} recording(s), so it cannot be removed. Delete them in Settings › Recorded files, wait for retention to remove them, or
             edit the location and untick "Use this location for new recordings" to stop writing to it.
           </p>
         </Modal>

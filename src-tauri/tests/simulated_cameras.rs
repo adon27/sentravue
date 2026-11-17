@@ -891,7 +891,9 @@ async fn recorder_clip_is_exported_to_mp4_with_checksum_and_report() {
     .unwrap();
     let job = wait_job(&e, job.id).await;
     assert_eq!(job.state, JobState::Done, "{}", job.message);
-    assert!(job.file.ends_with("MB_Reception_20261116_175800-175803.mp4"), "{}", job.file);
+    // Camera and recorder in the name, so cameras with the same name on two recorders differ.
+    let name = std::path::Path::new(&job.file).file_name().unwrap().to_string_lossy().to_string();
+    assert!(name.starts_with("MB_Reception_") && name.ends_with("_20261116_175800-175803.mp4"), "{name}");
 
     let data = std::fs::read(&job.file).unwrap();
     assert_eq!(hex::encode(Sha256::digest(&data)), job.sha256, "checksum matches the file");
@@ -975,7 +977,12 @@ async fn recorder_export_at_four_times_speed_uses_rtsp_scale() {
     let layout = mp4::inspect(&data).unwrap();
     let secs = layout.duration as f64 / 90_000.0;
     assert!((7.0..=8.5).contains(&secs), "the clip keeps its real length: {secs} s");
-    assert!(job.message.is_empty(), "complete clip, no note: {}", job.message);
+    // The simulated recorder's clock was never checked, which the job notes; nothing else.
+    assert!(
+        job.message.is_empty() || job.message == "the recorder clock was not checked; times may be off by its drift",
+        "complete clip, no other note: {}",
+        job.message
+    );
 
     // Speeds outside the offered set, and slow exports, are refused.
     for bad in [3.0, 0.5] {

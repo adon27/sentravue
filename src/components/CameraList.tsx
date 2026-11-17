@@ -9,7 +9,7 @@ import { ChevronDown, ChevronRight, Server, Tag, Video } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { CameraTree, TreeChannel } from "../services/api";
 import { cameraListPrefs, loadLivePrefs, patchLivePrefs, type CameraListPrefs, type RecorderLabel } from "../services/livePrefs";
-import { ContextMenu, cx, MenuButton, SearchField, SegmentedControl, StatusDot, statusTone } from "./ui";
+import { ContextMenu, cx, MenuButton, SearchField, SegmentedControl, StatusDot, statusLabel, statusTone } from "./ui";
 import { RenameCameraDialog } from "./RenameCamera";
 import { useApp } from "../services/store";
 
@@ -113,6 +113,17 @@ export function buildSections(tree: CameraTree, hosts: Map<number, string>, mode
   return out;
 }
 
+/** Status dot with its status as a tooltip and for screen readers. */
+function Dot({ status }: { status: string }) {
+  const label = statusLabel(status);
+  return (
+    <span title={label} className="inline-flex shrink-0">
+      <StatusDot tone={statusTone(status)} />
+      <span className="sr-only">{label}</span>
+    </span>
+  );
+}
+
 export function CameraList({
   tree,
   hosts,
@@ -153,13 +164,21 @@ export function CameraList({
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   // Right-click on a camera (SmartPSS): Rename, for users who manage devices.
   const canRename = useApp((s) => s.can)("devices.manage") && !!onRenamed;
-  const [menu, setMenu] = useState<{ x: number; y: number; id: number; name: string } | null>(null);
-  const [renaming, setRenaming] = useState<{ id: number; name: string } | null>(null);
-  const cameraMenu = (e: React.MouseEvent, id: number, name: string) => {
+  const [menu, setMenu] = useState<{ x: number; y: number; id: number; name: string; recorder: string } | null>(null);
+  const [renaming, setRenaming] = useState<{ id: number; name: string; recorder: string } | null>(null);
+  const cameraMenu = (e: React.MouseEvent, r: ListRow) => {
     if (!canRename) return;
     e.preventDefault();
     e.stopPropagation();
-    setMenu({ x: e.clientX, y: e.clientY, id, name });
+    setMenu({ x: e.clientX, y: e.clientY, id: r.channel.id, name: r.channel.name, recorder: r.recorderName || r.host });
+  };
+  /** The menu key or Shift+F10 opens the camera menu, as right-click does. */
+  const cameraMenuKey = (e: React.KeyboardEvent<HTMLElement>, r: ListRow) => {
+    if (!canRename || !(e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const box = e.currentTarget.getBoundingClientRect();
+    setMenu({ x: box.left + 40, y: box.bottom, id: r.channel.id, name: r.channel.name, recorder: r.recorderName || r.host });
   };
 
   // A choice made before the stored preference arrives wins over it.
@@ -251,7 +270,7 @@ export function CameraList({
                 onDoubleClick={() => {
                   if (variant === "drag" && ids.length > 0) onActivateMany?.(ids);
                 }}
-                title={variant === "drag" && ids.length > 0 ? `Drag onto the grid, or double-click, to open all ${ids.length} cameras` : undefined}
+                title={variant === "drag" && ids.length > 0 ? `Drag onto the grid, double-click or press Enter to open all ${ids.length} cameras` : undefined}
               >
                 <button type="button" onClick={() => toggle(s.key)} aria-label={`${open ? "Collapse" : "Expand"} ${s.title}`} className="flex h-full items-center pl-1 text-faint">
                   {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
@@ -270,12 +289,24 @@ export function CameraList({
                 )}
                 {s.icon === "recorder" ? (
                   s.status ? (
-                    <StatusDot tone={statusTone(s.status)} />
+                    <Dot status={s.status} />
                   ) : (
                     <Server size={13} className="text-faint" aria-hidden />
                   )
                 ) : null}
-                <button type="button" onClick={() => toggle(s.key)} className="flex min-w-0 flex-1 items-baseline gap-1.5 text-left">
+                <button
+                  type="button"
+                  onClick={() => toggle(s.key)}
+                  onKeyDown={(e) => {
+                    // Enter opens all its cameras (as double-click); Space still folds.
+                    if (e.key === "Enter" && variant === "drag" && ids.length > 0 && onActivateMany) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onActivateMany(ids);
+                    }
+                  }}
+                  className="flex min-w-0 flex-1 items-baseline gap-1.5 text-left"
+                >
                   <span className="truncate text-[15px] font-semibold text-fg">{s.title}</span>
                   {s.subtitle && <span className="tabular truncate text-[12px] text-muted">{s.subtitle}</span>}
                 </button>
@@ -304,19 +335,19 @@ export function CameraList({
                             e.preventDefault();
                             e.stopPropagation();
                             onActivate?.(c.id);
-                          }
+                          } else cameraMenuKey(e, r);
                         }}
-                        onContextMenu={(e) => cameraMenu(e, c.id, c.name)}
+                        onContextMenu={(e) => cameraMenu(e, r)}
                         title={c.enabled ? "Drag onto a tile, or double-click / Enter to add" : "This camera is disabled"}
                         className={cx("flex items-center gap-2 rounded-lg pl-7 pr-2 text-[14px] text-fg", dense ? "h-8" : "h-9", c.enabled ? "cursor-grab hover:bg-c" : "opacity-50")}
                       >
                         <Video size={15} className={inUse?.has(c.id) ? "text-accent" : "text-muted"} aria-hidden />
                         <span className={cx("flex min-w-0 flex-1 items-baseline gap-1.5", inUse?.has(c.id) && "font-medium")}>{rowLabel(r)}</span>
                         {c.ptz_capable && <span className="text-[11px] text-muted">PTZ</span>}
-                        <StatusDot tone={statusTone(c.enabled ? c.status : "idle")} />
+                        <Dot status={c.enabled ? c.status : "idle"} />
                       </div>
                     ) : (
-                      <label key={c.id} onContextMenu={(e) => cameraMenu(e, c.id, c.name)} className={cx("flex cursor-pointer items-center gap-2 rounded-lg pl-7 pr-2 text-[14px] text-fg hover:bg-c", dense ? "h-8" : "h-9", !c.enabled && "opacity-50")}>
+                      <label key={c.id} onContextMenu={(e) => cameraMenu(e, r)} onKeyDown={(e) => cameraMenuKey(e, r)} className={cx("flex cursor-pointer items-center gap-2 rounded-lg pl-7 pr-2 text-[14px] text-fg hover:bg-c", dense ? "h-8" : "h-9", !c.enabled && "opacity-50")}>
                         <input type="checkbox" className="h-4 w-4 accent-[var(--primary)]" disabled={!c.enabled} checked={on} onChange={(e) => onToggle?.([c.id], e.target.checked)} />
                         <span
                           className="flex min-w-0 flex-1 items-baseline gap-1.5"
@@ -328,7 +359,7 @@ export function CameraList({
                         >
                           {rowLabel(r)}
                         </span>
-                        <StatusDot tone={statusTone(c.enabled ? c.status : "idle")} />
+                        <Dot status={c.enabled ? c.status : "idle"} />
                       </label>
                     );
                   })}
@@ -343,11 +374,11 @@ export function CameraList({
           x={menu.x}
           y={menu.y}
           label={menu.name}
-          items={[{ label: "Rename…", onSelect: () => setRenaming({ id: menu.id, name: menu.name }) }]}
+          items={[{ label: "Rename…", onSelect: () => setRenaming({ id: menu.id, name: menu.name, recorder: menu.recorder }) }]}
           onClose={() => setMenu(null)}
         />
       )}
-      {renaming && <RenameCameraDialog id={renaming.id} name={renaming.name} onDone={() => onRenamed?.()} onClose={() => setRenaming(null)} />}
+      {renaming && <RenameCameraDialog id={renaming.id} name={renaming.name} recorder={renaming.recorder || undefined} onDone={() => onRenamed?.()} onClose={() => setRenaming(null)} />}
     </div>
   );
 }

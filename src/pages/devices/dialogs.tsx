@@ -23,7 +23,21 @@ export function groupOptions(groups: DeviceGroup[]): Array<{ id: number; label: 
 
 // ---- Auto Search ---------------------------------------------------------------
 
-export function DiscoveryDialog({ onAdd, onClose }: { onAdd: (d: DiscoveredEntry) => void; onClose: () => void }) {
+export function DiscoveryDialog({
+  onAdd,
+  onClose,
+  results: keptResults,
+  onResults,
+  added,
+}: {
+  onAdd: (d: DiscoveredEntry) => void;
+  onClose: () => void;
+  /** Results kept by the page while a found device is being added. */
+  results?: DiscoveredEntry[] | null;
+  onResults?: (r: DiscoveredEntry[] | null) => void;
+  /** Addresses added from these results in this session. */
+  added?: Set<string>;
+}) {
   // Ranges offered: the networks the site's devices are on, then authorised ones.
   const devices = usePolling(() => api.listDevices().catch(() => []), 0);
   const networks = usePolling(() => api.listNetworks().catch(() => []), 0);
@@ -33,7 +47,11 @@ export function DiscoveryDialog({ onAdd, onClose }: { onAdd: (d: DiscoveredEntry
       ...(networks.data ?? []).map((n) => n.cidr),
     ]),
   );
-  const [results, setResults] = useState<DiscoveredEntry[] | null>(null);
+  const [results, setOwnResults] = useState<DiscoveredEntry[] | null>(keptResults ?? null);
+  const setResults = (r: DiscoveredEntry[] | null) => {
+    setOwnResults(r);
+    onResults?.(r);
+  };
   const [busy, setBusy] = useState<"onvif" | "scan" | null>(null);
   const [cidr, setCidr] = useState("");
   const range = cidr.trim() || suggestions[0] || "";
@@ -108,7 +126,9 @@ export function DiscoveryDialog({ onAdd, onClose }: { onAdd: (d: DiscoveredEntry
                         </span>
                       </Td>
                       <Td className="text-right">
-                        {d.registered ? (
+                        {added?.has(d.address) ? (
+                          <span className="text-xs font-medium text-ok">Added</span>
+                        ) : d.registered ? (
                           <span className="text-xs text-muted">Already added</span>
                         ) : (
                           <Button size="sm" variant="tonal" onClick={() => onAdd(d)}>

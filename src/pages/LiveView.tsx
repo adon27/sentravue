@@ -11,6 +11,7 @@
 
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  AlertTriangle,
   Camera,
   CircleDot,
   CirclePlay,
@@ -43,9 +44,10 @@ import { loadLivePrefs, patchLivePrefs, startupView } from "../services/livePref
 import { useHotkeys, usePageActive, usePolling } from "../hooks";
 import { VideoTile, type TileHandle } from "../modules/video/VideoTile";
 import { CameraList } from "../components/CameraList";
-import { Button, Confirm, ContextMenu, cx, EmptyState, Field, IconButton, Modal, Select, type MenuItem } from "../components/ui";
+import { Button, Confirm, ContextMenu, cx, EmptyState, Field, IconButton, Modal, Notice, Select, type MenuItem } from "../components/ui";
 import { fitTiles, layoutTiles, MAX_GRID, ViewEditor } from "./live/ViewEditor";
-import { loadTours, scheduleActive, tourHasCameras, tourTilesAt, type Tour } from "../services/tours";
+import { differsFromLayout, resizeGrid } from "./live/grid";
+import { dueTour, loadTours, releaseStopped, scheduleActive, tourHasCameras, tourTilesAt, type Tour } from "../services/tours";
 import { ASPECT_LABELS, type AspectMode } from "../modules/video/aspect";
 
 const PRESETS = [1, 2, 3, 4, 5, 6, 8] as const; // n x n: 1, 4, 9, 16, 25, 36, 64 tiles
@@ -59,6 +61,25 @@ interface Working {
 }
 
 const DEFAULT_WORKING: Working = { rows: 2, cols: 2, tiles: [null, null, null, null], layoutId: null };
+
+/** Grids above this many tiles ask first (8×8 is the largest preset). */
+const BIG_GRID = 64;
+
+/** Plain words for a tile's stream state, for its accessible name. */
+const STATE_WORDS: Record<string, string> = {
+  live: "live",
+  connecting: "connecting",
+  reconnecting: "reconnecting",
+  paused: "paused",
+  error: "no video",
+  stopped: "stopped",
+  auth_failed: "sign-in refused",
+  unsupported: "cannot play",
+  idle: "waiting",
+};
+
+/** Stream choice in plain words; the stored values stay auto / main / sub. */
+const QUALITY_LABEL: Record<Mode, string> = { auto: "Quality: Auto", main: "Quality: High", sub: "Quality: Low" };
 
 /**
  * Places several cameras at once (a whole recorder dragged or double-clicked,
@@ -113,40 +134,68 @@ let startupAppliedFor: string | null = null;
 function CustomGridDialog({ rows, cols, onApply, onClose }: { rows: number; cols: number; onApply: (r: number, c: number) => void; onClose: () => void }) {
   const [r, setR] = useState(rows);
   const [c, setC] = useState(cols);
+  // A very large grid asks once more before it is applied.
+  const [asked, setAsked] = useState(false);
   const options = Array.from({ length: MAX_GRID }, (_, i) => i + 1);
+  const tiles = r * c;
+  const big = tiles > BIG_GRID;
   return (
     <Modal
       title="Custom grid"
       onClose={onClose}
-      width={360}
+      width={380}
       footer={
         <>
           <Button variant="tonal" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="filled" onClick={() => onApply(r, c)}>
-            Apply
+          <Button
+            variant="filled"
+            onClick={() => {
+              if (big && !asked) setAsked(true);
+              else onApply(r, c);
+            }}
+          >
+            {big && asked ? `Show ${tiles} tiles` : "Apply"}
           </Button>
         </>
       }
     >
       <div className="grid grid-cols-2 gap-3">
         <Field label="Rows">
-          <Select value={r} onChange={(e) => setR(Number(e.target.value))}>
+          <Select
+            value={r}
+            onChange={(e) => {
+              setR(Number(e.target.value));
+              setAsked(false);
+            }}
+          >
             {options.map((n) => (
               <option key={n}>{n}</option>
             ))}
           </Select>
         </Field>
         <Field label="Columns">
-          <Select value={c} onChange={(e) => setC(Number(e.target.value))}>
+          <Select
+            value={c}
+            onChange={(e) => {
+              setC(Number(e.target.value));
+              setAsked(false);
+            }}
+          >
             {options.map((n) => (
               <option key={n}>{n}</option>
             ))}
           </Select>
         </Field>
       </div>
-      <p className="mt-3 text-xs text-muted">{r * c} tiles</p>
+      <p className="mt-3 text-xs text-muted">{tiles} tiles</p>
+      {tiles > 16 && !big && <p className="mt-1 text-[11px] text-warn">Large grids use low quality. How many play smoothly depends on this computer.</p>}
+      {big && (
+        <div className="mt-2">
+          <Notice tone="warn">{asked ? `Show ${tiles} videos at once? This can make the computer slow.` : `${tiles} videos at once can make the computer slow.`}</Notice>
+        </div>
+      )}
     </Modal>
   );
 }
@@ -176,9 +225,17 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   const [selected, setSelected] = useState(0);
   const [maximised, setMaximised] = useState<number | null>(null);
   const [mode, setMode] = useState<Mode>("auto");
+  /** Stream chosen by hand, per camera (channel id), so it follows the camera when tiles move. */
   const [overrides, setOverrides] = useState<Record<number, StreamProfile>>({});
-  /** Window scale per tile (SmartPSS "Window Scale"). */
+  /** Window scale per camera (SmartPSS "Window Scale"), by channel id. */
   const [aspects, setAspects] = useState<Record<number, AspectMode>>({});
+  /** Last stream state of each camera on screen, for the tiles' accessible names. */
+  const [tileStatus, setTileStatus] = useState<Record<number, string>>({});
+  /** The grid as last rendered, for snapshots (Undo) and callbacks that must not change identity. */
+  const workingRef = useRef(working);
+  workingRef.current = working;
+  /** Cameras pushed off by a smaller grid; they come back when it grows (in order). */
+  const parkedRef = useRef<number[]>([]);
   /** Cameras whose main stream could not be decoded here; they use the sub stream (VID-07). */
   const fellBack = useRef(new Set<number>());
   // Cameras whose sub stream the recorder refuses: shown on the main stream.
@@ -188,9 +245,21 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   const [panelOpen, setPanelOpen] = useState(true);
   const [panelWidth, setPanelWidth] = useState(270);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[]; label: string } | null>(null);
-  const [dialog, setDialog] = useState<{ kind: "custom" } | { kind: "delete"; layout: Layout } | { kind: "editor"; layout: Layout | null } | null>(null);
+  const [dialog, setDialog] = useState<
+    | { kind: "custom" }
+    | { kind: "delete"; layout: Layout }
+    // fromScreen: opened by Save view for the current screen; the screen then shows the new view.
+    | { kind: "editor"; layout: Layout | null; fromScreen?: boolean }
+    | { kind: "replace"; layout: Layout }
+    | { kind: "stopRec"; id: number; name: string }
+    | null
+  >(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
   const tileRefs = useRef(new Map<number, TileHandle>());
+  const gridRef = useRef<HTMLDivElement>(null);
+  /** Full screen: the Exit button shows for a moment after the mouse moves. */
+  const [exitShown, setExitShown] = useState(false);
+  const exitTimer = useRef<number | undefined>(undefined);
 
   const hosts = useMemo(() => new Map((devices.data ?? []).map((d) => [d.id, d.host])), [devices.data]);
 
@@ -224,6 +293,13 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   const [touring, setTouring] = useState<{ id: string; startedAt: number; scheduled: boolean; before: Working } | null>(null);
   const touringRef = useRef(touring);
   touringRef.current = touring;
+  const toursRef = useRef(tours);
+  toursRef.current = tours;
+  /**
+   * Scheduled tours the operator stopped (or took the grid from) during
+   * their current run. The schedule skips them until that run ends.
+   */
+  const stoppedByHand = useRef(new Set<string>());
   useEffect(() => {
     if (!restored) return;
     loadTours()
@@ -234,33 +310,65 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
       .catch(() => undefined);
   }, [restored]);
 
+  // `working` is read through a ref so startTour keeps its identity while
+  // the grid changes (a new identity re-ran the schedule check at once).
   const startTour = useCallback(
     (id: string, scheduled: boolean) => {
       const t = tours.find((x) => x.id === id);
       if (!t || !tourHasCameras(t)) return;
+      if (!scheduled) stoppedByHand.current.delete(id);
       setMaximised(null);
-      setTouring((cur) => ({ id, startedAt: Date.now(), scheduled, before: cur?.before ?? working }));
+      // Read now: the updater runs during the next render, after the ref holds the tour's grid.
+      const screen = touringRef.current?.before ?? workingRef.current;
+      setTouring((cur) => ({ id, startedAt: Date.now(), scheduled, before: cur?.before ?? screen }));
       setWorking({ rows: t.size, cols: t.size, tiles: tourTilesAt(t, 0), layoutId: null });
       setSelected(0);
     },
-    [tours, working],
+    [tours],
   );
-  const stopTour = useCallback(() => {
-    const cur = touringRef.current;
-    if (!cur) return;
-    setTouring(null);
-    setWorking(cur.before);
+
+  /** Pauses every scheduled tour due now until its current run ends. */
+  const holdSchedules = useCallback(() => {
+    const now = new Date();
+    for (const t of toursRef.current) if (scheduleActive(t.schedule, now)) stoppedByHand.current.add(t.id);
   }, []);
+
+  /** Stops the running tour and puts back what was on screen before it. */
+  const stopTour = useCallback(
+    (byHand: boolean) => {
+      const cur = touringRef.current;
+      if (!cur) return;
+      if (byHand) holdSchedules();
+      touringRef.current = null;
+      setTouring(null);
+      setWorking(cur.before);
+    },
+    [holdSchedules],
+  );
+
+  /**
+   * The operator changes the grid while a tour runs: the tour stops and the
+   * grid stays as it is, so the change applies to what is on screen.
+   */
+  const takeOver = useCallback(() => {
+    if (!touringRef.current) return;
+    holdSchedules();
+    touringRef.current = null;
+    setTouring(null);
+    toast("info", "Tour stopped");
+  }, [holdSchedules, toast]);
 
   // Advance the running tour once a second.
   useEffect(() => {
     if (!touring) return;
     const t = tours.find((x) => x.id === touring.id);
     if (!t) {
-      stopTour();
+      stopTour(false);
       return;
     }
     const tick = () => {
+      // Stopped in the meantime (the operator took over the grid).
+      if (touringRef.current?.id !== touring.id) return;
       const tiles = tourTilesAt(t, Math.floor((Date.now() - touring.startedAt) / 1000));
       setWorking((w) => (w.rows === t.size && w.tiles.length === tiles.length && w.tiles.every((x, i) => x === tiles[i]) ? w : { rows: t.size, cols: t.size, tiles, layoutId: null }));
     };
@@ -268,15 +376,18 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
     return () => window.clearInterval(timer);
   }, [touring, tours, stopTour]);
 
-  // Scheduled tours start and stop by themselves; a tour started by hand is left alone.
+  // Scheduled tours start and stop by themselves; a tour started by hand is
+  // left alone, and one stopped by hand stays stopped until its run ends.
   useEffect(() => {
     if (!restored) return;
     const check = () => {
+      const now = new Date();
+      releaseStopped(tours, now, stoppedByHand.current);
       const cur = touringRef.current;
       if (cur && !cur.scheduled) return;
-      const due = tours.find((t) => tourHasCameras(t) && scheduleActive(t.schedule, new Date()));
+      const due = dueTour(tours, now, stoppedByHand.current);
       if (due && cur?.id !== due.id) startTour(due.id, true);
-      else if (!due && cur?.scheduled) stopTour();
+      else if (!due && cur?.scheduled) stopTour(false);
     };
     check();
     const timer = window.setInterval(check, 15_000);
@@ -294,16 +405,52 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   const inUse = useMemo(() => new Set(working.tiles.filter((t): t is number => t !== null)), [working.tiles]);
   const currentLayout = layouts.data?.find((l) => l.id === working.layoutId) ?? null;
   const cells = working.rows * working.cols;
-  const recordingNow = useMemo(() => new Set((recording.data?.active ?? []).map((a) => a.channel_id)), [recording.data]);
+  const recordingNow = useMemo(() => new Map((recording.data?.active ?? []).map((a) => [a.channel_id, a])), [recording.data]);
   const editable = (l: Layout) => !l.is_shared || can("layouts.shared");
+  /** The open saved view has changes on screen that are not saved. */
+  const viewChanged = currentLayout !== null && differsFromLayout(working, currentLayout);
+  const layoutsRef = useRef(layouts.data);
+  layoutsRef.current = layouts.data;
 
-  const setGrid = useCallback((rows: number, cols: number) => {
-    setMaximised(null);
-    setWorking((w) => ({ ...w, rows, cols, tiles: fitTiles(w.tiles, rows * cols) }));
-    setSelected(0);
+  // ---- Undo ----
+  // Changes that throw away what is on screen offer Undo on their message.
+  type Snapshot = { working: Working; parked: number[] };
+  const snap = (): Snapshot => ({ working: workingRef.current, parked: parkedRef.current.slice() });
+  /** True when the screen holds something not kept in a saved view. */
+  const unsavedNow = useCallback(() => {
+    const w = workingRef.current;
+    const l = w.layoutId === null ? undefined : layoutsRef.current?.find((x) => x.id === w.layoutId);
+    return l ? differsFromLayout(w, l) : w.tiles.some((t) => t !== null);
   }, []);
+  const restore = useCallback(
+    (s: Snapshot) => {
+      takeOver();
+      setMaximised(null);
+      parkedRef.current = s.parked;
+      setWorking(s.working);
+    },
+    [takeOver],
+  );
+  const offerUndo = useCallback((text: string, s: Snapshot) => toast("info", text, { label: "Undo", run: () => restore(s) }), [toast, restore]);
+
+  const setGrid = useCallback(
+    (rows: number, cols: number) => {
+      takeOver();
+      const before = { working: workingRef.current, parked: parkedRef.current.slice() };
+      const r = resizeGrid(before.working, rows, cols, before.parked);
+      const hidden = r.hidden.filter((id) => !before.parked.includes(id)).length;
+      parkedRef.current = r.hidden;
+      setMaximised(null);
+      setWorking(r.working);
+      setSelected(0);
+      // Cameras that no longer fit are kept and come back on a larger grid.
+      if (hidden > 0) offerUndo(`${hidden} ${hidden === 1 ? "camera" : "cameras"} hidden. ${hidden === 1 ? "It comes" : "They come"} back on a larger grid.`, before);
+    },
+    [takeOver, offerUndo],
+  );
 
   const place = useCallback((index: number, channelId: number | null) => {
+    takeOver();
     setWorking((w) => {
       const tiles = w.tiles.slice();
       if (channelId !== null) {
@@ -314,7 +461,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
       tiles[index] = channelId;
       return { ...w, tiles };
     });
-  }, []);
+  }, [takeOver]);
 
   const addCamera = useCallback(
     (channelId: number) => {
@@ -335,33 +482,62 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
 
   /** SmartPSS's "Close All Videos": every tile emptied (streams released), the grid kept. */
   const closeAll = useCallback(() => {
-    if (touringRef.current) setTouring(null);
+    const before = snap();
+    const had = before.working.tiles.some((t) => t !== null);
+    takeOver();
     setMaximised(null);
+    parkedRef.current = [];
     setWorking((w) => ({ ...w, tiles: w.tiles.map(() => null), layoutId: null }));
     setSelected(0);
-  }, []);
+    if (had) offerUndo("All videos closed.", before);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [takeOver, offerUndo]);
+
+  /** Empties one tile (Delete key or tile menu), with Undo. */
+  const removeTile = (index: number) => {
+    const id = working.tiles[index];
+    if (id === null) return;
+    const before = snap();
+    place(index, null);
+    if (maximised === index) setMaximised(null);
+    offerUndo(`${channels.get(id)?.name ?? "Camera"} removed.`, before);
+  };
 
   const addMany = useCallback(
     (start: number, ids: number[]) => {
       const r = placeMany(working, start, ids);
       if (r.added > 0 || r.working !== working) {
+        takeOver();
         setMaximised(null);
         setWorking(r.working);
       }
       if (r.left > 0) toast("info", `Showing ${r.added} more camera(s); ${r.left} did not fit (the largest grid is 8×8).`);
       else if (r.added === 0) toast("info", "These cameras are already on screen.");
     },
-    [working, toast],
+    [working, toast, takeOver],
   );
 
-  const applyLayout = useCallback((l: Layout) => {
-    setMaximised(null);
-    setWorking({ rows: l.rows, cols: l.cols, tiles: layoutTiles(l), layoutId: l.id });
-    setSelected(0);
-  }, []);
+  /**
+   * Shows a saved view. Unsaved changes on screen can be got back with Undo
+   * (`undo` names the message; false for the start-up view).
+   */
+  const applyLayout = useCallback(
+    (l: Layout, undo: string | false = `Opened "${l.name}".`) => {
+      const before = snap();
+      const offer = undo !== false && !touringRef.current && unsavedNow();
+      takeOver();
+      setMaximised(null);
+      parkedRef.current = [];
+      setWorking({ rows: l.rows, cols: l.cols, tiles: layoutTiles(l), layoutId: l.id });
+      setSelected(0);
+      if (offer) offerUndo(undo, before);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [takeOver, offerUndo, unsavedNow],
+  );
 
   const profileFor = (index: number, channel: TreeChannel): StreamProfile => {
-    const explicit = overrides[index] ?? (mode === "auto" ? null : mode);
+    const explicit = overrides[channel.id] ?? (mode === "auto" ? null : mode);
     if (explicit) return explicit;
     if (maximised === index) return "main";
     if (!channel.has_sub_stream || noSub.has(channel.id)) return "main";
@@ -370,8 +546,13 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
 
   const snapshot = async (index: number) => {
     const id = working.tiles[index];
+    if (id === null) return;
     const handle = tileRefs.current.get(index);
-    if (id === null || !handle) return;
+    if (!handle) {
+      // The tile is not on screen (another one is maximised).
+      toast("info", "This camera is not on screen. Show it first.");
+      return;
+    }
     if (!can("export.video")) {
       toast("warning", "You do not have permission to export snapshots.");
       return;
@@ -399,9 +580,29 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   useEffect(
     () => () => {
       void getCurrentWindow().setFullscreen(false).catch(() => undefined);
+      window.clearTimeout(exitTimer.current);
     },
     [],
   );
+
+  // Full screen hides the toolbar, so an Exit button shows when the mouse moves.
+  const showExit = useCallback(() => {
+    setExitShown(true);
+    window.clearTimeout(exitTimer.current);
+    exitTimer.current = window.setTimeout(() => setExitShown(false), 2500);
+  }, []);
+  useEffect(() => {
+    if (fullscreen) showExit();
+    else setExitShown(false);
+  }, [fullscreen, showExit]);
+
+  // Keyboard focus follows the selected tile (roving tab stop).
+  useEffect(() => {
+    const grid = gridRef.current;
+    if (!grid || !grid.contains(document.activeElement)) return;
+    const el = grid.querySelector<HTMLElement>(`[data-tile="${maximised ?? selected}"]`);
+    if (el && el !== document.activeElement && !el.contains(document.activeElement)) el.focus();
+  }, [selected, maximised]);
 
   // Open the startup view full screen, once per sign-in.
   useEffect(() => {
@@ -409,7 +610,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
     startupAppliedFor = session.token;
     const l = layouts.data.find((x) => x.id === startup);
     if (!l) return;
-    applyLayout(l);
+    applyLayout(l, false);
     void setFull(true);
   }, [restored, startup, layouts.data, session.token, applyLayout, setFull]);
 
@@ -423,21 +624,37 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   useHotkeys((e) => {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     const step = (delta: number) => setSelected((s) => Math.max(0, Math.min(cells - 1, s + delta)));
+    // While one camera is maximised, arrows show the previous / next camera.
+    const stepMaximised = (delta: number) => {
+      const shown = working.tiles.flatMap((t, i) => (t !== null ? [i] : []));
+      if (maximised === null || shown.length === 0) return;
+      const at = shown.indexOf(maximised);
+      const next = shown[(((at === -1 ? 0 : at) + delta) % shown.length + shown.length) % shown.length];
+      setMaximised(next);
+      setSelected(next);
+    };
+    // Keys act on the tile that can be seen.
+    const target = maximised ?? selected;
     switch (e.key) {
       case "ArrowLeft":
-        step(-1);
+        if (maximised !== null) stepMaximised(-1);
+        else step(-1);
         break;
       case "ArrowRight":
-        step(1);
+        if (maximised !== null) stepMaximised(1);
+        else step(1);
         break;
       case "ArrowUp":
-        step(-working.cols);
+        if (maximised !== null) stepMaximised(-1);
+        else step(-working.cols);
         break;
       case "ArrowDown":
-        step(working.cols);
+        if (maximised !== null) stepMaximised(1);
+        else step(working.cols);
         break;
       case "Enter":
-        if (working.tiles[selected] !== null) setMaximised((m) => (m === null ? selected : null));
+        if (maximised !== null) setMaximised(null);
+        else if (working.tiles[selected] !== null) setMaximised(selected);
         break;
       case "Escape":
         if (maximised !== null) setMaximised(null);
@@ -450,14 +667,14 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
         break;
       case "s":
       case "S":
-        void snapshot(selected);
+        void snapshot(target);
         break;
       case "i":
       case "I":
         setShowInfo((v) => !v);
         break;
       case "Delete":
-        place(selected, null);
+        removeTile(target);
         break;
       default: {
         const n = Number(e.key);
@@ -489,6 +706,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
       setSelected(index);
     } else if (fromTile !== "") {
       const from = Number(fromTile);
+      takeOver();
       setWorking((w) => {
         const tiles = w.tiles.slice();
         [tiles[from], tiles[index]] = [tiles[index], tiles[from]];
@@ -507,15 +725,25 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   const tileMenu = (index: number): MenuItem[] => {
     const id = working.tiles[index];
     const ch = id === null ? undefined : channels.get(id);
-    if (id === null || !ch) return [{ label: "Empty tile", onSelect: () => undefined, disabled: true }];
+    const exitFull: MenuItem[] = fullscreen ? [{ label: "Exit full screen", icon: <Minimize2 size={15} />, shortcut: "Esc", onSelect: () => void setFull(false) }] : [];
+    if (id === null || !ch) return [{ label: "Empty tile", onSelect: () => undefined, disabled: true }, ...exitFull];
     const current = profileFor(index, ch);
     const items: MenuItem[] = [
       { label: maximised === index ? "Restore grid" : "Maximise", icon: maximised === index ? <Minimize2 size={15} /> : <Maximize2 size={15} />, shortcut: "Enter", onSelect: () => setMaximised((m) => (m === index ? null : index)) },
+      ...exitFull,
       { label: "Capture snapshot", icon: <Camera size={15} />, shortcut: "S", onSelect: () => void snapshot(index), disabled: !can("export.video") },
     ];
     if (can("recording.manage")) {
-      const rec = recordingNow.has(id);
-      items.push({ label: rec ? "Stop recording" : "Record now", icon: rec ? <Square size={15} /> : <CircleDot size={15} />, onSelect: () => void toggleRecording(id, !rec, "main") });
+      const rec = recordingNow.get(id);
+      if (rec && rec.trigger !== "manual")
+        // Started by the recording schedule; it stops by itself.
+        items.push({ label: "Recording: controlled by schedule", icon: <CircleDot size={15} />, onSelect: () => undefined, disabled: true });
+      else
+        items.push({
+          label: rec ? "Stop recording…" : "Record now",
+          icon: rec ? <Square size={15} /> : <CircleDot size={15} />,
+          onSelect: () => (rec ? setDialog({ kind: "stopRec", id, name: ch.name }) : void toggleRecording(id, true, "main")),
+        });
     }
     if (can("playback.view"))
       items.push(
@@ -530,32 +758,32 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
         },
         { label: "Open in Playback", icon: <CirclePlay size={15} />, onSelect: () => go("playback", id) },
       );
-    const shape = aspects[index] ?? "original";
+    const shape = aspects[id] ?? "original";
     items.push(
       ...(Object.keys(ASPECT_LABELS) as AspectMode[]).map((m, i) => ({
         label: `Picture: ${ASPECT_LABELS[m]}`,
         checked: shape === m,
-        onSelect: () => setAspects((a) => ({ ...a, [index]: m })),
+        onSelect: () => setAspects((a) => ({ ...a, [id]: m })),
         separatorBefore: i === 0,
       })),
       {
-        label: current === "main" ? "Switch to sub stream" : "Switch to main stream",
-        onSelect: () => setOverrides((o) => ({ ...o, [index]: current === "main" ? "sub" : "main" })),
+        label: current === "main" ? "Switch to low quality" : "Switch to high quality",
+        onSelect: () => setOverrides((o) => ({ ...o, [id]: current === "main" ? "sub" : "main" })),
         disabled: !ch.has_sub_stream,
         separatorBefore: true,
       },
       {
-        label: "Use automatic stream selection",
+        label: "Use automatic quality",
         onSelect: () =>
           setOverrides((o) => {
             const next = { ...o };
-            delete next[index];
+            delete next[id];
             return next;
           }),
-        disabled: overrides[index] === undefined,
+        disabled: overrides[id] === undefined,
       },
       { label: "Open PTZ controls", icon: <Move size={15} />, onSelect: () => go("ptz", id), disabled: !ch.ptz_capable || !can("ptz.control"), separatorBefore: true },
-      { label: "Remove from view", icon: <Trash2 size={15} />, shortcut: "Del", onSelect: () => place(index, null), danger: true, separatorBefore: true },
+      { label: "Remove from view", icon: <Trash2 size={15} />, shortcut: "Del", onSelect: () => removeTile(index), danger: true, separatorBefore: true },
       { label: "Close all videos", icon: <Square size={15} />, onSelect: closeAll, danger: true },
     );
     return items;
@@ -583,23 +811,25 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
     { label: "Delete view", icon: <Trash2 size={15} />, danger: true, separatorBefore: true, disabled: !editable(l), onSelect: () => setDialog({ kind: "delete", layout: l }) },
   ];
 
-  // "Save view": update the open view in place, or create a new one.
-  const saveView = async () => {
-    if (currentLayout && editable(currentLayout)) {
-      const id = await attempt(
-        () =>
-          api.saveLayout(currentLayout.id, {
-            name: currentLayout.name,
-            rows: working.rows,
-            cols: working.cols,
-            tiles: working.tiles.map((channel_id, index) => ({ index, channel_id })).filter((t) => t.channel_id !== null),
-            is_favorite: currentLayout.is_favorite,
-            is_shared: currentLayout.is_shared,
-          }),
-        `View "${currentLayout.name}" saved.`,
-      );
-      if (id !== undefined) void layouts.reload();
-    } else setDialog({ kind: "editor", layout: null });
+  // "Save view": update the open view in place (after asking), or create a new one.
+  const saveView = () => {
+    if (currentLayout && editable(currentLayout)) setDialog({ kind: "replace", layout: currentLayout });
+    else setDialog({ kind: "editor", layout: null, fromScreen: true });
+  };
+  const replaceView = async (l: Layout) => {
+    const id = await attempt(
+      () =>
+        api.saveLayout(l.id, {
+          name: l.name,
+          rows: working.rows,
+          cols: working.cols,
+          tiles: working.tiles.map((channel_id, index) => ({ index, channel_id })).filter((t) => t.channel_id !== null),
+          is_favorite: l.is_favorite,
+          is_shared: l.is_shared,
+        }),
+      `View "${l.name}" saved.`,
+    );
+    if (id !== undefined) void layouts.reload();
   };
 
   const startResize = (e: React.MouseEvent) => {
@@ -671,7 +901,15 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
                       className={cx("flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px]", working.layoutId === l.id ? "bg-pc text-on-pc" : "text-muted hover:bg-c hover:text-fg")}
                     >
                       {l.is_favorite ? <Star size={13} className="fill-[var(--warn)] text-warn" aria-label="Favourite" /> : l.is_shared ? <Users size={13} className="text-faint" aria-label="Shared" /> : <LayoutDashboard size={13} className="text-faint" aria-hidden />}
-                      <span className="flex-1 truncate">{l.name}</span>
+                      <span className="flex-1 truncate">
+                        {l.name}
+                        {working.layoutId === l.id && viewChanged && (
+                          <span title="Changed, not saved">
+                            {" •"}
+                            <span className="sr-only"> (not saved)</span>
+                          </span>
+                        )}
+                      </span>
                       {startup === l.id && <Expand size={12} className="text-ok" aria-label="Opens full screen at start" />}
                       <span className="tabular text-[11px] text-faint">
                         {l.rows}×{l.cols}
@@ -686,7 +924,21 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
         </>
       )}
 
-      <div className={cx("flex min-w-0 flex-1 flex-col", fullscreen ? "fixed inset-0 z-40 bg-video" : "relative")}>
+      <div className={cx("flex min-w-0 flex-1 flex-col", fullscreen ? "fixed inset-0 z-40 bg-video" : "relative")} onMouseMove={fullscreen ? showExit : undefined}>
+        {fullscreen && (
+          <button
+            type="button"
+            onClick={() => void setFull(false)}
+            onFocus={showExit}
+            className={cx(
+              "absolute right-3 top-3 z-50 flex items-center gap-1.5 rounded-lg bg-black/75 px-3 py-1.5 text-[12.5px] font-medium text-white transition-opacity hover:bg-black/90",
+              exitShown ? "opacity-100" : "pointer-events-none opacity-0",
+            )}
+          >
+            <Minimize2 size={14} aria-hidden />
+            Exit full screen (Esc)
+          </button>
+        )}
         {prefsError && !fullscreen && (
           <div role="alert" className="flex shrink-0 items-center gap-3 border-b border-warn/40 bg-warn/10 px-3 py-1.5 text-[12.5px]">
             <span className="min-w-0 flex-1">Your saved screen arrangement could not be loaded, so changes here are not being saved. ({prefsError})</span>
@@ -696,6 +948,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
           </div>
         )}
         <div
+          ref={gridRef}
           className="grid min-h-0 flex-1 gap-[2px] bg-video p-[2px]"
           style={{
             gridTemplateColumns: `repeat(${maximised !== null ? 1 : working.cols}, minmax(0, 1fr))`,
@@ -705,11 +958,26 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
           {visible.map((index) => {
             const id = working.tiles[index];
             const ch = id === null ? undefined : channels.get(id);
+            const rec = id === null ? undefined : recordingNow.get(id);
+            const status = !streamsActive ? "paused" : (STATE_WORDS[(id !== null && tileStatus[id]) || "connecting"] ?? "no video");
+            const menuLabel = ch ? `Tile ${index + 1}: ${ch.name}` : `Tile ${index + 1}`;
             return (
               <div
                 key={index}
+                data-tile={index}
                 role="group"
-                aria-label={ch ? `Tile ${index + 1}: ${ch.name}` : `Tile ${index + 1}: empty`}
+                aria-label={ch ? `Tile ${index + 1}: ${ch.name}, ${status}${rec?.state === "recording" ? ", recording" : ""}` : id !== null ? `Tile ${index + 1}: not available` : `Tile ${index + 1}: empty`}
+                // One tile is in the Tab order; arrow keys move between tiles.
+                tabIndex={index === (maximised ?? selected) ? 0 : -1}
+                onFocus={(e) => {
+                  if (e.target === e.currentTarget && maximised === null) setSelected(index);
+                }}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget || !(e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) return;
+                  e.preventDefault();
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setMenu({ x: r.left + 24, y: r.top + 24, items: tileMenu(index), label: menuLabel });
+                }}
                 draggable={id !== null && maximised === null}
                 onDragStart={(e) => {
                   e.dataTransfer.setData("application/x-culvms-tile", String(index));
@@ -726,10 +994,10 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setSelected(index);
-                  setMenu({ x: e.clientX, y: e.clientY, items: tileMenu(index), label: ch ? `Tile ${index + 1}: ${ch.name}` : `Tile ${index + 1}` });
+                  setMenu({ x: e.clientX, y: e.clientY, items: tileMenu(index), label: menuLabel });
                 }}
                 className={cx(
-                  "relative min-h-0 min-w-0 overflow-hidden rounded-[3px] bg-[#0a0f18] outline-offset-[-2px]",
+                  "relative min-h-0 min-w-0 overflow-hidden rounded-[3px] bg-[#0a0f18] outline-offset-[-2px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent",
                   selected === index && maximised === null && "outline outline-2 outline-accent",
                   dragOver === index && "outline outline-2 outline-ok",
                 )}
@@ -737,23 +1005,26 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
                 {id !== null && ch ? (
                   <>
                     <VideoTile
+                      // A new camera in this tile starts fresh (digital zoom, retries).
+                      key={id}
                       ref={(h) => {
                         if (h) tileRefs.current.set(index, h);
                         else tileRefs.current.delete(index);
                       }}
                       channelId={id}
                       profile={profileFor(index, ch)}
-                      aspect={aspects[index] ?? "original"}
+                      aspect={aspects[id] ?? "original"}
                       name={ch.name}
                       active={streamsActive}
                       showInfo={showInfo}
                       onSubMissing={() => {
                         // Try the main stream; remembered only once it plays (a camera that is
                         // simply offline must not move to the heavier stream for good).
-                        if (overrides[index] === "sub" || noSub.has(id)) return;
+                        if (overrides[id] === "sub" || noSub.has(id)) return;
                         setNoSub((s) => new Set(s).add(id));
                       }}
                       onInfo={(info) => {
+                        setTileStatus((s) => (s[id] === info.state ? s : { ...s, [id]: info.state }));
                         if (info.state !== "live" || !noSub.has(id)) return;
                         const profile = profileFor(index, ch);
                         if (profile === "main") rememberNoSub(id);
@@ -771,15 +1042,27 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
                         // An undecodable main stream falls back to the sub stream, once (VID-07).
                         if (profileFor(index, ch) !== "main" || !ch.has_sub_stream || fellBack.current.has(id)) return;
                         fellBack.current.add(id);
-                        setOverrides((o) => ({ ...o, [index]: "sub" }));
+                        setOverrides((o) => ({ ...o, [id]: "sub" }));
                         toast("info", `${ch.name}: the main stream cannot be decoded on this computer, so the sub stream is shown.`);
                       }}
                     />
-                    {recordingNow.has(id) && (
-                      <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded bg-crit px-1.5 py-px text-[10px] font-semibold text-[#2b0609]" aria-label="Recording">
-                        REC
-                      </span>
-                    )}
+                    {/* Bottom left, clear of the zoom Reset button (bottom right). */}
+                    {rec &&
+                      (rec.state === "recording" ? (
+                        <span role="img" className="pointer-events-none absolute bottom-1.5 left-1.5 z-30 rounded bg-crit px-1.5 py-px text-[10px] font-semibold text-[#2b0609]" aria-label="Recording">
+                          REC
+                        </span>
+                      ) : (
+                        <span
+                          role="img"
+                          title={rec.state === "waiting" ? "Recording is waiting to start" : `Not recording: ${rec.state}`}
+                          aria-label={rec.state === "waiting" ? "Recording is waiting to start" : `Not recording: ${rec.state}`}
+                          className="absolute bottom-1.5 left-1.5 z-30 flex items-center gap-1 rounded bg-warn px-1.5 py-px text-[10px] font-semibold text-[#2b1d00]"
+                        >
+                          <AlertTriangle size={10} aria-hidden />
+                          REC
+                        </span>
+                      ))}
                   </>
                 ) : id !== null ? (
                   <div className="flex h-full items-center justify-center p-2 text-center text-[11px] text-muted">This camera is no longer available to you.</div>
@@ -797,18 +1080,26 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
         </div>
 
         {!fullscreen && (
-          <div className="flex h-[46px] min-w-0 shrink-0 items-center gap-1 overflow-x-auto border-t border-line bg-surface px-2 [scrollbar-width:thin]" role="toolbar" aria-label="Live view controls">
+          <div className="flex h-[46px] min-w-0 shrink-0 items-center border-t border-line bg-surface" role="toolbar" aria-label="Live view controls">
+          {/* Scrolls on narrow screens; the controls on the right stay pinned. */}
+          <div className="flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto px-2 [scrollbar-width:thin]">
             {!panelOpen && (
               <IconButton label="Show camera list" size="md" className="!h-8 !w-8" onClick={() => setPanelOpen(true)}>
                 <PanelLeftOpen size={17} />
               </IconButton>
             )}
-            <IconButton label={currentLayout && editable(currentLayout) ? `Save view "${currentLayout.name}"` : "Save view"} size="md" className="!h-8 !w-8" onClick={() => void saveView()}>
+            <IconButton
+              label={currentLayout && editable(currentLayout) ? `Save view "${currentLayout.name}"${viewChanged ? " (changed)" : ""}` : "Save view"}
+              size="md"
+              className="!h-8 !w-8"
+              active={viewChanged}
+              onClick={saveView}
+            >
               <Save size={17} />
             </IconButton>
             <Select
               aria-label="View"
-              className="!h-8 !w-36 !text-xs 2xl:!w-48"
+              className="!h-8 !w-32 !text-xs xl:!w-36 2xl:!w-48"
               value={working.layoutId ?? ""}
               onChange={(e) => {
                 const l = layouts.data?.find((x) => x.id === Number(e.target.value));
@@ -822,10 +1113,17 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
                   {l.is_favorite ? "★ " : ""}
                   {l.name}
                   {l.is_shared ? " (shared)" : ""}
+                  {l.id === working.layoutId && viewChanged ? " •" : ""}
                 </option>
               ))}
             </Select>
-            <IconButton label="Reload view" size="md" className="!h-8 !w-8" disabled={!currentLayout} onClick={() => currentLayout && applyLayout(currentLayout)}>
+            <IconButton
+              label="Revert to saved view"
+              size="md"
+              className="!h-8 !w-8"
+              disabled={!currentLayout || !viewChanged}
+              onClick={() => currentLayout && applyLayout(currentLayout, "Reverted to saved view.")}
+            >
               <RotateCcw size={16} />
             </IconButton>
             <div className="mx-1 h-6 w-px bg-line" />
@@ -851,8 +1149,8 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
               className="!h-8"
               icon={touring ? <Square size={13} /> : <Route size={14} />}
               disabled={!touring && !tours.find((t) => t.id === tourChoice && tourHasCameras(t))}
-              onClick={() => (touring ? stopTour() : startTour(tourChoice, false))}
-              title={touring?.scheduled ? "Running on its schedule; Stop pauses it until the schedule next starts it" : undefined}
+              onClick={() => (touring ? stopTour(true) : startTour(tourChoice, false))}
+              title={touring?.scheduled ? "Stops it until its next scheduled time" : undefined}
             >
               {touring ? (touring.scheduled ? "Stop scheduled tour" : "Stop tour") : "Start tour"}
             </Button>
@@ -860,7 +1158,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
             <span className="hidden truncate text-[11.5px] text-muted 2xl:inline" aria-live="off">
               {stats.data ? (
                 <>
-                  <b className="font-medium text-fg">{playing}</b>/{inUse.size} playing · <b className="font-medium text-fg">{formatBitrate(stats.data.total_bitrate_kbps)}</b> · viewers{" "}
+                  <b className="font-medium text-fg">{formatBitrate(stats.data.total_bitrate_kbps)}</b> · viewers{" "}
                   <b className="font-medium text-fg">{stats.data.viewers}</b>/{stats.data.max_viewers}
                   {selectedStream && (
                     <>
@@ -872,10 +1170,12 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
               ) : null}
             </span>
             <span className="flex-1" />
-            <Select aria-label="Stream selection" title="Stream: automatic, main or sub" className="!h-8 !w-[84px] !text-xs" value={mode} onChange={(e) => setMode(e.target.value as Mode)}>
-              <option value="auto">Auto</option>
-              <option value="main">Main</option>
-              <option value="sub">Sub</option>
+            <Select aria-label="Video quality" title="Auto: high quality on small grids, low on large ones" className="!h-8 !w-[124px] !text-xs" value={mode} onChange={(e) => setMode(e.target.value as Mode)}>
+              {(Object.keys(QUALITY_LABEL) as Mode[]).map((m) => (
+                <option key={m} value={m}>
+                  {QUALITY_LABEL[m]}
+                </option>
+              ))}
             </Select>
             <div role="group" aria-label="Grid size" className="ml-1 flex rounded-[10px] border border-line bg-c-lowest p-[3px]">
               {PRESETS.map((n, i) => (
@@ -905,13 +1205,20 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
             <IconButton label="Camera information overlay (I)" size="md" className="!h-8 !w-8" active={showInfo} onClick={() => setShowInfo((v) => !v)}>
               <Info size={17} />
             </IconButton>
-            <IconButton label="Snapshot of selected camera (S)" size="md" className="!h-8 !w-8" disabled={selectedId === null} onClick={() => void snapshot(selected)}>
+            <IconButton label="Snapshot of selected camera (S)" size="md" className="!h-8 !w-8" disabled={selectedId === null} onClick={() => void snapshot(maximised ?? selected)}>
               <Camera size={17} />
             </IconButton>
             {can("ptz.control") && (
               <IconButton label="PTZ for selected camera" size="md" className="!h-8 !w-8" disabled={selectedId === null || !channels.get(selectedId)?.ptz_capable} onClick={() => selectedId !== null && go("ptz", selectedId)}>
                 <Move size={17} />
               </IconButton>
+            )}
+          </div>
+          <div className="flex h-full shrink-0 items-center gap-1 border-l border-line pl-2 pr-2">
+            {stats.data && (
+              <span className="tabular whitespace-nowrap px-1 text-[11.5px] text-muted" title="Cameras playing / cameras on screen">
+                <b className="font-medium text-fg">{playing}</b>/{inUse.size} live
+              </span>
             )}
             <IconButton
               label={maximised !== null ? "Restore grid (Esc)" : "Maximise selected camera (Enter)"}
@@ -924,6 +1231,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
             <IconButton label="Full screen (F)" size="md" className="!h-8 !w-8" onClick={() => void toggleFullscreen()}>
               <Expand size={17} />
             </IconButton>
+          </div>
           </div>
         )}
 
@@ -987,14 +1295,45 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
           startup={dialog.layout !== null && startup === dialog.layout.id}
           onClose={() => setDialog(null)}
           onSaved={(saved, opts) => {
+            const fromScreen = dialog.fromScreen === true;
             setDialog(null);
             void layouts.reload();
             if (opts.startup) setStartupView(saved.id);
             else if (startup === saved.id) setStartupView(null);
-            if (opts.open || working.layoutId === saved.id) {
+            // Saved from the screen: the screen now shows that view (not "Not saved").
+            if (opts.open || fromScreen || working.layoutId === saved.id) {
+              takeOver();
               setMaximised(null);
+              parkedRef.current = [];
               setWorking({ rows: saved.rows, cols: saved.cols, tiles: saved.tiles, layoutId: saved.id });
             }
+          }}
+        />
+      )}
+      {dialog?.kind === "replace" && (
+        <Confirm
+          title="Save view"
+          message={`Replace saved view "${dialog.layout.name}" with what is on screen?`}
+          confirmLabel="Replace"
+          onCancel={() => setDialog(null)}
+          onConfirm={() => {
+            const l = dialog.layout;
+            setDialog(null);
+            void replaceView(l);
+          }}
+        />
+      )}
+      {dialog?.kind === "stopRec" && (
+        <Confirm
+          title="Stop recording"
+          message={`Stop recording ${dialog.name}?`}
+          confirmLabel="Stop recording"
+          danger
+          onCancel={() => setDialog(null)}
+          onConfirm={() => {
+            const id = dialog.id;
+            setDialog(null);
+            void toggleRecording(id, false, "main");
           }}
         />
       )}
@@ -1006,9 +1345,12 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
           danger
           onCancel={() => setDialog(null)}
           onConfirm={async () => {
-            await attempt(() => api.deleteLayout(dialog.layout.id), "View deleted.");
-            if (working.layoutId === dialog.layout.id) setWorking((w) => ({ ...w, layoutId: null }));
-            if (startup === dialog.layout.id) setStartupView(null);
+            const ok = await attempt(() => api.deleteLayout(dialog.layout.id).then(() => true), "View deleted.");
+            // A failed delete changes nothing (the start-up view stays too).
+            if (ok) {
+              if (working.layoutId === dialog.layout.id) setWorking((w) => ({ ...w, layoutId: null }));
+              if (startup === dialog.layout.id) setStartupView(null);
+            }
             setDialog(null);
             void layouts.reload();
           }}

@@ -5,15 +5,28 @@
 // change who may see it (docs/DECISIONS.md D11).
 
 import { FolderPlus, Info, MapPin, MapPinOff, Pencil, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
-import { api, type Channel, type DeviceGroup } from "../../services/api";
-import { attempt } from "../../services/store";
+import { useEffect, useMemo, useState } from "react";
+import { api, type Channel, type DeviceGroup, type Role } from "../../services/api";
+import { attempt, useApp } from "../../services/store";
 import { usePolling } from "../../hooks";
 import { Button, Confirm, cx, EmptyState, IconButton, Notice, SearchField, Select, Spinner, Status, Table, Td, Th } from "../../components/ui";
 import { ChannelDialog, GroupDialog, groupOptions } from "./dialogs";
 import { descendantIds, groupPath } from "./model";
 
 type PlaceFilter = "all" | "unplaced" | number;
+
+/**
+ * Which roles lose camera access when a place (and the places inside it)
+ * is deleted: a role granted the place loses its cameras. Without the role
+ * list (no users.manage), a general warning. Exported for tests.
+ */
+export function placeRolesText(groupId: number, groups: DeviceGroup[], roles: Role[] | null): string {
+  if (roles === null) return "Roles that use this place lose access to its cameras.";
+  const ids = descendantIds(groups, groupId);
+  const using = roles.filter((r) => !r.permissions.includes("channels.all") && r.group_ids.some((g) => ids.has(g))).map((r) => r.name);
+  if (using.length === 0) return "No role uses this place.";
+  return `${using.length === 1 ? "Role" : "Roles"} ${using.map((n) => `"${n}"`).join(", ")} ${using.length === 1 ? "loses" : "lose"} access to its cameras.`;
+}
 
 export function OrganiseCameras({ groups, canManage, onGroupsChanged }: { groups: DeviceGroup[]; canManage: boolean; onGroupsChanged: () => void }) {
   const channels = usePolling(() => api.listChannels(null), 15_000);
@@ -26,6 +39,22 @@ export function OrganiseCameras({ groups, canManage, onGroupsChanged }: { groups
   const [deleteGroup, setDeleteGroup] = useState<DeviceGroup | null>(null);
   const [edit, setEdit] = useState<Channel | null>(null);
   const [busy, setBusy] = useState(false);
+  const [moveTo, setMoveTo] = useState("");
+  // Roles, to say which lose cameras when a place is deleted (needs users.manage; otherwise null).
+  const [roles, setRoles] = useState<Role[] | null>(null);
+  useEffect(() => {
+    setRoles(null);
+    // Asking without users.manage would only be refused (and logged).
+    if (!deleteGroup || !useApp.getState().can("users.manage")) return;
+    let alive = true;
+    api
+      .listRoles()
+      .then((r) => alive && setRoles(r))
+      .catch(() => alive && setRoles(null));
+    return () => {
+      alive = false;
+    };
+  }, [deleteGroup]);
 
   const deviceById = useMemo(() => new Map((devices.data ?? []).map((d) => [d.id, d])), [devices.data]);
   const all = channels.data ?? [];
@@ -60,6 +89,7 @@ export function OrganiseCameras({ groups, canManage, onGroupsChanged }: { groups
     setBusy(false);
     if (n !== undefined) {
       setChecked(new Set());
+      setMoveTo("");
       void channels.reload();
     }
   };
@@ -131,13 +161,7 @@ export function OrganiseCameras({ groups, canManage, onGroupsChanged }: { groups
           {canManage && (
             <>
               <span className="text-xs text-muted">{selected.length} selected</span>
-              <Select
-                aria-label="Move selected cameras to place"
-                className="!w-52"
-                disabled={selected.length === 0 || busy}
-                value=""
-                onChange={(e) => e.target.value !== "" && void move(Number(e.target.value))}
-              >
+              <Select aria-label="Move selected cameras to place" className="!w-52" disabled={selected.length === 0 || busy} value={moveTo} onChange={(e) => setMoveTo(e.target.value)}>
                 <option value="">Move to place…</option>
                 {groupOptions(groups).map((g) => (
                   <option key={g.id} value={g.id}>
@@ -145,6 +169,9 @@ export function OrganiseCameras({ groups, canManage, onGroupsChanged }: { groups
                   </option>
                 ))}
               </Select>
+              <Button variant="tonal" disabled={selected.length === 0 || busy || moveTo === ""} onClick={() => void move(Number(moveTo))}>
+                Apply
+              </Button>
               <Button variant="tonal" icon={<MapPinOff size={14} />} disabled={selected.length === 0 || busy} onClick={() => void move(null)}>
                 Unplace
               </Button>
@@ -229,7 +256,7 @@ export function OrganiseCameras({ groups, canManage, onGroupsChanged }: { groups
                     </Td>
                     <Td>{own ? own : <span className="text-faint">{inherited ? `Not placed (recorder: ${inherited})` : "Not placed"}</span>}</Td>
                     <Td>
-                      <Status status={c.enabled ? (c.no_camera ? "no_camera" : c.status) : "idle"} />
+                      <Status status={c.enabled ? (c.no_camera ? "no_camera" : c.status) : "disabled"} />
                     </Td>
                     {canManage && (
                       <Td>
@@ -263,7 +290,12 @@ export function OrganiseCameras({ groups, canManage, onGroupsChanged }: { groups
       {deleteGroup && (
         <Confirm
           title="Delete place"
-          message={`Delete "${deleteGroup.name}" and the places inside it? Devices and cameras in them are kept and become unplaced.`}
+          message={
+            <div className="space-y-2">
+              <p>Delete "{deleteGroup.name}" and the places inside it? Devices and cameras in them are kept and become unplaced.</p>
+              <p className="font-medium text-warn">{placeRolesText(deleteGroup.id, groups, roles)}</p>
+            </div>
+          }
           confirmLabel="Delete place"
           danger
           onCancel={() => setDeleteGroup(null)}

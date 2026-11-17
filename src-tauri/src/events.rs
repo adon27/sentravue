@@ -154,6 +154,47 @@ fn seconds_between(from: &str, to: &str) -> Option<i64> {
     Some((b - a).num_seconds())
 }
 
+/// Adds the conditions of `filter` (on `events e` joined with `devices d`
+/// and `channels c`) and leaves out switched-off alert kinds (`hidden`).
+/// Shared by `list` and `acknowledge_matching`, so both see the same events.
+fn push_filter(qb: &mut sqlx::QueryBuilder<sqlx::Sqlite>, filter: &EventFilter, hidden: &[&str]) {
+    if let Some(k) = filter.kind.as_deref().filter(|s| !s.is_empty()) {
+        qb.push(" AND e.kind = ").push_bind(k.to_string());
+    }
+    if let Some(s) = filter.severity.as_deref().filter(|s| !s.is_empty()) {
+        qb.push(" AND e.severity = ").push_bind(s.to_string());
+    }
+    if let Some(d) = filter.device_id {
+        qb.push(" AND e.device_id = ").push_bind(d);
+    }
+    if let Some(c) = filter.channel_id {
+        qb.push(" AND e.channel_id = ").push_bind(c);
+    }
+    if let Some(f) = filter.from.as_deref().filter(|s| !s.is_empty()) {
+        qb.push(" AND e.occurred_at >= ").push_bind(f.to_string());
+    }
+    if let Some(t) = filter.to.as_deref().filter(|s| !s.is_empty()) {
+        qb.push(" AND e.occurred_at <= ").push_bind(t.to_string());
+    }
+    if let Some(q) = filter.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let like = format!("%{}%", crate::security::audit::escape_like(q));
+        qb.push(" AND (e.message LIKE ")
+            .push_bind(like.clone())
+            .push(" ESCAPE '\\' OR d.name LIKE ")
+            .push_bind(like.clone())
+            .push(" ESCAPE '\\' OR c.name LIKE ")
+            .push_bind(like)
+            .push(" ESCAPE '\\')");
+    }
+    if filter.unacknowledged_only {
+        qb.push(" AND e.acknowledged_at IS NULL");
+    }
+    if !hidden.is_empty() {
+        qb.push(" AND e.kind NOT IN ");
+        push_kinds(qb, hidden);
+    }
+}
+
 fn push_kinds(qb: &mut sqlx::QueryBuilder<sqlx::Sqlite>, kinds: &[&str]) {
     qb.push("(");
     let mut sep = qb.separated(", ");
@@ -178,6 +219,8 @@ pub struct Event {
     pub acknowledged_at: Option<String>,
     pub device_name: Option<String>,
     pub channel_name: Option<String>,
+    /// Who acknowledged it (full name, or user name).
+    pub acknowledged_by_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -226,8 +269,10 @@ macro_rules! event_select {
     () => {
         "SELECT e.id, e.occurred_at, e.kind, e.severity, e.source, e.device_id, e.channel_id, \
      e.message, e.details, e.acknowledged_by, e.acknowledged_at, \
-     d.name AS device_name, c.name AS channel_name \
-     FROM events e LEFT JOIN devices d ON d.id = e.device_id LEFT JOIN channels c ON c.id = e.channel_id"
+     d.name AS device_name, c.name AS channel_name, \
+     COALESCE(NULLIF(u.display_name, ''), u.username) AS acknowledged_by_name \
+     FROM events e LEFT JOIN devices d ON d.id = e.device_id LEFT JOIN channels c ON c.id = e.channel_id \
+     LEFT JOIN users u ON u.id = e.acknowledged_by"
     };
 }
 
@@ -405,42 +450,8 @@ impl EventEngine {
     /// when `include_unscoped` is set); `None` means unrestricted.
     pub async fn list(&self, filter: &EventFilter, channel_scope: Option<&[i64]>) -> AppResult<Vec<Event>> {
         let mut qb = sqlx::QueryBuilder::new(concat!(event_select!(), " WHERE 1 = 1"));
-        if let Some(k) = filter.kind.as_deref().filter(|s| !s.is_empty()) {
-            qb.push(" AND e.kind = ").push_bind(k.to_string());
-        }
-        if let Some(s) = filter.severity.as_deref().filter(|s| !s.is_empty()) {
-            qb.push(" AND e.severity = ").push_bind(s.to_string());
-        }
-        if let Some(d) = filter.device_id {
-            qb.push(" AND e.device_id = ").push_bind(d);
-        }
-        if let Some(c) = filter.channel_id {
-            qb.push(" AND e.channel_id = ").push_bind(c);
-        }
-        if let Some(f) = filter.from.as_deref().filter(|s| !s.is_empty()) {
-            qb.push(" AND e.occurred_at >= ").push_bind(f.to_string());
-        }
-        if let Some(t) = filter.to.as_deref().filter(|s| !s.is_empty()) {
-            qb.push(" AND e.occurred_at <= ").push_bind(t.to_string());
-        }
-        if let Some(q) = filter.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let like = format!("%{}%", crate::security::audit::escape_like(q));
-            qb.push(" AND (e.message LIKE ")
-                .push_bind(like.clone())
-                .push(" ESCAPE '\\' OR d.name LIKE ")
-                .push_bind(like.clone())
-                .push(" ESCAPE '\\' OR c.name LIKE ")
-                .push_bind(like)
-                .push(" ESCAPE '\\')");
-        }
-        if filter.unacknowledged_only {
-            qb.push(" AND e.acknowledged_at IS NULL");
-        }
         let hidden = self.disabled_kinds().await;
-        if !hidden.is_empty() {
-            qb.push(" AND e.kind NOT IN ");
-            push_kinds(&mut qb, &hidden);
-        }
+        push_filter(&mut qb, filter, &hidden);
         if let Some(scope) = channel_scope {
             qb.push(" AND e.channel_id IN (");
             if scope.is_empty() {
@@ -487,6 +498,23 @@ impl EventEngine {
         .execute(&self.db)
         .await?
         .rows_affected())
+    }
+
+    /// Like `acknowledge_all`, but only the open events that `filter`
+    /// matches (the filters on the Events page), up to `up_to_id`.
+    pub async fn acknowledge_matching(&self, user_id: i64, up_to_id: i64, filter: &EventFilter) -> AppResult<u64> {
+        let hidden = self.disabled_kinds().await;
+        let mut qb = sqlx::QueryBuilder::new("UPDATE events SET acknowledged_by = ");
+        qb.push_bind(user_id)
+            .push(", acknowledged_at = ")
+            .push_bind(now())
+            .push(" WHERE acknowledged_at IS NULL AND id <= ")
+            .push_bind(up_to_id)
+            .push(" AND id IN (SELECT e.id FROM events e LEFT JOIN devices d ON d.id = e.device_id")
+            .push(" LEFT JOIN channels c ON c.id = e.channel_id WHERE 1 = 1");
+        push_filter(&mut qb, filter, &hidden);
+        qb.push(")");
+        Ok(qb.build().execute(&self.db).await?.rows_affected())
     }
 
     pub async fn counts(&self) -> AppResult<EventCounts> {
@@ -600,6 +628,38 @@ mod tests {
         let open = e.list(&EventFilter { unacknowledged_only: true, ..Default::default() }, None).await.unwrap();
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].id, later.id, "newer events are not swept away");
+    }
+
+    #[tokio::test]
+    async fn acknowledge_matching_follows_the_filters() {
+        let e = engine().await;
+        crate::security::users::ensure_builtin_roles(&e.db).await.unwrap();
+        let uid = crate::security::users::create_first_admin(&e.db, "admin", "", "first-password-1").await.unwrap();
+        let crit = e.record(ev(kind::DEVICE_EVENT, "critical", "gate alarm")).await.unwrap();
+        let warn = e.record(ev(kind::DEVICE_EVENT, "warning", "gate tamper")).await.unwrap();
+        let other = e.record(ev(kind::STORAGE_WARNING, "critical", "disk low")).await.unwrap();
+        let newest = e.record(ev(kind::DEVICE_EVENT, "critical", "gate alarm again")).await.unwrap();
+        // Only critical device events that mention the gate, up to `newest - 1`.
+        let f = EventFilter {
+            kind: Some(kind::DEVICE_EVENT.into()),
+            severity: Some("critical".into()),
+            search: Some("gate".into()),
+            ..Default::default()
+        };
+        assert_eq!(e.acknowledge_matching(uid, newest.id - 1, &f).await.unwrap(), 1);
+        assert!(e.get(crit.id).await.unwrap().acknowledged_at.is_some());
+        assert!(e.get(warn.id).await.unwrap().acknowledged_at.is_none(), "other severity is left open");
+        assert!(e.get(other.id).await.unwrap().acknowledged_at.is_none(), "other kind is left open");
+        assert!(e.get(newest.id).await.unwrap().acknowledged_at.is_none(), "newer than up_to_id is left open");
+        // A date range that ends before every event matches nothing.
+        let past = EventFilter { to: Some("2000-01-01T00:00:00.000Z".into()), ..Default::default() };
+        assert_eq!(e.acknowledge_matching(uid, newest.id, &past).await.unwrap(), 0);
+        // No filter: every open event up to the id.
+        assert_eq!(e.acknowledge_matching(uid, newest.id, &EventFilter::default()).await.unwrap(), 3);
+        assert_eq!(e.counts().await.unwrap().unacknowledged, 0);
+        let acked = e.get(crit.id).await.unwrap();
+        assert_eq!(acked.acknowledged_by, Some(uid));
+        assert_eq!(acked.acknowledged_by_name.as_deref(), Some("admin"), "who acknowledged is shown");
     }
 
     #[tokio::test]

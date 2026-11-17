@@ -67,8 +67,9 @@ describe("Home", () => {
     expect(screen.getByText("164 online · 8 offline")).toBeTruthy();
     expect(screen.getByText("Cameras online").nextElementSibling?.textContent).toBe("164 / 172");
     expect(screen.getByText("Events, last 24 hours").nextElementSibling?.textContent).toBe("27");
-    // Database OK and every storage location reachable.
-    expect(screen.getByText("System healthy")).toBeTruthy();
+    // Database OK and storage reachable, but one recorder is offline (B4).
+    expect(screen.getByText("Needs attention")).toBeTruthy();
+    expect(screen.getByText("1 recorder offline")).toBeTruthy();
   });
 
   it("hides modules that are not built yet and never invents figures for them", async () => {

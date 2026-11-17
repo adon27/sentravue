@@ -6,8 +6,8 @@
 import { Camera, ChevronLeft, ChevronRight, Download, FastForward, Pause, Play, PlaySquare, RefreshCw, Rewind, Search as SearchIcon, Scissors, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, type DeviceRecordings, type Recording } from "../services/api";
-import { formatDateTime, formatDuration, safeFileName } from "../services/format";
-import { saveSnapshot } from "../services/snapshot";
+import { formatDateTime, formatDuration } from "../services/format";
+import { saveSnapshot, snapshotName } from "../services/snapshot";
 import { attempt, useApp } from "../services/store";
 import { useHotkeys, usePolling } from "../hooks";
 import { locate, type Span } from "../modules/playback/plan";
@@ -15,7 +15,24 @@ import { PlaybackError, RecordingPlayer } from "../modules/playback/player";
 import { CameraList } from "../components/CameraList";
 import { Badge, Button, ContextMenu, cx, EmptyState, Field, IconButton, Notice, SearchField, Select, Spinner, Status, type MenuItem } from "../components/ui";
 import { ASPECT_LABELS, type AspectMode } from "../modules/video/aspect";
-import { fromLocalInput, groupByCamera, isSingleDay, presetRange, RECORD_TYPES, ticks, toLocalInput, validRange, type Preset, type Range } from "./playback/search";
+import {
+  fromLocalInput,
+  groupByCamera,
+  isSingleDay,
+  periodLabel,
+  presetRange,
+  rangeFromText,
+  recorderKindType,
+  recorderKindWanted,
+  recordTypeLabel,
+  recordTypesFor,
+  ticks,
+  timeOnDay,
+  toLocalInput,
+  validRange,
+  type Preset,
+  type Range,
+} from "./playback/search";
 import { RecorderPlayer, type RecorderPlayerHandle, type RecorderState } from "./playback/RecorderPlayer";
 import { announceQueued, ExportClipDialog, ExportsPanel } from "./playback/Exports";
 import { DateTimePicker } from "./playback/DateTimePicker";
@@ -39,6 +56,9 @@ export interface Bar {
 }
 
 const BAR_TONE: Record<Bar["tone"], string> = { ok: "bg-ok/70", accent: "bg-accent/75", warn: "bg-warn/75", crit: "bg-crit/75" };
+/** Event bars are striped as well as orange, so colour is not the only sign. */
+const STRIPES = { backgroundImage: "repeating-linear-gradient(135deg, rgba(0,0,0,0.38) 0 3px, transparent 3px 7px)" };
+const striped = (tone: Bar["tone"]) => (tone === "warn" || tone === "crit" ? STRIPES : undefined);
 
 function localBars(list: Span[]): Bar[] {
   return list.map((s) => ({
@@ -56,11 +76,11 @@ export interface SplitMarks {
   to: number | null;
 }
 
-/** Next marks after a click at `t` in Split mode: first click sets the start, the second the end (in either order), a third starts again. Exported for tests. */
 /** Windows further apart than this from the selected one are re-aligned. */
 const SYNC_TOLERANCE_MS = 2500;
 const SYNC_CHECK_MS = 4000;
 
+/** Next marks after a click at `t` in Mark clip mode: first click sets the start, the second the end (in either order), a third starts again. Exported for tests. */
 export function splitClick(m: SplitMarks, t: number): SplitMarks {
   if (m.from === null || m.to !== null) return { from: t, to: null };
   return t >= m.from ? { from: m.from, to: t } : { from: t, to: m.from };
@@ -75,6 +95,9 @@ function Timeline({
   legend,
   split,
   onSplit,
+  caption,
+  onToggle,
+  onJump,
 }: {
   range: Range;
   bars: Bar[];
@@ -82,10 +105,17 @@ function Timeline({
   current: string | null;
   onPick: (t: number) => void;
   legend: Array<[Bar["tone"], string]>;
-  /** Split mode: clicks and drags mark a clip instead of playing. */
+  /** Mark clip mode: clicks and drags mark a clip instead of playing. */
   split?: SplitMarks | null;
   onSplit?: (m: SplitMarks) => void;
+  /** Shown above the bar: the searched period, and whose bars these are. */
+  caption?: string;
+  /** Space on the focused timeline. */
+  onToggle?: () => void;
+  /** Shift + ← / → on the focused timeline (seconds). */
+  onJump?: (seconds: number) => void;
 }) {
+  const [goTo, setGoTo] = useState("");
   const bar = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<number | null>(null);
   const drag = useRef<{ x: number; t: number; moved: boolean } | null>(null);
@@ -134,17 +164,56 @@ function Timeline({
     setView(windowAt(range, span, center));
   };
   const currentLevel = ZOOM_LEVELS.find((z) => (z.span === null ? !zoomed : Math.abs(z.span - len) < 1000))?.label;
+  /** Go to time: HH:MM[:SS] on the day shown (the playhead's, else the period's first day). */
+  const goToTime = () => {
+    const day = playhead !== null && playhead >= range.from && playhead < range.to ? playhead : range.from;
+    let t = timeOnDay(day, goTo);
+    // A period that crosses midnight: try the next day too.
+    if (Number.isFinite(t) && t < range.from) t = timeOnDay(day + 86_400_000, goTo);
+    if (!Number.isFinite(t)) return useApp.getState().toast("warning", "Type a time as HH:MM or HH:MM:SS.");
+    if (t < range.from || t >= range.to) return useApp.getState().toast("info", "That time is outside the searched period.");
+    onPick(t);
+  };
+  const lastBar = bars.reduce<Bar | null>((a, b) => (!a || b.end > a.end ? b : a), null);
+  const clipText = split?.from != null ? (split.to !== null ? `. Marked clip ${CLOCK.format(new Date(split.from))} to ${CLOCK.format(new Date(split.to))}` : `. Clip start marked at ${CLOCK.format(new Date(split.from))}`) : "";
   return (
     <div className="select-none px-4 pb-3 pt-1">
+      {caption && (
+        <div className="mb-1 flex items-center gap-2 text-[12px]">
+          <span className="tabular min-w-0 flex-1 truncate font-medium text-fg">{caption}</span>
+          <form
+            className="flex items-center gap-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              goToTime();
+            }}
+          >
+            <input
+              aria-label="Go to time"
+              placeholder="HH:MM:SS"
+              value={goTo}
+              onChange={(e) => setGoTo(e.target.value)}
+              className="tabular h-7 w-[92px] rounded-[8px] border border-line bg-c-lowest px-2 text-[12px] text-fg"
+            />
+            <Button size="sm" variant="tonal" type="submit" disabled={!goTo.trim()}>
+              Go
+            </Button>
+          </form>
+        </div>
+      )}
       <div className="mb-1.5 flex items-center gap-4 text-[11px] text-muted">
         {legend.map(([tone, label]) => (
           <span key={label} className="flex items-center gap-1.5">
-            <i className={cx("inline-block h-2 w-3 rounded-sm", BAR_TONE[tone])} aria-hidden />
+            <i className={cx("inline-block h-2 w-3 rounded-sm", BAR_TONE[tone])} style={striped(tone)} aria-hidden />
             {label}
           </span>
         ))}
+        <span className="flex items-center gap-1.5">
+          <i className="inline-block h-3 w-0.5 bg-fg" aria-hidden />
+          Playing now
+        </span>
         <span className={cx("ml-auto truncate", splitting ? "font-medium text-accent" : "text-faint")}>
-          {splitting ? "Split: click the start and the end of the clip, or drag across the bar" : "Click to play · wheel to zoom · Shift + wheel or right-drag to move"}
+          {splitting ? "Mark clip: click the start and the end, or drag across the bar" : "Click to play · wheel to zoom · Shift + wheel or right-drag to move"}
         </span>
         <div role="group" aria-label="Timeline zoom" className="flex shrink-0 items-center rounded-[8px] border border-line bg-c-lowest p-[2px]">
           <button type="button" aria-label="Zoom out" title="Zoom out" className="h-6 w-6 rounded-[6px] text-[13px] text-muted hover:bg-c hover:text-fg" onClick={() => setView((v) => zoomAt(range, v, 2, (v.from + v.to) / 2))}>
@@ -173,8 +242,8 @@ function Timeline({
         aria-label="Time of day"
         aria-valuemin={0}
         aria-valuemax={Math.round(len / 60000)}
-        aria-valuenow={playhead ? Math.round((playhead - range.from) / 60000) : 0}
-        aria-valuetext={playhead ? `${new Date(playhead).toLocaleDateString()} ${CLOCK.format(new Date(playhead))}` : "No position"}
+        aria-valuenow={playhead !== null ? Math.min(Math.round(len / 60000), Math.max(0, Math.round((playhead - view.from) / 60000))) : 0}
+        aria-valuetext={`${playhead !== null ? `${new Date(playhead).toLocaleDateString()} ${CLOCK.format(new Date(playhead))}` : "No position"}${clipText}`}
         className={cx("relative h-9 rounded-lg border bg-c-lowest", splitting ? "cursor-crosshair border-accent" : "cursor-pointer border-line")}
         onMouseDown={(e) => {
           if (e.button === 2) {
@@ -223,9 +292,20 @@ function Timeline({
           pan.current = null;
         }}
         onKeyDown={(e) => {
-          if (playhead === null) return;
-          if (e.key === "ArrowRight") onPick(playhead + 60_000);
-          if (e.key === "ArrowLeft") onPick(playhead - 60_000);
+          // The page shortcuts skip a focused slider, so the timeline handles its own keys.
+          let done = true;
+          if (e.key === " ") onToggle?.();
+          else if (e.shiftKey && (e.key === "ArrowRight" || e.key === "ArrowLeft")) onJump?.(e.key === "ArrowRight" ? 10 : -10);
+          else if (e.key === "Home") onPick(range.from);
+          else if (e.key === "End") {
+            if (lastBar) onPick(Math.max(lastBar.start, lastBar.end - 60_000));
+          } else if (playhead !== null && (e.key === "ArrowRight" || e.key === "ArrowLeft")) onPick(playhead + (e.key === "ArrowRight" ? 60_000 : -60_000));
+          else if (playhead !== null && (e.key === "PageUp" || e.key === "PageDown")) onPick(playhead + (e.key === "PageUp" ? 600_000 : -600_000));
+          else done = false;
+          if (done) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
         }}
       >
         {bars.map((b) => {
@@ -236,7 +316,7 @@ function Timeline({
             <div
               key={b.key}
               className={cx("absolute inset-y-1.5 min-w-[3px] rounded", BAR_TONE[b.tone], b.key === current && "ring-1 ring-fg")}
-              style={{ left: pct(start), width: `calc(${pct(end)} - ${pct(start)})` }}
+              style={{ left: pct(start), width: `calc(${pct(end)} - ${pct(start)})`, ...striped(b.tone) }}
               title={b.title}
             />
           );
@@ -252,8 +332,9 @@ function Timeline({
           />
         )}
         {playhead !== null && playhead >= view.from && playhead < view.to && (
-          <div className="pointer-events-none absolute -inset-y-1 w-0.5 bg-warn" style={{ left: pct(playhead) }}>
-            <span className="absolute -top-1 left-1/2 -translate-x-1/2 border-x-[5px] border-t-[6px] border-x-transparent border-t-[var(--warn)]" />
+          // The playhead has its own colour (the text colour), apart from the orange event bars.
+          <div className="pointer-events-none absolute -inset-y-1 w-0.5 bg-fg" style={{ left: pct(playhead) }}>
+            <span className="absolute -top-1 left-1/2 -translate-x-1/2 border-x-[5px] border-t-[6px] border-x-transparent border-t-[var(--text)]" />
           </div>
         )}
         {hover !== null && (
@@ -300,6 +381,9 @@ export function PlaybackPage() {
 
   const recordable = useMemo(() => new Set((channels.data ?? []).map((c) => c.id)), [channels.data]);
   const names = useMemo(() => new Map((channels.data ?? []).map((c) => [c.id, c.name])), [channels.data]);
+  /** Recorder of each camera: names repeat across recorders ("Camera 01"), so labels say "Camera · Recorder". */
+  const recorders = useMemo(() => new Map((channels.data ?? []).map((c) => [c.id, c.device_name])), [channels.data]);
+  const labelOf = (id: number, name: string) => (recorders.get(id) ? `${name} · ${recorders.get(id)}` : name);
   const hosts = useMemo(() => new Map((devices.data ?? []).map((d) => [d.id, d.host])), [devices.data]);
 
   const recordings = usePolling(
@@ -336,16 +420,24 @@ export function PlaybackPage() {
       (query?.source === "nvr" ? query.ids : []).map((id) => {
         const r = device.results.get(id);
         const ok = r && !("error" in r) ? r : null;
-        const wanted = (kind: string) =>
-          !query?.type || (query.type === "event" ? kind === "event" || kind === "motion" : query.type === "continuous" || query.type === "scheduled" ? kind === "timing" || kind === "" : false);
         const spans = (ok?.spans ?? [])
-          .filter((sp) => wanted(sp.kind))
+          .filter((sp) => recorderKindWanted(sp.kind, query?.type ?? ""))
           .map((sp) => ({ start: fromLocalInput(sp.start), end: fromLocalInput(sp.end), kind: sp.kind }))
           .filter((sp) => Number.isFinite(sp.start) && Number.isFinite(sp.end))
           .sort((a, b) => a.start - b.start);
-        return { channelId: id, name: names.get(id) ?? `Camera ${id}`, spans, error: r && "error" in r ? r.error : null, skewKnown: ok?.skew_known ?? true, skew: ok?.clock_skew_secs ?? 0 };
+        const name = names.get(id) ?? `Camera ${id}`;
+        return {
+          channelId: id,
+          name,
+          recorder: recorders.get(id) ?? "",
+          label: recorders.get(id) ? `${name} · ${recorders.get(id)}` : name,
+          spans,
+          error: r && "error" in r ? r.error : null,
+          skewKnown: ok?.skew_known ?? true,
+          skew: ok?.clock_skew_secs ?? 0,
+        };
       }),
-    [query, device.results, names],
+    [query, device.results, names, recorders],
   );
   const [active, setActive] = useState<number | null>(null);
   const nvr = query?.source === "nvr";
@@ -353,7 +445,7 @@ export function PlaybackPage() {
   const activeDevice = deviceGroups.find((g) => g.channelId === active) ?? deviceGroups[0] ?? null;
   const list = nvr ? [] : (activeGroup?.spans ?? []);
   const total = nvr ? deviceGroups.reduce((n, g) => n + g.spans.length, 0) : groups.reduce((n, g) => n + g.spans.length, 0);
-  const tabs = (nvr ? deviceGroups : groups).map((g) => ({ channelId: g.channelId, name: g.name, count: g.spans.length }));
+  const tabs = (nvr ? deviceGroups : groups).map((g) => ({ channelId: g.channelId, name: labelOf(g.channelId, g.name), count: g.spans.length }));
   const activeId = nvr ? (activeDevice?.channelId ?? null) : (activeGroup?.channelId ?? null);
 
   const runSearch = useCallback(
@@ -401,7 +493,14 @@ export function PlaybackPage() {
     }
   };
 
-  const search = () => runSearch([...picked].filter((id) => recordable.has(id)), { from: fromText ? fromLocalInput(fromText) : NaN, to: toText ? fromLocalInput(toText) : NaN }, type, source);
+  // Search and ticking a camera both use the Start and End fields as they are now.
+  const search = () => runSearch([...picked].filter((id) => recordable.has(id)), rangeFromText(fromText, toText), type, source);
+  const typeOptions = recordTypesFor(source);
+  const changeSource = (s: "nvr" | "local") => {
+    setSource(s);
+    // Keep the type only if this source can tell it apart.
+    if (!recordTypesFor(s).some((t) => t.id === type)) setType("");
+  };
   const applyPreset = (p: Preset) => {
     const r = presetRange(p);
     setFromText(toLocalInput(r.from));
@@ -486,8 +585,9 @@ export function PlaybackPage() {
   const listRef = useRef(list);
   listRef.current = list;
   const recorder = useRef<RecorderPlayerHandle>(null);
-  const [clipDialog, setClipDialog] = useState<{ start: number; end: number } | null>(null);
-  /** Split: marking a clip on the timeline, to download it without typing times. */
+  /** Export clip dialog, for the camera it was opened for. */
+  const [clipDialog, setClipDialog] = useState<{ start: number; end: number; channelId: number; camera: string; recorder: string } | null>(null);
+  /** Mark clip: marking a clip on the timeline, to export it without typing times. */
   const [split, setSplit] = useState<SplitMarks | null>(null);
   const [exportsOpen, setExportsOpen] = useState(false);
   const [exportsActive, setExportsActive] = useState(false);
@@ -562,6 +662,14 @@ export function PlaybackPage() {
   // window that drifts (recorders stream at slightly different rates, or one
   // reconnected) is put back to the same moment.
   const tilePos = useRef(new Map<number, number>());
+  /** Selects a grid window: the controls, clock and timeline follow its camera. */
+  const selectWindow = (id: number) => {
+    setActive(id);
+    setRecState(tileStates[id] ?? "idle");
+    setRecPos(tilePos.current.get(id) ?? null);
+  };
+  // Marks belong to one camera and one search: a new camera or search clears them.
+  useEffect(() => setSplit(null), [activeId, query]);
   // Latest values for the timer, which must not restart on every position
   // update (several a second) or it would never fire.
   const syncRef = useRef({ recPos, gridGroups, activeId, tileStates, recSpeed });
@@ -694,7 +802,12 @@ export function PlaybackPage() {
     if (nvr) {
       // First press pauses; then each press shows the next / previous picture.
       if (anyPlaying) pauseAll();
-      else (grid && activeId !== null ? tileRefs.current.get(activeId) : recorder.current)?.step(dir);
+      else {
+        const h = grid && activeId !== null ? tileRefs.current.get(activeId) : recorder.current;
+        void h?.step(dir).then((ok) => {
+          if (!ok) toast("info", "No more frames here – press Play");
+        });
+      }
       return;
     }
     if (!v || !current) return;
@@ -713,8 +826,7 @@ export function PlaybackPage() {
         toast("warning", "No picture is available to capture yet.");
         return;
       }
-      const stamp = new Date(recPos).toISOString().replace(/[:.]/g, "-").slice(0, 19);
-      await saveSnapshot(`${safeFileName(activeDevice?.name ?? "camera")}_${stamp}.jpg`, blob);
+      await saveSnapshot(snapshotName(activeDevice?.name ?? "camera", recPos), blob);
       return;
     }
     if (!v || !current || v.videoWidth === 0) {
@@ -727,8 +839,12 @@ export function PlaybackPage() {
     canvas.getContext("2d")!.drawImage(v, 0, 0);
     const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", 0.92));
     if (!blob) return;
-    const stamp = new Date(playhead!).toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    await saveSnapshot(`${safeFileName(current.rec.channel_name ?? "camera")}_${stamp}.jpg`, blob);
+    await saveSnapshot(snapshotName(current.rec.channel_name ?? "camera", playhead!), blob);
+  };
+
+  const openClipDialog = (start: number, end: number) => {
+    if (!activeDevice) return;
+    setClipDialog({ start, end, channelId: activeDevice.channelId, camera: activeDevice.name, recorder: activeDevice.recorder });
   };
 
   const exportCurrent = async () => {
@@ -749,6 +865,12 @@ export function PlaybackPage() {
 
   const noCameras = channels.data && channels.data.length === 0;
   const range = query?.range ?? today;
+  /** The record type searched, for empty states ("event "), or "". */
+  const typeWord = query?.type ? `${recordTypeLabel(query.type).toLowerCase()} ` : "";
+  /** The header follows the last search, not the form. */
+  const shownSource = query?.source ?? source;
+  const canPlay = grid ? gridGroups.some((g) => g.spans.length > 0) : !!activeDevice && activeDevice.spans.length > 0;
+  const activeHasSpans = !!activeDevice && activeDevice.spans.length > 0;
   const countText = nvr
     ? device.loading
       ? "Asking the recorders…"
@@ -819,7 +941,7 @@ export function PlaybackPage() {
                 // at once, as in SmartPSS.
                 if (on && ids.length === 1 && source === "nvr" && layout === 1) {
                   setPicked(new Set(ids));
-                  runSearch(ids, query?.range ?? presetRange("today"), type, source);
+                  runSearch(ids, rangeFromText(fromText, toText), type, source);
                   return;
                 }
                 // Playback grid: ticked cameras are added, one per window, and
@@ -829,7 +951,12 @@ export function PlaybackPage() {
                   ids.forEach((id) => (on ? next.add(id) : next.delete(id)));
                   const chosen = [...next].filter((id) => recordable.has(id)).slice(0, layout);
                   setPicked(new Set(chosen));
-                  if (chosen.length > 0) runSearch(chosen, query?.range ?? presetRange("today"), type, source);
+                  if (chosen.length > 0) {
+                    // Ticking adds a window; the selected one stays selected.
+                    const selected = activeId;
+                    runSearch(chosen, rangeFromText(fromText, toText), type, source);
+                    if (selected !== null && chosen.includes(selected)) setActive(selected);
+                  }
                   if (on && [...next].length > layout) toast("info", `The grid has ${layout} windows; choose a larger grid for more cameras.`);
                   return;
                 }
@@ -873,7 +1000,7 @@ export function PlaybackPage() {
           <div className="grid grid-cols-2 gap-2">
             <Field label="Record type">
               <Select value={type} onChange={(e) => setType(e.target.value)}>
-                {RECORD_TYPES.map((t) => (
+                {typeOptions.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.label}
                   </option>
@@ -881,7 +1008,7 @@ export function PlaybackPage() {
               </Select>
             </Field>
             <Field label="Source">
-              <Select value={source} onChange={(e) => setSource(e.target.value as "nvr" | "local")}>
+              <Select value={source} onChange={(e) => changeSource(e.target.value as "nvr" | "local")}>
                 <option value="nvr" title="Recordings stored on the NVR / DVR">
                   Recorders
                 </option>
@@ -905,11 +1032,11 @@ export function PlaybackPage() {
             <div role="tablist" aria-label="Camera to play" className="ml-2 flex min-w-0 gap-1 overflow-x-auto">
               {tabs.map((g) => (
                 <span key={g.channelId} className={cx("flex h-7 shrink-0 items-center rounded-full pl-3 pr-1 text-xs", activeId === g.channelId ? "bg-pc text-on-pc" : "text-muted hover:bg-c hover:text-fg")}>
-                  <button role="tab" type="button" aria-selected={activeId === g.channelId} onClick={() => setActive(g.channelId)}>
+                  <button role="tab" type="button" aria-selected={activeId === g.channelId} onClick={() => (grid ? selectWindow(g.channelId) : setActive(g.channelId))}>
                     {g.name} <span className="tabular text-faint">{g.count}</span>
                   </button>
-                  <button type="button" aria-label={`Close ${g.name}`} title="Close" onClick={() => closeCamera(g.channelId)} className="ml-1 flex h-5 w-5 items-center justify-center rounded-full hover:bg-black/20">
-                    <X size={12} />
+                  <button type="button" aria-label={`Close ${g.name}`} title="Close" onClick={() => closeCamera(g.channelId)} className="ml-1 flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/20">
+                    <X size={13} />
                   </button>
                 </span>
               ))}
@@ -933,7 +1060,7 @@ export function PlaybackPage() {
               {`Recorder clock ${activeDevice.skew > 0 ? "+" : "−"}${Math.abs(activeDevice.skew)} s, corrected`}
             </Badge>
           )}
-          {source === "nvr" ? (
+          {shownSource === "nvr" ? (
             <div role="group" aria-label="Playback windows" className="ml-auto flex items-center gap-0.5 rounded-lg border border-line p-0.5">
               {([1, 4, 9, 16] as const).map((n) => (
                 <button
@@ -945,10 +1072,13 @@ export function PlaybackPage() {
                     stopAll();
                     setTileStates({});
                     setLayout(n);
-                    // Going to one window keeps the selected camera only.
-                    if (n === 1 && query && query.ids.length > 1 && activeId !== null) {
-                      setPicked(new Set([activeId]));
-                      setQuery({ ...query, ids: [activeId] });
+                    // Fewer windows: keep as many cameras as fit, always with the selected one.
+                    if (query && query.ids.length > n && activeId !== null) {
+                      const others = query.ids.filter((id) => id !== activeId).slice(0, n - 1);
+                      const ids = query.ids.filter((id) => id === activeId || others.includes(id));
+                      setPicked(new Set(ids));
+                      setQuery({ ...query, ids });
+                      setActive(activeId);
                     }
                   }}
                   className={cx("tabular h-7 min-w-7 rounded-[7px] px-1 text-xs font-medium", layout === n ? "bg-accent-strong text-accent-fg" : "text-muted hover:text-fg")}
@@ -958,7 +1088,7 @@ export function PlaybackPage() {
               ))}
             </div>
           ) : (
-            <span className="ml-auto text-[11px] text-faint">Recordings on this computer · one camera plays at a time</span>
+            <span className="ml-auto text-[11px] text-faint">This computer · one camera at a time</span>
           )}
           {can("export.video") && (
             <Button size="sm" variant="tonal" icon={<Download size={13} />} onClick={() => setExportsOpen(true)}>
@@ -978,11 +1108,19 @@ export function PlaybackPage() {
                         key={g.channelId}
                         role="button"
                         tabIndex={0}
-                        aria-label={`Window ${i + 1}: ${g.name}`}
+                        aria-label={`Window ${i + 1}: ${g.label}`}
                         aria-pressed={activeId === g.channelId}
-                        onClick={() => setActive(g.channelId)}
+                        onClick={() => selectWindow(g.channelId)}
+                        onKeyDown={(e) => {
+                          // Enter / Space: select this window and play.
+                          if (e.key !== "Enter" && e.key !== " ") return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          selectWindow(g.channelId);
+                          if (!anyPlaying) togglePlay();
+                        }}
                         onContextMenu={(e) => {
-                          setActive(g.channelId);
+                          selectWindow(g.channelId);
                           pictureMenu(e, g.channelId);
                         }}
                         className={cx("relative min-h-0 min-w-0 bg-video", activeId === g.channelId && "outline outline-2 -outline-offset-2 outline-accent")}
@@ -1006,10 +1144,10 @@ export function PlaybackPage() {
                             if (g.channelId === activeId) setRecPos(ms);
                           }}
                         />
-                        <span className="pointer-events-none absolute left-1.5 top-1 z-20 truncate text-[11px] font-medium text-white drop-shadow">{g.name}</span>
+                        <span className="pointer-events-none absolute left-1.5 top-1 z-20 max-w-[calc(100%-12px)] truncate text-[11px] font-medium text-white drop-shadow">{g.label}</span>
                         {(tileStates[g.channelId] ?? "idle") === "idle" && (
                           <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-[11.5px] text-muted">
-                            {g.error ? "Recordings could not be listed" : g.spans.length === 0 ? "No recordings in this period" : recPos !== null ? "No recording at this time" : "Choose a time"}
+                            {g.error ? "Recordings could not be listed" : g.spans.length === 0 ? `No ${typeWord}recordings in this period` : recPos !== null ? "No recording at this time" : "Choose a time"}
                           </span>
                         )}
                       </div>
@@ -1034,12 +1172,12 @@ export function PlaybackPage() {
                       <Notice tone="crit">The recorder's recordings could not be listed: {activeDevice.error}</Notice>
                     </div>
                   ) : activeDevice.spans.length === 0 ? (
-                    <EmptyState icon={<PlaySquare size={24} />} title="No recordings on the recorder">
-                      Nothing was recorded for this camera in this period.
+                    <EmptyState icon={<PlaySquare size={24} />} title={`No ${typeWord}recordings on the recorder`}>
+                      {query?.type ? `Nothing of type ${recordTypeLabel(query.type)} in this period. Try All types.` : "Nothing was recorded for this camera in this period."}
                     </EmptyState>
                   ) : (
                     <EmptyState icon={<PlaySquare size={24} />} title="Choose a time">
-                      Click the green bar below, or press Play to start at the first recording.
+                      Click a bar on the timeline, or press Play.
                     </EmptyState>
                   )}
                 </div>
@@ -1066,13 +1204,15 @@ export function PlaybackPage() {
               {noCameras ? (
                 <EmptyState icon={<PlaySquare size={24} />} title="No cameras">There are no cameras you may play back.</EmptyState>
               ) : !query ? (
-                <EmptyState icon={<PlaySquare size={24} />} title="Choose a camera">Tick a camera on the left to see its recordings. For several cameras at once, choose 4, 9 or 16 windows first.</EmptyState>
+                <EmptyState icon={<PlaySquare size={24} />} title="Choose a camera">Tick a camera on the left. For several at once, choose 4, 9 or 16 windows first.</EmptyState>
               ) : recordings.loading && !recordings.data ? (
                 <Spinner label="Searching recordings" />
               ) : list.length === 0 ? (
-                <EmptyState icon={<PlaySquare size={24} />} title="No recordings">Nothing was recorded for the chosen cameras in this period. Change the period or the cameras and search again.</EmptyState>
+                <EmptyState icon={<PlaySquare size={24} />} title={`No ${typeWord}recordings on this computer`}>
+                  {query.type ? `Nothing of type ${recordTypeLabel(query.type)} in this period. Try All types.` : "CUL VMS recorded nothing for this camera in this period."}
+                </EmptyState>
               ) : (
-                <EmptyState icon={<PlaySquare size={24} />} title="Choose a time">Click the timeline below, or press Play to start at the first recording.</EmptyState>
+                <EmptyState icon={<PlaySquare size={24} />} title="Choose a time">Click a bar on the timeline, or press Play.</EmptyState>
               )}
             </div>
           )}
@@ -1102,7 +1242,7 @@ export function PlaybackPage() {
               <Rewind size={17} />
             </IconButton>
             {nvr ? (
-              <IconButton label={recPlaying ? "Pause (Space)" : "Play (Space)"} size="md" className="!h-10 !w-10 !bg-accent-strong !text-accent-fg hover:!bg-accent-hover" disabled={!activeDevice || activeDevice.spans.length === 0} onClick={togglePlay}>
+              <IconButton label={recPlaying ? "Pause (Space)" : "Play (Space)"} size="md" className="!h-10 !w-10 !bg-accent-strong !text-accent-fg hover:!bg-accent-hover" disabled={!canPlay} onClick={togglePlay}>
                 {recPlaying ? <Pause size={18} /> : <Play size={18} />}
               </IconButton>
             ) : (
@@ -1160,7 +1300,8 @@ export function PlaybackPage() {
             )}
             <span className="flex-1" />
             {can("export.video") && nvr && split && (
-              <span className="tabular flex items-center gap-2 text-[12px]" aria-live="polite">
+              <span className="tabular flex min-w-0 items-center gap-2 text-[12px]" aria-live="polite">
+                {activeDevice && <span className="max-w-[220px] truncate font-medium text-accent">{activeDevice.label}:</span>}
                 {split.from === null ? (
                   <span className="text-muted">Mark the start on the timeline</span>
                 ) : split.to === null ? (
@@ -1173,14 +1314,14 @@ export function PlaybackPage() {
                 <Button
                   variant="filled"
                   icon={<Download size={15} />}
-                  disabled={split.from === null || split.to === null || split.to <= split.from}
+                  disabled={!activeDevice || split.from === null || split.to === null || split.to <= split.from}
                   onClick={() => {
-                    if (split.from === null || split.to === null) return;
-                    setClipDialog({ start: split.from, end: split.to });
-                    setSplit(null);
+                    if (!activeDevice || split.from === null || split.to === null) return;
+                    // The marks stay until the export is queued, so a cancelled dialog loses nothing.
+                    openClipDialog(split.from, split.to);
                   }}
                 >
-                  Download clip
+                  Export clip
                 </Button>
                 <Button variant="text" onClick={() => setSplit(null)}>
                   Cancel
@@ -1196,24 +1337,26 @@ export function PlaybackPage() {
                   <Button
                     variant="tonal"
                     icon={<Scissors size={15} />}
-                    disabled={!activeDevice || activeDevice.spans.length === 0}
-                    title="Mark a clip on the timeline, then download it"
+                    disabled={!activeHasSpans}
+                    title={activeDevice ? `Mark a clip of ${activeDevice.label} on the timeline, then export it` : undefined}
                     onClick={() => setSplit({ from: null, to: null })}
                   >
-                    Split
+                    Mark clip
                   </Button>
                 )}
                 {nvr ? (
                   <Button
                     variant="filled"
                     icon={<Download size={15} />}
-                    disabled={!activeDevice || activeDevice.spans.length === 0}
+                    disabled={!activeHasSpans}
                     title="Copy a clip (up to 4 hours) from the recorder to this computer"
                     onClick={() => {
                       if (!activeDevice) return;
-                      const from = recPos ?? activeDevice.spans[0]?.start ?? range.from;
+                      // Around the playhead: 1 minute before to 4 minutes after.
+                      if (recPos !== null) return openClipDialog(recPos - 60_000, recPos + 4 * 60_000);
+                      const from = activeDevice.spans[0]?.start ?? range.from;
                       const span = activeDevice.spans.find((sp) => from < sp.end);
-                      setClipDialog({ start: from, end: Math.min(from + 5 * 60_000, span?.end ?? from + 5 * 60_000) });
+                      openClipDialog(from, Math.min(from + 5 * 60_000, span?.end ?? from + 5 * 60_000));
                     }}
                   >
                     Export clip
@@ -1226,7 +1369,7 @@ export function PlaybackPage() {
                     title={current?.rec.status === "recording" ? "This recording is still in progress" : "Copy this recording file to the exports folder"}
                     onClick={() => void exportCurrent()}
                   >
-                    Export file
+                    Export clip
                   </Button>
                 )}
               </>
@@ -1234,22 +1377,26 @@ export function PlaybackPage() {
           </div>
           <Timeline
             range={range}
+            // In the grid too, the bars are the selected window's camera: the one Mark clip and Export clip use.
             bars={
               nvr
-                ? (grid ? gridGroups.flatMap((g) => g.spans) : (activeDevice?.spans ?? [])).map((sp, i) => ({
+                ? (activeDevice?.spans ?? []).map((sp, i) => ({
                     key: `d${i}`,
                     start: sp.start,
                     end: sp.end,
-                    tone: sp.kind === "event" || sp.kind === "motion" ? ("warn" as const) : ("ok" as const),
+                    tone: recorderKindType(sp.kind) === "event" ? ("warn" as const) : ("ok" as const),
                     title: `${new Date(sp.start).toLocaleString()} to ${CLOCK.format(new Date(sp.end))}${sp.kind ? ` · ${sp.kind}` : ""}`,
                   }))
                 : localBars(list)
             }
+            caption={query ? `${periodLabel(query.range)}${nvr && activeDevice ? ` · ${grid ? "Bars: " : ""}${activeDevice.label}` : ""}` : undefined}
+            onToggle={togglePlay}
+            onJump={jump}
             legend={
               nvr
                 ? [
-                    ["ok", "Recorded on the recorder"],
-                    ["warn", "Event or motion"],
+                    ["ok", "Recorded"],
+                    ["warn", "Event (motion, alarm)"],
                   ]
                 : [
                     ["accent", "Recorded"],
@@ -1266,14 +1413,16 @@ export function PlaybackPage() {
         </div>
       </div>
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} label="Picture" onClose={() => setMenu(null)} />}
-      {clipDialog && activeDevice && (
+      {clipDialog && (
         <ExportClipDialog
-          channelId={activeDevice.channelId}
-          camera={activeDevice.name}
+          channelId={clipDialog.channelId}
+          camera={clipDialog.camera}
+          recorder={clipDialog.recorder}
           initial={clipDialog}
           onClose={() => setClipDialog(null)}
           onQueued={(job) => {
             setClipDialog(null);
+            setSplit(null);
             setExportsActive(true);
             void exportJobs.reload();
             announceQueued(job, () => setExportsOpen(true));

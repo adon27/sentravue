@@ -36,6 +36,10 @@ interface State {
   phase: Phase;
   fatal: string;
   status: AppStatus | null;
+  /** Device to open when Devices shows (a recorder chosen in search). */
+  focusDevice: number | null;
+  /** Critical alerts that arrived while the session was locked. */
+  alertsWhileLocked: number;
   session: SessionInfo | null;
   page: PageId;
   toasts: Toast[];
@@ -54,6 +58,7 @@ interface State {
   unlocked: (session: SessionInfo) => void;
   go: (page: PageId, focusChannel?: number | null) => void;
   openSettings: (section: SettingsSection) => void;
+  openDevice: (id: number) => void;
   /** `sticky` keeps the snackbar until the operator dismisses it (critical alerts). */
   toast: (kind: Toast["kind"], text: string, action?: Toast["action"], opts?: { sticky?: boolean }) => void;
   dismissToast: (id: number) => void;
@@ -80,6 +85,8 @@ export const useApp = create<State>((set, get) => ({
   focusChannel: null,
   focusTime: null,
   settingsSection: null,
+  focusDevice: null,
+  alertsWhileLocked: 0,
 
   boot: async () => {
     try {
@@ -122,10 +129,10 @@ export const useApp = create<State>((set, get) => ({
     } catch {
       // handled by the session-lost handler
     }
-    set({ phase: "locked" });
+    set({ phase: "locked", alertsWhileLocked: 0 });
   },
 
-  unlocked: (session) => set({ session, phase: "ready" }),
+  unlocked: (session) => set({ session, phase: "ready", alertsWhileLocked: 0 }),
 
   // Recordings and Storage are sections of Settings; their old page ids
   // still work and open the matching section.
@@ -136,6 +143,7 @@ export const useApp = create<State>((set, get) => ({
         ? set({ page: "settings", settingsSection: "storage", focusChannel })
         : set({ page, focusChannel }),
   openSettings: (section) => set({ page: "settings", settingsSection: section }),
+  openDevice: (id) => set({ page: "devices", focusDevice: id }),
 
   // Timers live in the snackbar list, which pauses them on hover and focus
   // (FE-10). At most five are kept; sticky ones are dropped last.
@@ -181,7 +189,7 @@ setSessionLostHandler((code) => {
     return;
   }
   if (code === "locked") {
-    if (phase === "ready") useApp.setState({ phase: "locked" });
+    if (phase === "ready") useApp.setState({ phase: "locked", alertsWhileLocked: 0 });
   } else if (phase === "ready" || phase === "locked") {
     setToken("");
     useApp.setState({ session: null, phase: "login" });

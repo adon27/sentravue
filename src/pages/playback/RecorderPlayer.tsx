@@ -20,8 +20,8 @@ export interface RecorderPlayerHandle {
   stop: () => void;
   /** Freezes on the current picture; play() at the position carries on. */
   pause: () => void;
-  /** While paused: next (1) or previous (-1) picture. */
-  step: (dir: 1 | -1) => void;
+  /** While paused: next (1) or previous (-1) picture. False when there is none kept (the end of what was received). */
+  step: (dir: 1 | -1) => Promise<boolean>;
   snapshot: () => Promise<Blob | null>;
 }
 
@@ -48,6 +48,8 @@ export const RecorderPlayer = forwardRef<
   const hardware = useApp((s) => (s.settings["stream.hardware_decode"] as HardwarePreference) || "prefer-hardware");
   const cb = useRef({ onState, onPosition });
   cb.current = { onState, onPosition };
+  /** A frame step waiting for its picture. */
+  const stepped = useRef<((ok: boolean) => void) | null>(null);
 
   const report = (s: RecorderState, m = "") => {
     stateRef.current = s;
@@ -99,6 +101,8 @@ export const RecorderPlayer = forwardRef<
           if (!c) return;
           if (c.firstPts === null) c.firstPts = m.pts;
           cb.current.onPosition(c.base + (m.pts - c.firstPts) / 1000);
+          stepped.current?.(true);
+          stepped.current = null;
         } else if (m.type === "info") {
           setInfo(`${m.codec} ${m.width}×${m.height}`);
         } else if (m.type === "closed") {
@@ -125,9 +129,22 @@ export const RecorderPlayer = forwardRef<
       playerPool.hold(stream.current, true);
       report("paused");
     },
-    step: (dir: 1 | -1) => {
-      if (stream.current !== null && stateRef.current === "paused") playerPool.step(stream.current, dir);
-    },
+    step: (dir: 1 | -1) =>
+      new Promise<boolean>((resolve) => {
+        if (stream.current === null || stateRef.current !== "paused") return resolve(false);
+        stepped.current?.(false);
+        // A stepped picture comes back as a frame; none means nothing is kept that way.
+        const timer = window.setTimeout(() => {
+          if (stepped.current === done) stepped.current = null;
+          resolve(false);
+        }, 600);
+        const done = (ok: boolean) => {
+          window.clearTimeout(timer);
+          resolve(ok);
+        };
+        stepped.current = done;
+        playerPool.step(stream.current, dir);
+      }),
     stop: () => {
       generation.current++;
       close();

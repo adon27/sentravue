@@ -84,6 +84,8 @@ export function hotkeyBlocked(e: KeyboardEvent): boolean {
   const tag = target?.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return true;
   if (document.querySelector('[role="dialog"]')) return true;
+  // An open context menu owns the keyboard (arrows, Escape, Delete...).
+  if (document.querySelector('[role="menu"]')) return true;
   const el = target instanceof Element ? target.closest(INTERACTIVE) : null;
   if (el) {
     if (ACTIVATE_KEYS.has(e.key)) return true;
@@ -95,7 +97,7 @@ export function hotkeyBlocked(e: KeyboardEvent): boolean {
 
 /**
  * Calls `handler` for page shortcuts. Ignored while typing, while a dialog
- * is open, behind the lock screen, and for Enter / Space (and arrow keys in
+ * or context menu is open, behind the lock screen, and for Enter / Space (and arrow keys in
  * lists, tabs and sliders) on the control that has focus.
  */
 export function useHotkeys(handler: (e: KeyboardEvent) => void, enabled = true) {

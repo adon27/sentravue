@@ -116,6 +116,25 @@ export function scheduleActive(s: TourSchedule, now: Date): boolean {
   return false;
 }
 
+/**
+ * The scheduled tour that should be running at `now`, skipping tours the
+ * operator stopped by hand during their current run.
+ */
+export function dueTour(tours: Tour[], now: Date, stoppedByHand: ReadonlySet<string>): Tour | undefined {
+  return tours.find((t) => tourHasCameras(t) && !stoppedByHand.has(t.id) && scheduleActive(t.schedule, now));
+}
+
+/**
+ * Forgets "stopped by hand" for tours whose scheduled run has ended (or that
+ * were deleted), so the schedule starts them again next time. Mutates `stoppedByHand`.
+ */
+export function releaseStopped(tours: Tour[], now: Date, stoppedByHand: Set<string>): void {
+  for (const id of [...stoppedByHand]) {
+    const t = tours.find((x) => x.id === id);
+    if (!t || !scheduleActive(t.schedule, now)) stoppedByHand.delete(id);
+  }
+}
+
 /** Validates a stored tour list; anything malformed is dropped. */
 export function parseTours(raw: unknown): Tour[] {
   if (!Array.isArray(raw)) return [];

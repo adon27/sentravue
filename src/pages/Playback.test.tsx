@@ -161,7 +161,13 @@ describe("Playback", () => {
     expect(await within(panel).findByText("Copying")).toBeTruthy();
     expect(within(panel).getByRole("progressbar", { name: "Export of Reading Hall" }).getAttribute("aria-valuenow")).toBe("25");
     await act(async () => {
-      fireEvent.click(within(panel).getByRole("button", { name: "Cancel" }));
+      fireEvent.click(within(panel).getByRole("button", { name: "Stop export of Reading Hall" }));
+    });
+    // Stopping asks first: the partial file is deleted.
+    expect(invoke.mock.calls.some((c) => c[0] === "cancel_device_export")).toBe(false);
+    expect(within(panel).getByText(/The partial file is deleted/)).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(within(panel).getByRole("button", { name: "Stop export" }));
     });
     expect(invoke).toHaveBeenCalledWith("cancel_device_export", expect.objectContaining({ id: 1 }));
   });
@@ -207,7 +213,7 @@ describe("Split: mark a clip on the timeline and download it", () => {
 
   it("marks 06:00 to 12:00 with two clicks and opens Export clip with those times", async () => {
     await renderPage();
-    fireEvent.click(screen.getByRole("button", { name: "Split" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mark clip" }));
     const bar = screen.getByRole("slider", { name: "Time of day" });
     // The bar spans the whole day: 1000 px wide from x = 0.
     bar.getBoundingClientRect = () => ({ left: 0, width: 1000, top: 0, height: 36, right: 1000, bottom: 36, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
@@ -217,7 +223,7 @@ describe("Split: mark a clip on the timeline and download it", () => {
     fireEvent.mouseUp(bar, { clientX: 500 });
     expect(screen.getByLabelText("Marked clip")).toBeTruthy();
     expect(screen.getByText(/→/).textContent).toMatch(/06:00:00.*12:00:00.*6h/);
-    fireEvent.click(screen.getByRole("button", { name: "Download clip" }));
+    fireEvent.click(screen.getByRole("button", { name: "Export clip" }));
     const dialog = screen.getByRole("dialog", { name: "Export clip from the recorder" });
     expect((within(dialog).getByLabelText("Start") as HTMLInputElement).value).toMatch(/T06:00/);
     expect((within(dialog).getByLabelText("End") as HTMLInputElement).value).toMatch(/T12:00/);
@@ -227,9 +233,9 @@ describe("Split: mark a clip on the timeline and download it", () => {
 
   it("Cancel leaves Split without opening anything", async () => {
     await renderPage();
-    fireEvent.click(screen.getByRole("button", { name: "Split" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mark clip" }));
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.getByRole("button", { name: "Split" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Mark clip" })).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "Export clip from the recorder" })).toBeNull();
   });
 });
@@ -239,7 +245,7 @@ describe("Multi-camera playback (as in SmartPSS's playback grid)", () => {
     await renderPage();
     const windows = screen.getByRole("group", { name: "Playback windows" });
     fireEvent.click(within(windows).getByRole("button", { name: "4" }));
-    expect(screen.getByRole("button", { name: "Window 1: Reading Hall" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Window 1: Reading Hall · Library NVR" })).toBeTruthy();
     expect(screen.getAllByText("Tick a camera to add it")).toHaveLength(3);
 
     // In the grid, ticking a camera adds it to the next window.
@@ -247,7 +253,7 @@ describe("Multi-camera playback (as in SmartPSS's playback grid)", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("checkbox", { name: /Stacks/ }));
     });
-    expect(await screen.findByRole("button", { name: "Window 2: Stacks" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Window 2: Stacks · Library NVR" })).toBeTruthy();
     expect(screen.getByText("Recordings could not be listed")).toBeTruthy();
 
     // Clicking the shared timeline plays every camera that has a recording then.
@@ -286,5 +292,93 @@ describe("date picker helpers", () => {
     expect(new Date(withDay(v, new Date(2026, 10, 3).getTime())).toString()).toBe(new Date(2026, 10, 3, 7, 30, 15).toString());
     expect(new Date(withTime(v, "23:05:09")).toString()).toBe(new Date(2026, 10, 16, 23, 5, 9).toString());
     expect(withTime(v, "bad")).toBe(v);
+  });
+});
+
+describe("Playback audit fixes", () => {
+  const wide = () => ({ left: 0, width: 1000, top: 0, height: 36, right: 1000, bottom: 36, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+  it("B1: ticking a camera searches the Start and End fields, and the period is shown", async () => {
+    const { presetRange, toLocalInput, periodLabel } = await import("./playback/search");
+    await renderPage();
+    // The fields now say yesterday; the last search was today.
+    fireEvent.click(screen.getByRole("button", { name: "Yesterday" }));
+    invoke.mockClear();
+    fireEvent.change(screen.getByLabelText("Search cameras"), { target: { value: "Reading" } });
+    // Untick, then tick again: a single tick searches at once.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("checkbox", { name: /Reading Hall/ }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("checkbox", { name: /Reading Hall/ }));
+    });
+    const y = presetRange("yesterday");
+    const call = invoke.mock.calls.find((c) => c[0] === "search_device_recordings" && (c[1] as { channelId: number }).channelId === 100 && String((c[1] as { from: string }).from) === toLocalInput(y.from));
+    expect(call).toBeTruthy();
+    expect(String((call![1] as { to: string }).to)).toBe(toLocalInput(y.to));
+    expect(await screen.findByText(new RegExp(periodLabel(y)))).toBeTruthy();
+  });
+
+  it("B2: marks are cleared when the camera changes, and kept when the Export dialog is cancelled", async () => {
+    await renderPage();
+    fireEvent.click(screen.getByRole("checkbox", { name: "All cameras of Library NVR" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    });
+    const tabs = await screen.findByRole("tablist", { name: "Camera to play" });
+    expect(within(tabs).getByRole("tab", { name: /Reading Hall · Library NVR/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Mark clip" }));
+    const bar = screen.getByRole("slider", { name: "Time of day" });
+    bar.getBoundingClientRect = wide;
+    fireEvent.mouseDown(bar, { clientX: 250 });
+    fireEvent.mouseUp(bar, { clientX: 250 });
+    fireEvent.mouseDown(bar, { clientX: 500 });
+    fireEvent.mouseUp(bar, { clientX: 500 });
+    // The Mark clip bar names the camera.
+    expect(screen.getByText("Reading Hall · Library NVR:")).toBeTruthy();
+    // Cancelling the Export dialog keeps the marks.
+    fireEvent.click(screen.getByRole("button", { name: "Export clip" }));
+    const dialog = screen.getByRole("dialog", { name: "Export clip from the recorder" });
+    expect(within(dialog).getByText(/Library NVR/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.getByLabelText("Marked clip")).toBeTruthy();
+    // Another camera: the marks go.
+    await act(async () => {
+      fireEvent.click(within(tabs).getByRole("tab", { name: /Stacks/ }));
+    });
+    expect(screen.queryByLabelText("Marked clip")).toBeNull();
+    expect(screen.getByRole("button", { name: "Mark clip" })).toBeTruthy();
+  });
+
+  it("Space on the focused timeline plays", async () => {
+    await renderPage();
+    const bar = screen.getByRole("slider", { name: "Time of day" });
+    bar.focus();
+    await act(async () => {
+      fireEvent.keyDown(bar, { key: " " });
+    });
+    expect(invoke.mock.calls.some((c) => c[0] === "open_device_playback")).toBe(true);
+  });
+
+  it("offers only the record types the source can tell apart, and names the filter when empty", async () => {
+    await renderPage();
+    const typeSelect = screen.getByLabelText("Record type") as HTMLSelectElement;
+    expect([...typeSelect.options].map((o) => o.value)).toEqual(["", "continuous", "manual", "event"]);
+    fireEvent.change(typeSelect, { target: { value: "manual" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    });
+    expect(await screen.findByText("No manual recordings on the recorder")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Source"), { target: { value: "local" } });
+    expect([...(screen.getByLabelText("Record type") as HTMLSelectElement).options].map((o) => o.value)).toEqual(["", "continuous", "scheduled", "manual"]);
+    // Manual is offered by both, so it stays chosen.
+    expect((screen.getByLabelText("Record type") as HTMLSelectElement).value).toBe("manual");
+  });
+
+  it("the Export dialog has no stream choice: clips are always main", async () => {
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Export clip" }));
+    const dialog = screen.getByRole("dialog", { name: "Export clip from the recorder" });
+    expect(within(dialog).queryByText(/Sub/)).toBeNull();
   });
 });

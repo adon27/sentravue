@@ -3,12 +3,12 @@
 // from Live View (Start tour), or by themselves on a schedule.
 
 import { ArrowDown, ArrowUp, CalendarClock, Plus, Route, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage } from "../services/api";
 import { useApp } from "../services/store";
 import { usePolling } from "../hooks";
 import { CameraList } from "../components/CameraList";
-import { Button, Checkbox, cx, EmptyState, Field, IconButton, Input, Notice, PageHeader, Select } from "../components/ui";
+import { Button, Checkbox, Confirm, cx, EmptyState, Field, IconButton, Input, Notice, PageHeader, Select } from "../components/ui";
 import {
   clampStay,
   DEFAULT_STAY,
@@ -40,6 +40,19 @@ export function ToursPage() {
   const [win, setWin] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  // Leaving with unsaved edits asks first (the page change is undone on Cancel).
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  useEffect(
+    () =>
+      useApp.subscribe((s, prev) => {
+        if (prev.page !== "tour" || s.page === "tour" || !dirtyRef.current || s.phase !== "ready") return;
+        if (!globalThis.confirm("Leave without saving your tour changes?")) useApp.setState({ page: "tour" });
+      }),
+    [],
+  );
 
   useEffect(() => {
     loadTours()
@@ -85,7 +98,9 @@ export function ToursPage() {
     const rest = tours.filter((t) => t.id !== tour.id);
     setTours(rest);
     setSelectedId(rest[0]?.id ?? null);
+    setWin(0);
     setDirty(true);
+    setConfirmDelete(false);
   };
 
   const window = tour?.windows[win] ?? null;
@@ -170,7 +185,7 @@ export function ToursPage() {
                     ))}
                   </Select>
                 </Field>
-                <IconButton label={`Delete ${tour.name}`} size="md" onClick={remove}>
+                <IconButton label={`Delete ${tour.name}`} size="md" onClick={() => setConfirmDelete(true)}>
                   <Trash2 size={16} />
                 </IconButton>
               </div>
@@ -202,6 +217,8 @@ export function ToursPage() {
                       <label className="flex items-center gap-1.5 text-xs text-muted">
                         Stay time for all
                         <Input
+                          // A new window or tour starts with its own value.
+                          key={`${tour.id}-${win}`}
                           aria-label="Stay time for all cameras in this window"
                           type="number"
                           className="!h-7 !w-20 shrink-0"
@@ -312,6 +329,16 @@ export function ToursPage() {
             )}
           </div>
         </div>
+      )}
+      {confirmDelete && tour && (
+        <Confirm
+          title="Delete tour"
+          message={`Delete the tour "${tour.name}"? Press Save afterwards to keep the change.`}
+          confirmLabel="Delete tour"
+          danger
+          onCancel={() => setConfirmDelete(false)}
+          onConfirm={remove}
+        />
       )}
     </div>
   );

@@ -49,7 +49,7 @@ import { CommandPalette } from "./CommandPalette";
 import { DecoderBanner } from "./DecoderBanner";
 import { PageErrorBoundary } from "./ErrorBoundary";
 import { Logo } from "./Logo";
-import { Button, cx, IconButton, MenuButton, Spinner, Status, UnavailableBadge } from "./ui";
+import { Button, cx, EmptyState, IconButton, MenuButton, Spinner, Status, UnavailableBadge } from "./ui";
 import { acceptingPushes } from "../services/liveStatus";
 
 // ---- navigation model --------------------------------------------------------
@@ -127,6 +127,26 @@ export function allowedPages(can: (p: string) => boolean): NavPage[] {
   const restricted = isRestricted(can);
   return [...pages, SETTINGS_ENTRY].filter((n) => (n.permissions.length === 0 ? !restricted : n.permissions.some(can)) && (n.alsoRequires ?? []).every(can));
 }
+
+// ---- idle lock ---------------------------------------------------------------
+
+/**
+ * Idle time does not count while a guard watches video: Live View or a Tour
+ * on screen in a visible window. Exported for tests.
+ */
+export function idleCounts(page: PageId, windowVisible: boolean): boolean {
+  return !(windowVisible && (page === "live" || page === "tour"));
+}
+
+/** Idle-lock limit in seconds: the live setting if loaded, else the one given at sign-in. Exported for tests. */
+export function idleLimitSeconds(settings: Record<string, string>, signInSeconds: number): number {
+  const raw = settings["session.idle_lock_minutes"];
+  const minutes = Number(raw);
+  return raw !== undefined && raw.trim() !== "" && Number.isFinite(minutes) && minutes >= 0 ? minutes * 60 : signInSeconds;
+}
+
+/** How often the backend is told the user is still there while video is watched. */
+const KEEP_ALIVE_MS = 60_000;
 
 // ---- small pieces ------------------------------------------------------------
 
@@ -345,13 +365,19 @@ const SHORTCUTS: Array<[string, string]> = [
   ["Ctrl+K", "Search cameras, recorders and pages"],
   ["Ctrl+L", "Lock the session"],
   ["1 – 7", "Live View: grid of 1, 4, 9, 16, 25, 36 or 64"],
-  ["F", "Live View: full screen"],
+  ["← → ↑ ↓", "Live View: move between tiles (when enlarged: previous / next camera)"],
+  ["Enter", "Live View: enlarge / restore the selected tile"],
+  ["Delete", "Live View: remove the camera from the tile (Undo in the message)"],
+  ["F / F11", "Live View: full screen"],
+  ["Shift+F10 / Menu key", "Live View: tile menu"],
+  ["Enter on a recorder", "Live View: open all its cameras"],
   ["S", "Live View: snapshot of the selected camera"],
   ["I", "Live View: camera information overlay"],
-  ["Esc", "Leave full screen, close a dialog or panel"],
+  ["Esc", "Leave full screen, close a dialog or menu"],
   ["Space", "Playback: play / pause"],
   [", / .", "Playback: previous / next frame"],
   ["Shift+← / →", "Playback: back / forward 10 seconds"],
+  ["← / →", "Playback timeline: back / forward 1 minute"],
 ];
 
 function HelpButton() {
@@ -362,9 +388,9 @@ function HelpButton() {
       <IconButton label="Help and keyboard shortcuts" size="md" active={open} aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen((o) => !o)}>
         <CircleHelp size={19} />
       </IconButton>
-      <Popover label="Help" open={open} onClose={() => setOpen(false)} width={400}>
+      <Popover label="Help" open={open} onClose={() => setOpen(false)} width={460}>
         <h2 className="mb-2 px-1 text-[15px] font-medium">Keyboard shortcuts</h2>
-        <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1.5 px-1 text-[13px]">
+        <dl className="grid grid-cols-[150px_1fr] gap-x-3 gap-y-1.5 px-1 text-[13px]">
           {SHORTCUTS.map(([k, v]) => (
             <div key={k} className="contents">
               <dt>
@@ -580,6 +606,8 @@ export function Shell({ locked }: { locked: boolean }) {
     refreshCounts.current = refresh;
     void refresh();
     const unlisten = listen<VmsEvent>("vms://event", (ev) => {
+      // Counted for the lock screen ("N critical alerts while locked").
+      if (ev.payload.severity === "critical" && useApp.getState().phase === "locked") useApp.setState((s) => ({ alertsWhileLocked: s.alertsWhileLocked + 1 }));
       if (!acceptingPushes()) return;
       void refresh();
       setEventTick((n) => n + 1);
@@ -618,17 +646,38 @@ export function Shell({ locked }: { locked: boolean }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [locked, lock, session?.must_change_password]);
 
+  // Counts are read again after unlocking (they are not read while locked).
+  const wasLocked = useRef(locked);
+  useEffect(() => {
+    if (wasLocked.current && !locked) void refreshCounts.current();
+    wasLocked.current = locked;
+  }, [locked]);
+
   // Idle locking. The backend enforces the same limit; this makes the
-  // lock screen appear without waiting for the next request.
-  const idleSeconds = session?.idle_lock_seconds ?? 0;
+  // lock screen appear without waiting for the next request. While Live
+  // View or a Tour is on screen, idle time does not count, and the backend
+  // is told every minute that the user is still there.
+  const idleSeconds = useApp((s) => idleLimitSeconds(s.settings, s.session?.idle_lock_seconds ?? 0));
+  const currentRef = useRef<PageId>(page);
   useEffect(() => {
     if (locked || idleSeconds <= 0) return;
     let last = Date.now();
+    let lastKeepAlive = 0;
     const touch = () => (last = Date.now());
     const events = ["mousemove", "mousedown", "keydown", "wheel"] as const;
     events.forEach((e) => window.addEventListener(e, touch, { passive: true }));
     const timer = window.setInterval(() => {
-      if (Date.now() - last >= idleSeconds * 1000) void lock();
+      const now = Date.now();
+      if (!idleCounts(currentRef.current, document.visibilityState === "visible")) {
+        last = now;
+        if (now - lastKeepAlive >= KEEP_ALIVE_MS) {
+          lastKeepAlive = now;
+          // Any signed-in request counts as activity for the backend.
+          void api.getSettings().catch(() => undefined);
+        }
+        return;
+      }
+      if (now - last >= idleSeconds * 1000) void lock();
     }, 5000);
     return () => {
       events.forEach((e) => window.removeEventListener(e, touch));
@@ -639,6 +688,7 @@ export function Shell({ locked }: { locked: boolean }) {
   if (!session) return null;
   const pages = allowedPages(can);
   const current: PageId = pages.some((n) => n.id === page) ? page : (pages[0]?.id ?? "dashboard");
+  currentRef.current = current;
 
   // While the backend requires a new password, the dialog is the only thing
   // that can be used: the rest of the window is inert (audit FE-09 / backend).
@@ -663,6 +713,9 @@ export function Shell({ locked }: { locked: boolean }) {
         <main className="flex min-w-0 flex-1 flex-col bg-bg">
           {/* Only the current page is mounted; leaving Live View releases
               its streams. */}
+          {pages.length === 0 ? (
+            <EmptyState title="No modules assigned – ask an administrator" />
+          ) : (
           <PageErrorBoundary key={current} page={current}>
             {current === "dashboard" && <DashboardPage eventTick={eventTick} />}
             {current === "live" && <LiveViewPage paused={locked} />}
@@ -675,6 +728,7 @@ export function Shell({ locked }: { locked: boolean }) {
             {current === "logs" && <LogsPage />}
             {current === "settings" && <SettingsPage />}
           </PageErrorBoundary>
+          )}
         </main>
       </div>
 

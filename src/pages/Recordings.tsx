@@ -1,7 +1,7 @@
 // Local recording: per-camera schedules, manual recording, recorded files.
 
 import { CalendarClock, Circle, Copy, Pencil, Plus, RefreshCw, ShieldCheck, Square, Trash2, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   api,
   type ActiveRecording,
@@ -101,6 +101,8 @@ function ScheduleEditor({
     if (week.every((d) => d.length === 0)) return "Add at least one time range.";
     for (const [i, day] of week.entries()) {
       for (const [s, e] of day) if (s >= e) return `${DAYS[i]}: each range must start before it ends.`;
+      const sorted = [...day].sort((a, b) => a[0] - b[0]);
+      for (let j = 1; j < sorted.length; j++) if (sorted[j][0] < sorted[j - 1][1]) return `${DAYS[i]}: two ranges overlap.`;
     }
     return null;
   }, [mode, week]);
@@ -250,7 +252,7 @@ export function SchedulesTab() {
       {status.data && !status.data.storage_ready && (
         <div className="border-b border-line p-3">
           <Notice tone="warn">
-            Recording is not possible: {status.data.storage_message || "no usable storage location"}. An administrator can add one on the Storage page.
+            Recording is not possible: {status.data.storage_message || "no usable storage location"}. An administrator can add one in Settings › Storage.
           </Notice>
         </div>
       )}
@@ -342,6 +344,9 @@ export function SchedulesTab() {
 
 // ---- files tab -----------------------------------------------------------------
 
+/** Recordings named in the delete confirmation; more are counted. */
+const MAX_LISTED = 12;
+
 export function FilesTab() {
   const channels = usePolling(() => api.recordingChannels(), 60_000);
   const [channel, setChannel] = useState("");
@@ -356,6 +361,11 @@ export function FilesTab() {
   );
   const rows = files.data ?? [];
   const finished = rows.filter((r) => r.status !== "recording");
+  // A ticked file belongs to the camera and day shown: changing either clears
+  // the ticks, and only rows on screen can be deleted (never hidden ones).
+  useEffect(() => setSelected(new Set()), [channel, day]);
+  const chosen = finished.filter((r) => selected.has(r.id));
+  const recorderOf = new Map((channels.data ?? []).map((c) => [c.id, c.device_name]));
 
   const verify = async (r: Recording) => {
     const v = await attempt(() => api.verifyRecording(r.id));
@@ -367,7 +377,7 @@ export function FilesTab() {
 
   const remove = async () => {
     setBusy(true);
-    const n = await attempt(() => api.deleteRecordings([...selected]));
+    const n = await attempt(() => api.deleteRecordings(chosen.map((r) => r.id)));
     setBusy(false);
     setConfirm(false);
     if (n !== undefined) {
@@ -404,8 +414,8 @@ export function FilesTab() {
         <span className="text-xs text-muted tabular">
           {rows.length} file(s) · {formatBytes(rows.reduce((t, r) => t + r.size_bytes, 0))}
         </span>
-        <Button size="sm" variant="danger" icon={<Trash2 size={12} />} disabled={selected.size === 0} onClick={() => setConfirm(true)}>
-          Delete {selected.size > 0 ? selected.size : ""}
+        <Button size="sm" variant="danger" icon={<Trash2 size={12} />} disabled={chosen.length === 0} onClick={() => setConfirm(true)}>
+          Delete {chosen.length > 0 ? chosen.length : ""}
         </Button>
         <IconButton label="Refresh" onClick={() => void files.reload()}>
           <RefreshCw size={15} />
@@ -434,7 +444,7 @@ export function FilesTab() {
               <Th>Camera</Th>
               <Th>Length</Th>
               <Th>Size</Th>
-              <Th>Started by</Th>
+              <Th>Trigger</Th>
               <Th>Status</Th>
               <Th />
             </tr>
@@ -472,7 +482,7 @@ export function FilesTab() {
           </tbody>
         </Table>
       )}
-      {confirm && (
+      {confirm && chosen.length > 0 && (
         <Confirm
           title="Delete recordings"
           danger
@@ -480,7 +490,22 @@ export function FilesTab() {
           confirmLabel="Delete permanently"
           onCancel={() => setConfirm(false)}
           onConfirm={() => void remove()}
-          message={`Permanently delete ${selected.size} recording(s)? The video files are removed from storage and cannot be recovered. The deletion is recorded in the audit log.`}
+          message={
+            <>
+              <p>
+                Permanently delete {chosen.length} recording(s)? The video files are removed from storage and cannot be recovered. The deletion is recorded in the audit log.
+              </p>
+              <ul aria-label="Recordings to delete" className="mt-2 max-h-40 overflow-auto text-[12.5px]">
+                {chosen.slice(0, MAX_LISTED).map((r) => (
+                  <li key={r.id} className="tabular">
+                    {formatDateTime(r.started_at)} · {r.channel_name ?? "Deleted camera"}
+                    {r.channel_id !== null && recorderOf.get(r.channel_id) ? ` · ${recorderOf.get(r.channel_id)}` : ""}
+                  </li>
+                ))}
+                {chosen.length > MAX_LISTED && <li className="text-muted">and {chosen.length - MAX_LISTED} more</li>}
+              </ul>
+            </>
+          }
         />
       )}
     </>

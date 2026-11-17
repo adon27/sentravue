@@ -6,7 +6,7 @@ import { api, errorMessage } from "../services/api";
 import { useApp } from "../services/store";
 import { Button, Field, Input, Modal, Notice } from "./ui";
 
-export function RenameCameraDialog({ id, name, onDone, onClose }: { id: number; name: string; onDone: () => void; onClose: () => void }) {
+export function RenameCameraDialog({ id, name, recorder, onDone, onClose }: { id: number; name: string; recorder?: string; onDone: () => void; onClose: () => void }) {
   const [value, setValue] = useState(name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -14,7 +14,8 @@ export function RenameCameraDialog({ id, name, onDone, onClose }: { id: number; 
   const valid = trimmed.length > 0 && trimmed.length <= 63 && trimmed !== name;
 
   const save = async () => {
-    if (!valid) return;
+    // Enter and the button can both fire before the first save ends.
+    if (busy || !valid) return;
     setBusy(true);
     setError(null);
     try {
@@ -33,7 +34,7 @@ export function RenameCameraDialog({ id, name, onDone, onClose }: { id: number; 
 
   return (
     <Modal
-      title="Rename camera"
+      title={recorder ? `Rename ${name} (${recorder})` : `Rename ${name}`}
       onClose={onClose}
       width={420}
       footer={

@@ -10,6 +10,7 @@ import { cx, StatusDot, statusTone } from "../../components/ui";
 import { playerPool } from "./pool";
 import { useDigitalZoom } from "./zoom";
 import { useAspect, type AspectMode } from "./aspect";
+import { plainStreamError } from "./messages";
 import type { FromWorker, HardwarePreference } from "./player.worker";
 
 export interface TileHandle {
@@ -231,7 +232,11 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
             {state === "stopped" && "Stream stopped"}
             {state === "idle" && "Waiting for the camera"}
           </div>
-          {message && <div className="line-clamp-3 max-w-[90%] text-[11px] text-muted">{message}</div>}
+          {message && (
+            <div className="line-clamp-3 max-w-[90%] text-[11px] text-muted" title={message}>
+              {plainStreamError(message)}
+            </div>
+          )}
           {(state === "error" || state === "auth_failed" || state === "stopped" || state === "reconnecting") && (
             <button
               type="button"
@@ -243,12 +248,17 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
           )}
         </div>
       )}
+      {state === "paused" && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+          <span className="rounded bg-black/60 px-2 py-0.5 text-[11px] font-medium text-white/85">Paused</span>
+        </div>
+      )}
       <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-1.5 bg-gradient-to-b from-black/70 to-transparent px-2 py-1">
         <StatusDot tone={tone} />
         <span className="truncate text-[11px] font-medium text-white drop-shadow">{name}</span>
         {showInfo && live && (
           <span className={cx("tabular ml-auto shrink-0 text-[10px] text-white/80")}>
-            {info.codec} {info.width}x{info.height} {fps.toFixed(0)} fps {profile}
+            {info.codec} {info.width}x{info.height} {fps.toFixed(0)} fps {profile === "main" ? "High" : "Low"}
           </span>
         )}
       </div>
