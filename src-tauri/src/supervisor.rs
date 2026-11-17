@@ -38,6 +38,14 @@ const CONCURRENCY: usize = 16;
 const BACKOFF_BASE: Duration = Duration::from_secs(5);
 const BACKOFF_MAX: Duration = Duration::from_secs(300);
 const SKEW_WARN_SECS: i64 = 30;
+/// A device paused after a rejected login gets one more try after this
+/// long. Longer than a Dahua lockout (about 30 min), so a password that was
+/// rejected only because someone else locked the account recovers by
+/// itself, while a wrong password costs one attempt per period at most.
+pub const AUTH_RETRY_AFTER: Duration = Duration::from_secs(35 * 60);
+/// How often an online device that still has no channels tries the channel
+/// import again.
+pub const CHANNEL_IMPORT_RETRY: Duration = Duration::from_secs(10 * 60);
 
 /// What the supervisor remembers about one device between passes.
 #[derive(Debug, Clone, Default)]
@@ -45,8 +53,14 @@ pub struct DeviceState {
     next_due: Option<Instant>,
     failures: u32,
     /// Set after rejected credentials: the device's `updated_at` at that
-    /// time. Checks resume once the settings change.
+    /// time. Checks resume once the settings change, or after
+    /// [`AUTH_RETRY_AFTER`].
     paused_for: Option<String>,
+    /// When logins were paused (or last retried while paused).
+    paused_at: Option<Instant>,
+    /// Earliest time for the next automatic channel import of an online
+    /// device that has none.
+    import_retry_at: Option<Instant>,
 }
 
 /// Supervisor memory for all devices.
@@ -98,7 +112,7 @@ pub fn backoff(failures: u32) -> Duration {
 fn is_due(state: Option<&DeviceState>, device: &Device, now: Instant) -> bool {
     let Some(s) = state else { return true };
     if s.paused_for.as_deref() == Some(device.updated_at.as_str()) && device.status == "auth_failed" {
-        return false;
+        return s.paused_at.is_some_and(|t| now.saturating_duration_since(t) >= AUTH_RETRY_AFTER);
     }
     s.next_due.is_none_or(|t| t <= now)
 }
@@ -239,12 +253,17 @@ pub async fn pass(core: &Arc<Core>, states: &mut States) -> AppResult<usize> {
         let state = states.entry(d.id).or_default();
         let now = Instant::now();
         match outcome.status {
-            "online" => *state = DeviceState { next_due: Some(now + interval), failures: 0, paused_for: None },
+            "online" => {
+                let import_retry_at = state.import_retry_at;
+                *state = DeviceState { next_due: Some(now + interval), import_retry_at, ..Default::default() };
+                retry_channel_import(core, &d, state, now);
+            }
             "auth_failed" if drivers::supports(&d.driver) => {
                 state.failures += 1;
                 // Read back: the settings may have changed during the check.
                 let current = repo::get_device(&core.db, d.id).await.map(|x| x.updated_at).unwrap_or(d.updated_at);
                 state.paused_for = Some(current);
+                state.paused_at = Some(now);
                 state.next_due = Some(now + interval);
             }
             _ => {
@@ -254,6 +273,31 @@ pub async fn pass(core: &Arc<Core>, states: &mut States) -> AppResult<usize> {
         }
     }
     Ok(checked)
+}
+
+/// An online device with no channels imports them again, at most every
+/// [`CHANNEL_IMPORT_RETRY`]. `apply` imports on the change to online; this
+/// covers a device that was already stored as online when the application
+/// started, and an import that failed. (On 17 Nov 2026 five recorders sat
+/// online with 0 channels until someone pressed "Re-read channels".)
+fn retry_channel_import(core: &Arc<Core>, d: &Device, state: &mut DeviceState, now: Instant) {
+    if d.channel_count > 0 || !crate::api::devices::imports_channels(&d.driver) {
+        state.import_retry_at = None;
+        return;
+    }
+    match state.import_retry_at {
+        Some(t) if t > now => {}
+        // Just came online: `apply` has started an import already.
+        None if d.status != "online" => state.import_retry_at = Some(now + CHANNEL_IMPORT_RETRY),
+        _ => {
+            state.import_retry_at = Some(now + CHANNEL_IMPORT_RETRY);
+            tracing::info!(device_id = d.id, host = %d.host, "online without channels; importing channels");
+            let (core, id) = (core.clone(), d.id);
+            tokio::spawn(async move {
+                let _ = crate::api::devices::import_from_device(&core, id).await;
+            });
+        }
+    }
 }
 
 /// Runs the supervisor for the life of the application.
@@ -390,6 +434,64 @@ mod tests {
         input.password = Some("pw-2".into());
         repo::update_device(&core.db, d.id, input).await.unwrap();
         assert_eq!(pass(&core, &mut states).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn paused_device_gets_one_retry_after_a_lockout_period() {
+        let (core, _dir) = core().await;
+        let (port, hits) = testserver::start_counted(vec![], Some("reject")).await;
+        let d = repo::create_device(&core.db, dahua(port)).await.unwrap();
+        let mut states = States::new();
+        pass(&core, &mut states).await.unwrap();
+        assert_eq!(repo::get_device(&core.db, d.id).await.unwrap().status, "auth_failed");
+
+        // Still inside the lockout period: nothing is sent.
+        states.get_mut(&d.id).unwrap().next_due = Some(Instant::now());
+        assert_eq!(pass(&core, &mut states).await.unwrap(), 0);
+
+        // After the period, exactly one more check, which pauses again.
+        let long_ago = Instant::now().checked_sub(AUTH_RETRY_AFTER + Duration::from_secs(60)).unwrap();
+        states.get_mut(&d.id).unwrap().paused_at = Some(long_ago);
+        let before = hits.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(pass(&core, &mut states).await.unwrap(), 1);
+        assert!(hits.load(std::sync::atomic::Ordering::SeqCst) > before, "the retry reached the device");
+        assert_eq!(pass(&core, &mut states).await.unwrap(), 0, "paused again for another period");
+    }
+
+    #[tokio::test]
+    async fn device_already_online_without_channels_imports_them() {
+        let (core, _dir) = core().await;
+        let routes = vec![
+            ("/cgi-bin/global.cgi?action=getCurrentTime", 200, "result=2026-11-17 10:50:39\r\n"),
+            ("/cgi-bin/magicBox.cgi?action=getDeviceType", 200, "type=DH-XVR5108HS\r\n"),
+            ("/cgi-bin/magicBox.cgi?action=getDeviceClass", 200, "class=HCVR\r\n"),
+            (
+                "/cgi-bin/configManager.cgi?action=getConfig&name=ChannelTitle",
+                200,
+                "table.ChannelTitle[0].Name=CB IV Hall Front Area\r\ntable.ChannelTitle[1].Name=CB IV Hall\r\n",
+            ),
+        ];
+        let port = testserver::start(routes, Some("Login to 9Z0000SIMA00002")).await;
+        // Imported from SmartPSS, so stored as "nvr" until the device says otherwise.
+        let mut input = dahua(port);
+        input.kind = "nvr".into();
+        let d = repo::create_device(&core.db, input).await.unwrap();
+        // As after a restart: stored online, no channels (.70 on 17 Nov).
+        repo::set_device_status(&core.db, d.id, "online", "").await.unwrap();
+        let mut states = States::new();
+        pass(&core, &mut states).await.unwrap();
+        let mut channels = Vec::new();
+        for _ in 0..100 {
+            channels = repo::list_channels(&core.db, Some(d.id)).await.unwrap();
+            if !channels.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(channels.len(), 2, "channels imported without a status change");
+        assert!(states[&d.id].import_retry_at.is_some(), "the next attempt is rate-limited");
+        let dev = repo::get_device(&core.db, d.id).await.unwrap();
+        assert_eq!(dev.kind, "hybrid_dvr", "class=HCVR sets the kind (F1)");
     }
 
     #[tokio::test]
