@@ -514,6 +514,7 @@ async fn open_media(
         ),
     )
     .await?;
+    tracing::debug!(channel = target.channel, answer = ?kv, "private-protocol monitor answer");
     if let Some(f) = fault(&kv) {
         return Err(RtspError::Connection(format!("private protocol: video refused ({f})")));
     }
@@ -632,6 +633,7 @@ pub async fn run(
     let mut parser = DhavParser::default();
     let mut video = Assembler::default();
     let mut frames = Vec::new();
+    let mut packets = 0u32;
     let mut announced = false;
     let result = loop {
         let packet = tokio::select! {
@@ -643,6 +645,15 @@ pub async fn run(
             Ok(Err(e)) => break Err(io_error("receiving video", e)),
             Ok(Ok(p)) => p,
         };
+        if packets < 8 {
+            packets += 1;
+            tracing::debug!(
+                cmd = format!("0x{:02x}", p.cmd()),
+                len = p.body.len(),
+                head = %hex::encode(&p.body[..p.body.len().min(16)]),
+                "private-protocol media packet"
+            );
+        }
         if p.cmd() != CMD_LIVE_DATA || p.body.is_empty() {
             continue;
         }
