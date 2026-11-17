@@ -55,8 +55,15 @@ pub async fn identity(http: &DeviceHttp) -> AppResult<DeviceIdentity> {
     let model = get("getDeviceType").await?.remove("type").unwrap_or_default();
     let firmware = get("getSoftwareVersion").await.ok().and_then(|mut m| m.remove("version")).unwrap_or_default();
     let serial_number = get("getSerialNo").await.ok().and_then(|mut m| m.remove("sn")).unwrap_or_default();
-    let device_class = get("getDeviceClass").await.ok().and_then(|mut m| m.remove("type")).unwrap_or_default();
+    let device_class = get("getDeviceClass").await.ok().map(parse_device_class).unwrap_or_default();
     Ok(DeviceIdentity { manufacturer: "Dahua".into(), model, firmware, serial_number, device_class })
+}
+
+/// Device class from `getDeviceClass`. The CGI answers `class=HCVR` (seen on
+/// site, 17 Nov 2026, firmware 3.210); `type` is the key of the RPC2 JSON
+/// form and is kept as a fallback.
+pub fn parse_device_class(mut kv: BTreeMap<String, String>) -> String {
+    kv.remove("class").or_else(|| kv.remove("type")).unwrap_or_default()
 }
 
 /// Channels from `ChannelTitle`, sorted by number.
@@ -488,6 +495,14 @@ mod tests {
     }
 
     #[test]
+    fn device_class_reads_class_then_type() {
+        assert_eq!(parse_device_class(parse_kv("class=HCVR\r\n")), "HCVR");
+        assert_eq!(parse_device_class(parse_kv("type=NVR\r\n")), "NVR");
+        assert_eq!(parse_device_class(parse_kv("class=XVR\r\ntype=other\r\n")), "XVR");
+        assert_eq!(parse_device_class(parse_kv("Error\r\n")), "");
+    }
+
+    #[test]
     fn time_reply_is_parsed() {
         let t = parse_time(&parse_kv("result=2026-11-16 18:14:28\r\n")).unwrap();
         assert_eq!(t.to_string(), "2026-11-16 18:14:28");
@@ -505,7 +520,7 @@ mod tests {
                     "version=4.000.001E002.1,build:2019-04-01\r\n",
                 ),
                 ("/cgi-bin/magicBox.cgi?action=getSerialNo", 200, "sn=9Z0000SIMA00001\r\n"),
-                ("/cgi-bin/magicBox.cgi?action=getDeviceClass", 200, "type=HCVR\r\n"),
+                ("/cgi-bin/magicBox.cgi?action=getDeviceClass", 200, "class=HCVR\r\n"),
                 ("/cgi-bin/configManager.cgi?action=getConfig&name=ChannelTitle", 200, TITLES),
                 ("/cgi-bin/global.cgi?action=getCurrentTime", 200, "result=2026-11-16 18:14:28\r\n"),
             ],

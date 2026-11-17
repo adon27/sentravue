@@ -167,6 +167,26 @@ fn finish(mut p: Parsed) -> AppResult<Parsed> {
     Ok(p)
 }
 
+/// Device kind from a Dahua model name (`magicBox getDeviceType`), for when
+/// the device class is missing or unknown. "DH-XVR5108HS" and "DH-XVR4B16"
+/// are hybrid DVRs; "DHI-NVR4216-4KS2/L" and "NVR4X-4KS2" are NVRs.
+pub fn dahua_kind_from_model(model: &str) -> Option<&'static str> {
+    let m = model.trim().to_ascii_uppercase();
+    if m.is_empty() {
+        None
+    } else if m.contains("XVR") || m.contains("HCVR") {
+        Some("hybrid_dvr")
+    } else if m.contains("NVR") && !m.contains("PC-NVR") && !m.contains("PCNVR") {
+        Some("nvr")
+    } else if m.starts_with("DH-IPC") || m.starts_with("IPC") || m.starts_with("DH-SD") || m.starts_with("SD") {
+        Some("ip_camera")
+    } else if m.contains("DVR") {
+        Some("dvr")
+    } else {
+        None
+    }
+}
+
 /// Device kind from a Dahua device class (`magicBox getDeviceClass`).
 pub fn dahua_kind(class: &str) -> Option<&'static str> {
     let c = class.trim().to_ascii_uppercase();
@@ -241,6 +261,16 @@ mod tests {
         assert_eq!(dahua_kind("DVR"), Some("dvr"));
         assert_eq!(dahua_kind("IPC"), Some("ip_camera"));
         assert_eq!(dahua_kind(""), None);
+        // Models seen on site, 17 Nov 2026.
+        assert_eq!(dahua_kind_from_model("DH-XVR5108HS"), Some("hybrid_dvr"));
+        assert_eq!(dahua_kind_from_model("DH-XVR4B16"), Some("hybrid_dvr"));
+        assert_eq!(dahua_kind_from_model("XVR"), Some("hybrid_dvr"));
+        assert_eq!(dahua_kind_from_model("HCVR"), Some("hybrid_dvr"));
+        assert_eq!(dahua_kind_from_model("DHI-NVR4216-4KS2/L"), Some("nvr"));
+        assert_eq!(dahua_kind_from_model("NVR4X-4KS2"), Some("nvr"));
+        assert_eq!(dahua_kind_from_model("PC-NVR-V3.0"), None);
+        assert_eq!(dahua_kind_from_model("DH-IPC-HFW2431S"), Some("ip_camera"));
+        assert_eq!(dahua_kind_from_model(""), None);
     }
 
     /// Reads the real exports in AD-ASSETS when present (they are not in

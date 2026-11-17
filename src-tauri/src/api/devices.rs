@@ -111,7 +111,8 @@ async fn read_device(core: &Core, d: &Device) -> AppResult<(SyncResult, &'static
                 repo::set_device_clock(&core.db, d.id, report.clock_skew_secs).await?;
                 // Hikvision's deviceType is unreliable on these DVRs; Dahua's class is not.
                 if d.driver == "dahua" {
-                    if let Some(kind) = crate::devices::vendor_import::dahua_kind(&id.device_class) {
+                    use crate::devices::vendor_import::{dahua_kind, dahua_kind_from_model};
+                    if let Some(kind) = dahua_kind(&id.device_class).or_else(|| dahua_kind_from_model(&id.model)) {
                         repo::set_device_kind(&core.db, d.id, kind).await?;
                     }
                 }
