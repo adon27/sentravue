@@ -105,6 +105,19 @@ describe("Playback", () => {
     expect((screen.getByRole("button", { name: "Play (Space)" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("plays full screen and leaves it with Esc", async () => {
+    await renderPage();
+    // Page shortcuts work once signed in.
+    act(() => useApp.setState({ phase: "ready" }));
+    expect(screen.queryByRole("button", { name: /Exit full screen/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Full screen (F)" }));
+    expect(screen.getByRole("button", { name: /Exit full screen/ })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("button", { name: /Exit full screen/ })).toBeNull();
+    fireEvent.keyDown(window, { key: "f" });
+    expect(screen.getByRole("button", { name: /Exit full screen/ })).toBeTruthy();
+  });
+
   it("validates the period before searching", async () => {
     await renderPage();
     fireEvent.click(screen.getByRole("button", { name: /^End:/ }));

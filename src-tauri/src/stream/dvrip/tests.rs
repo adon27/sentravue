@@ -516,6 +516,54 @@ async fn engine_falls_back_from_rtsp_404_to_the_private_protocol() {
     assert_eq!(fake.seen.logins.load(Ordering::SeqCst), 1);
 }
 
+/// .63 on site: the recorder refuses the RTSP sign-in but accepts the same
+/// user name and password on 37777 (where SmartPSS plays it). The channel
+/// plays over 37777 after one login there, and uses it first from then on.
+#[tokio::test]
+async fn engine_falls_back_when_rtsp_refuses_the_credentials() {
+    use crate::stream::manager::{EngineConfig, StreamManager};
+    use crate::stream::session::Resolver;
+    use crate::stream::types::{Packet, RtspTransport, SessionState, StreamKey, StreamProfile, StreamSource};
+
+    let rtsp = camsim::rtsp::start("127.0.0.1", 0, camsim::rtsp::RtspConfig::default()).await.unwrap();
+    // RTSP wants a different password than the one stored.
+    rtsp.controls.set_credentials(Some((USER, "rtsp-only-password")));
+    let fake = fake_recorder(FakeConfig::default()).await;
+    let (rtsp_port, dvrip_port) = (rtsp.port, fake.port);
+    let resolver: Resolver = Arc::new(move |key: StreamKey| {
+        Box::pin(async move {
+            Ok(StreamSource {
+                url: format!("rtsp://127.0.0.1:{rtsp_port}/ch1/main"),
+                username: USER.into(),
+                password: PASS.into(),
+                transport: RtspTransport::Tcp,
+                scale: None,
+                no_rate_control: false,
+                dvrip: Some(target(dvrip_port, 1, key.profile == StreamProfile::Sub)),
+            })
+        })
+    });
+    let m = StreamManager::new(EngineConfig::default(), resolver);
+    let mut sub = m.subscribe(StreamKey { channel_id: 63, profile: StreamProfile::Main, playback: 0 });
+    let mut states = Vec::new();
+    let mut frames = 0;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while frames < 5 {
+            match sub.next().await {
+                Some(Packet::State(s)) => states.push(s),
+                Some(Packet::Frame(_)) => frames += 1,
+                Some(Packet::Config(_)) => {}
+                None => panic!("subscription ended"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no video through the fallback; states: {states:?}"));
+    assert!(states.contains(&SessionState::Live), "{states:?}");
+    assert!(!states.contains(&SessionState::AuthFailed), "viewers do not see the RTSP refusal: {states:?}");
+    assert_eq!(fake.seen.logins.load(Ordering::SeqCst), 1, "one login on 37777");
+}
+
 /// An empty recorder channel accepts the request and sends nothing: that
 /// is a time-out (which pauses the private protocol for the channel), not a
 /// refusal.

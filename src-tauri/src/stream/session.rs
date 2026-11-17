@@ -289,6 +289,13 @@ pub fn wants_dvrip(result: &Result<(), RtspError>, consecutive_timeouts: u32) ->
     match result {
         Err(RtspError::Timeout(_)) => consecutive_timeouts >= DVRIP_AFTER_TIMEOUTS,
         Err(e @ RtspError::Connection(_)) => e.to_string().ends_with("(404)"),
+        // Some older Dahua firmware (.63 on site) refuses RTSP sign-in with
+        // the same user name and password it accepts on its web page and on
+        // 37777, where SmartPSS plays it. One try over 37777: logins there
+        // are one at a time per recorder, and a refusal there stops every
+        // channel of the recorder (DvripState::blocked), so this cannot turn
+        // into a burst of failed logins.
+        Err(RtspError::Auth) => true,
         _ => false,
     }
 }
@@ -534,7 +541,7 @@ mod tests {
         let timeout = Err(RtspError::Timeout("while connecting".into()));
         assert!(!wants_dvrip(&timeout, 1), "one time-out may be a passing network problem");
         assert!(wants_dvrip(&timeout, DVRIP_AFTER_TIMEOUTS));
-        assert!(!wants_dvrip(&Err(RtspError::Auth), 9), "rejected credentials are never tried again elsewhere");
+        assert!(wants_dvrip(&Err(RtspError::Auth), 0), "an RTSP-only refusal gets one try on 37777");
         assert!(!wants_dvrip(&Err(RtspError::Connection("connection refused".into())), 9));
         assert!(!wants_dvrip(&Ok(()), 9));
     }

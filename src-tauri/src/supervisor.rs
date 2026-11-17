@@ -133,22 +133,32 @@ fn is_due(state: Option<&DeviceState>, device: &Device, now: Instant) -> bool {
 pub const BASIC_SIGNED_IN_EVERY: Duration = Duration::from_secs(15 * 60);
 
 /// When each device last had a signed-in check (process lifetime).
-static SIGNED_IN_AT: std::sync::Mutex<Option<HashMap<i64, Instant>>> = std::sync::Mutex::new(None);
+static SIGNED_IN_AT: std::sync::Mutex<Option<HashMap<String, Instant>>> = std::sync::Mutex::new(None);
 
-fn signed_in_check_due(device_id: i64, now: Instant) -> bool {
+/// Key of a device in [`SIGNED_IN_AT`]: id and address, so a recorder moved
+/// to a new address is checked as new.
+fn signed_in_key(d: &Device) -> String {
+    format!("{}@{}:{}", d.id, d.host, d.http_port)
+}
+
+fn signed_in_check_due(device: &Device, now: Instant) -> bool {
     let map = SIGNED_IN_AT.lock().unwrap_or_else(|e| e.into_inner());
     map.as_ref()
-        .and_then(|m| m.get(&device_id))
+        .and_then(|m| m.get(&signed_in_key(device)))
         .is_none_or(|t| now.saturating_duration_since(*t) >= BASIC_SIGNED_IN_EVERY)
 }
 
 /// When the device last had a signed-in check (any driver that signs in).
-fn last_signed_in(device_id: i64) -> Option<Instant> {
-    SIGNED_IN_AT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&device_id).copied())
+fn last_signed_in(device: &Device) -> Option<Instant> {
+    SIGNED_IN_AT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&signed_in_key(device)).copied())
 }
 
-fn note_signed_in_check(device_id: i64, now: Instant) {
-    SIGNED_IN_AT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(device_id, now);
+fn note_signed_in_check(device: &Device, now: Instant) {
+    SIGNED_IN_AT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(signed_in_key(device), now);
 }
 
 /// Checks one device without changing anything.
@@ -165,7 +175,7 @@ pub async fn check(core: &Core, device: &Device) -> Outcome {
         // recorder that recovers is confirmed with a real sign-in.
         if drivers::http::offers_only_basic(&creds)
             && device.status == "online"
-            && !signed_in_check_due(device.id, Instant::now())
+            && !signed_in_check_due(device, Instant::now())
         {
             return if probe_reachable(&device.host, device.http_port as u16).await {
                 Outcome { status: "online", detail: device.status_detail.clone(), skew: None }
@@ -174,7 +184,7 @@ pub async fn check(core: &Core, device: &Device) -> Outcome {
             };
         }
         let result = drivers::check(&creds).await;
-        note_signed_in_check(device.id, Instant::now());
+        note_signed_in_check(device, Instant::now());
         return match result {
             Ok(skew) => Outcome::online(skew),
             Err(e) => outcome_for_error(&e),
@@ -328,7 +338,7 @@ pub async fn pass(core: &Arc<Core>, states: &mut States) -> AppResult<usize> {
         let presence_due = camera_presence_due(&core, states.get(&d.id), &d, now);
         tasks.spawn(async move {
             let _permit = limiter.acquire_owned().await;
-            let signed_in_before = last_signed_in(d.id);
+            let signed_in_before = last_signed_in(&d);
             let outcome = check(&core, &d).await;
             if let Err(e) = apply(&core, &d, &outcome).await {
                 tracing::error!(device_id = d.id, error = %e, "storing device status failed");
@@ -337,7 +347,7 @@ pub async fn pass(core: &Arc<Core>, states: &mut States) -> AppResult<usize> {
             // refused one. A Basic-only recorder found online by the light,
             // credential-free check has not signed in: its password is not
             // sent again just for this.
-            let signed_in_now = last_signed_in(d.id) != signed_in_before;
+            let signed_in_now = last_signed_in(&d) != signed_in_before;
             let presence = if presence_due && signed_in_now && outcome.status == "online" {
                 Some(refresh_camera_presence(&core, &d).await)
             } else {
@@ -598,7 +608,7 @@ mod tests {
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), signed_in, "no request (no password) in between");
 
         // Due again after the period.
-        note_signed_in_check(d.id, Instant::now() - BASIC_SIGNED_IN_EVERY);
+        note_signed_in_check(&d, Instant::now() - BASIC_SIGNED_IN_EVERY);
         assert_eq!(check(&core, &d).await.status, "online");
         assert!(hits.load(std::sync::atomic::Ordering::SeqCst) > signed_in);
     }

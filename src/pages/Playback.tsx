@@ -3,7 +3,8 @@
 // player, and a timeline of the searched period. The player module
 // (modules/playback) is unchanged; one camera plays at a time.
 
-import { Camera, ChevronLeft, ChevronRight, Download, FastForward, Pause, Play, PlaySquare, RefreshCw, Rewind, Search as SearchIcon, Scissors, X } from "lucide-react";
+import { Camera, ChevronLeft, ChevronRight, Download, Expand, FastForward, Minimize2, Pause, Play, PlaySquare, RefreshCw, Rewind, Search as SearchIcon, Scissors, X } from "lucide-react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, type DeviceRecordings, type Recording } from "../services/api";
 import { formatDateTime, formatDuration } from "../services/format";
@@ -74,6 +75,15 @@ function localBars(list: Span[]): Bar[] {
 export interface SplitMarks {
   from: number | null;
   to: number | null;
+}
+
+/** Puts the application window in or out of full screen; nothing outside the desktop shell. */
+async function windowFullscreen(on: boolean) {
+  try {
+    await getCurrentWindow().setFullscreen(on);
+  } catch {
+    // Browser preview or tests: only the in-page full-size view applies.
+  }
 }
 
 /** Windows further apart than this from the selected one are re-aligned. */
@@ -869,8 +879,38 @@ export function PlaybackPage() {
     if (r) toast("success", `Exported to ${r.path}`);
   };
 
+  // Full screen: the video, its controls and the timeline fill the screen.
+  const [fullscreen, setFullscreen] = useState(false);
+  const [exitShown, setExitShown] = useState(false);
+  const exitTimer = useRef<number | undefined>(undefined);
+  const setFull = useCallback(async (next: boolean) => {
+    setFullscreen(next);
+    await windowFullscreen(next);
+  }, []);
+  const showExit = useCallback(() => {
+    setExitShown(true);
+    window.clearTimeout(exitTimer.current);
+    exitTimer.current = window.setTimeout(() => setExitShown(false), 2500);
+  }, []);
+  useEffect(() => {
+    if (fullscreen) showExit();
+    else setExitShown(false);
+  }, [fullscreen, showExit]);
+  // Leaving the page leaves full screen.
+  useEffect(
+    () => () => {
+      void windowFullscreen(false);
+      window.clearTimeout(exitTimer.current);
+    },
+    [],
+  );
+
   useHotkeys((e) => {
-    if (e.key === " ") {
+    if (e.key === "f" || e.key === "F") {
+      e.preventDefault();
+      void setFull(!fullscreen);
+    } else if (e.key === "Escape" && fullscreen) void setFull(false);
+    else if (e.key === " ") {
       e.preventDefault();
       togglePlay();
     } else if (e.key === ",") step(-1);
@@ -1041,8 +1081,22 @@ export function PlaybackPage() {
         </div>
       </aside>
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3">
+      <div className={cx("flex min-w-0 flex-1 flex-col", fullscreen && "fixed inset-0 z-40 bg-video")} onMouseMove={fullscreen ? showExit : undefined}>
+        {fullscreen && (
+          <button
+            type="button"
+            onClick={() => void setFull(false)}
+            onFocus={showExit}
+            className={cx(
+              "absolute right-3 top-3 z-50 flex items-center gap-1.5 rounded-lg bg-black/75 px-3 py-1.5 text-[12.5px] font-medium text-white transition-opacity hover:bg-black/90",
+              exitShown ? "opacity-100" : "pointer-events-none opacity-0",
+            )}
+          >
+            <Minimize2 size={14} aria-hidden />
+            Exit full screen (Esc)
+          </button>
+        )}
+        <div className={cx("flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3", fullscreen && "hidden")}>
           <span className="tabular text-xs text-muted">{countText}</span>
           {tabs.length > 1 && (
             <div role="tablist" aria-label="Camera to play" className="ml-2 flex min-w-0 gap-1 overflow-x-auto">
@@ -1116,6 +1170,9 @@ export function PlaybackPage() {
               Exports{activeExports > 0 ? ` (${activeExports})` : ""}
             </Button>
           )}
+          <IconButton label="Full screen (F)" onClick={() => void setFull(true)}>
+            <Expand size={15} />
+          </IconButton>
         </div>
 
         <div className="relative flex min-h-0 flex-1 items-center justify-center bg-video">
