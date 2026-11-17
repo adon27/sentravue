@@ -174,6 +174,8 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   const [maximised, setMaximised] = useState<number | null>(null);
   const [mode, setMode] = useState<Mode>("auto");
   const [overrides, setOverrides] = useState<Record<number, StreamProfile>>({});
+  /** Window scale per tile: true fills the tile (SmartPSS "Window Scale"). */
+  const [fills, setFills] = useState<Record<number, boolean>>({});
   /** Cameras whose main stream could not be decoded here; they use the sub stream (VID-07). */
   const fellBack = useRef(new Set<number>());
   const [showInfo, setShowInfo] = useState(true);
@@ -511,8 +513,25 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
       const rec = recordingNow.has(id);
       items.push({ label: rec ? "Stop recording" : "Record now", icon: rec ? <Square size={15} /> : <CircleDot size={15} />, onSelect: () => void toggleRecording(id, !rec, "main") });
     }
-    if (can("playback.view")) items.push({ label: "Open in Playback", icon: <CirclePlay size={15} />, onSelect: () => go("playback", id) });
+    if (can("playback.view"))
+      items.push(
+        {
+          // SmartPSS's "Start Instant Playback": the last minute of this camera.
+          label: "Instant playback (last minute)",
+          icon: <CirclePlay size={15} />,
+          onSelect: () => {
+            useApp.setState({ focusTime: Date.now() - 60_000 });
+            go("playback", id);
+          },
+        },
+        { label: "Open in Playback", icon: <CirclePlay size={15} />, onSelect: () => go("playback", id) },
+      );
     items.push(
+      {
+        label: fills[index] ? "Show the whole picture" : "Fill the tile",
+        onSelect: () => setFills((f) => ({ ...f, [index]: !f[index] })),
+        separatorBefore: true,
+      },
       {
         label: current === "main" ? "Switch to sub stream" : "Switch to main stream",
         onSelect: () => setOverrides((o) => ({ ...o, [index]: current === "main" ? "sub" : "main" })),
@@ -718,6 +737,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
                       }}
                       channelId={id}
                       profile={profileFor(index, ch)}
+                      fill={fills[index] ?? false}
                       name={ch.name}
                       active={streamsActive}
                       showInfo={showInfo}

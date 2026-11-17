@@ -42,6 +42,8 @@ interface State {
   settings: Record<string, string>;
   /** Channel preselected when jumping to another page (e.g. PTZ). */
   focusChannel: number | null;
+  /** With focusChannel on Playback: start playing at this time (Instant playback). */
+  focusTime: number | null;
   /** Section shown when Settings opens (e.g. "storage"). */
   settingsSection: SettingsSection | null;
 
@@ -76,6 +78,7 @@ export const useApp = create<State>((set, get) => ({
   toasts: [],
   settings: {},
   focusChannel: null,
+  focusTime: null,
   settingsSection: null,
 
   boot: async () => {

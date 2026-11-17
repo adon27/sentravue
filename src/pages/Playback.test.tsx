@@ -252,3 +252,20 @@ describe("Multi-camera playback (as in SmartPSS's playback grid)", () => {
     expect(opened.map((r) => r.channel_id)).toEqual([100]);
   });
 });
+
+describe("Instant playback from Live View", () => {
+  it("opens the camera and starts playing at the requested time", async () => {
+    const today = new Date();
+    today.setHours(9, 0, 0, 0);
+    useApp.setState({ focusChannel: 100, focusTime: today.getTime() });
+    await act(async () => {
+      render(<PlaybackPage />);
+    });
+    await screen.findByText(/recorded period\(s\) on the recorder/);
+    const opened = invoke.mock.calls.filter((c) => c[0] === "open_device_playback").map((c) => (c[1] as { request: { channel_id: number; start: string } }).request);
+    expect(opened).toHaveLength(1);
+    expect(opened[0].channel_id).toBe(100);
+    expect(opened[0].start).toMatch(/T09:00:00$/);
+    expect(useApp.getState().focusTime).toBeNull();
+  });
+});

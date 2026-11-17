@@ -34,13 +34,15 @@ interface Props {
   onInfo?: (info: TileInfo) => void;
   /** Called when this stream cannot be decoded here (e.g. H.265 without a decoder), so the page can try the sub stream (VID-07). */
   onUnsupported?: (message: string) => void;
+  /** Window scale: true fills the tile (edges cropped), false shows the whole picture. */
+  fill?: boolean;
 }
 
 const RETRY_MIN = 2000;
 const RETRY_MAX = 20000;
 
 export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
-  { channelId, profile, name, active, showInfo, onInfo, onUnsupported },
+  { channelId, profile, name, active, showInfo, onInfo, onUnsupported, fill = false },
   ref,
 ) {
   const unsupportedRef = useRef(onUnsupported);
@@ -49,6 +51,13 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
   /** Holds the picture; scaled and moved by the digital zoom. */
   const layer = useRef<HTMLDivElement>(null);
   const zoom = useDigitalZoom();
+  const fit = (f: boolean) => `absolute inset-0 h-full w-full ${f ? "object-cover" : "object-contain"}`;
+  const fillRef = useRef(fill);
+  fillRef.current = fill;
+  // Window scale changes apply to the picture already showing.
+  useEffect(() => {
+    layer.current?.querySelectorAll("canvas").forEach((c) => (c.className = fit(fill)));
+  }, [fill]);
   const streamId = useRef<number | null>(null);
   const [state, setState] = useState("connecting");
   const [message, setMessage] = useState("");
@@ -131,7 +140,7 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
         // A canvas can be transferred to a worker only once, so each
         // connection gets a fresh one.
         canvas = document.createElement("canvas");
-        canvas.className = "absolute inset-0 h-full w-full object-contain";
+        canvas.className = fit(fillRef.current);
         layer.current.appendChild(canvas);
         streamId.current = playerPool.open(ticket.url, canvas.transferControlToOffscreen(), hardware, onMessage);
         sendSize();

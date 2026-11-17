@@ -290,12 +290,16 @@ export function PlaybackPage() {
     [],
   );
 
+  /** Time to start playing once the search for an Instant playback returns. */
+  const pendingPlay = useRef<number | null>(null);
   // From Live View: that camera, today. Otherwise nothing is chosen for the
   // operator (as in SmartPSS): pick a camera and it is searched.
   useEffect(() => {
     if (!channels.data || channels.data.length === 0) return;
     if (focusChannel !== null && recordable.has(focusChannel)) {
-      useApp.setState({ focusChannel: null });
+      // Instant playback from Live View also says when to start.
+      pendingPlay.current = useApp.getState().focusTime;
+      useApp.setState({ focusChannel: null, focusTime: null });
       setPicked(new Set([focusChannel]));
       runSearch([focusChannel], presetRange("today"), "", source);
     }
@@ -460,6 +464,17 @@ export function PlaybackPage() {
     else recorder.current?.stop();
   };
   const anyPlaying = grid ? Object.values(tileStates).some((s) => s === "playing" || s === "opening") : recState === "playing" || recState === "opening";
+
+  // Instant playback: play from the requested time as soon as the recordings are listed.
+  useEffect(() => {
+    const at = pendingPlay.current;
+    if (at === null || !nvr || !activeDevice || activeDevice.spans.length === 0) return;
+    pendingPlay.current = null;
+    // Shortly after the latest recording starts if the last minute is not on the recorder yet.
+    const last = activeDevice.spans[activeDevice.spans.length - 1];
+    playAt(Math.min(at, Math.max(last.start, last.end - 60_000)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeDevice, nvr]);
 
   useEffect(() => {
     const v = video.current!;
