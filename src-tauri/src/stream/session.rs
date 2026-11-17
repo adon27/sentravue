@@ -114,6 +114,9 @@ struct Counters {
     /// attempt (`i64::MIN`: none yet); a playback uses them to resume.
     attempt_first_pts: AtomicI64,
     attempt_last_pts: AtomicI64,
+    /// Last presentation time delivered by any attempt, plus one (zero:
+    /// none yet); a resumed playback's timestamps continue just after it.
+    delivered_last_pts: AtomicI64,
 }
 
 pub struct StreamSession {
@@ -142,6 +145,7 @@ impl Sink for SessionSink {
         let _ =
             s.counters.attempt_first_pts.compare_exchange(i64::MIN, frame.pts_us, Ordering::Relaxed, Ordering::Relaxed);
         s.counters.attempt_last_pts.store(frame.pts_us, Ordering::Relaxed);
+        s.counters.delivered_last_pts.store(frame.pts_us.max(0) + 1, Ordering::Relaxed);
         s.counters.frames.fetch_add(1, Ordering::Relaxed);
         s.counters.bytes.fetch_add(len, Ordering::Relaxed);
         if lost_packets > 0 {
@@ -328,10 +332,14 @@ async fn connect_once(
     // A recorder playback that reconnects resumes from the footage already
     // played: its timestamps carry on from there (media time), so the clock
     // and timeline do not jump by the outage (1x) or fall behind (8x).
-    let media_offset = session
-        .key
-        .is_playback()
-        .then(|| shared.playbacks.get(session.key.playback).map(|e| e.played).unwrap_or_default() + RESUME_STEP);
+    // Based on the last timestamp actually delivered (not on `played`, which
+    // can be a little less), so a resumed playback never repeats or goes
+    // back in time.
+    let media_offset =
+        session.key.is_playback().then(|| match session.counters.delivered_last_pts.load(Ordering::Relaxed) {
+            0 => Duration::ZERO,
+            last => Duration::from_micros((last - 1) as u64) + RESUME_STEP,
+        });
     let r = rtsp::run(
         source,
         shared.group.clone(),

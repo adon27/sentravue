@@ -328,6 +328,9 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
    * their current run. The schedule skips them until that run ends.
    */
   const stoppedByHand = useRef(keptStoppedByHand);
+  // Until the tours are read, a kept tour must not be judged (it would look
+  // deleted, or not due, and be stopped as Live View comes back).
+  const [toursLoaded, setToursLoaded] = useState(false);
   useEffect(() => {
     if (!restored) return;
     loadTours()
@@ -335,7 +338,8 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
         setTours(t);
         setTourChoice((c) => c || (t.find(tourHasCameras)?.id ?? ""));
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => setToursLoaded(true));
   }, [restored]);
 
   // `working` is read through a ref so startTour keeps its identity while
@@ -388,7 +392,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
 
   // Advance the running tour once a second.
   useEffect(() => {
-    if (!touring) return;
+    if (!touring || !toursLoaded) return;
     const t = tours.find((x) => x.id === touring.id);
     if (!t) {
       stopTour(false);
@@ -400,14 +404,15 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
       const tiles = tourTilesAt(t, Math.floor((Date.now() - touring.startedAt) / 1000));
       setWorking((w) => (w.rows === t.size && w.tiles.length === tiles.length && w.tiles.every((x, i) => x === tiles[i]) ? w : { rows: t.size, cols: t.size, tiles, layoutId: null }));
     };
+    tick();
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, [touring, tours, stopTour]);
+  }, [touring, tours, toursLoaded, stopTour]);
 
   // Scheduled tours start and stop by themselves; a tour started by hand is
   // left alone, and one stopped by hand stays stopped until its run ends.
   useEffect(() => {
-    if (!restored) return;
+    if (!restored || !toursLoaded) return;
     const check = () => {
       const now = new Date();
       releaseStopped(tours, now, stoppedByHand.current);
@@ -420,7 +425,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
     check();
     const timer = window.setInterval(check, 15_000);
     return () => window.clearInterval(timer);
-  }, [restored, tours, startTour, stopTour]);
+  }, [restored, toursLoaded, tours, startTour, stopTour]);
 
   useEffect(() => {
     if (!restored) return;

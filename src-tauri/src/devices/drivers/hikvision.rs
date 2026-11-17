@@ -174,8 +174,17 @@ pub async fn search(
 ) -> AppResult<Vec<super::RecordSpan>> {
     let id = guid();
     let mut spans = Vec::new();
-    for page in 0..SEARCH_MAX_PAGES {
-        let r = http.post_xml("/ISAPI/ContentMgmt/search", &search_body(&id, n, from, to, page * SEARCH_PAGE)).await?;
+    // Pages continue from what was received, not from page × SEARCH_PAGE:
+    // a recorder may send fewer per page than asked (50 on some models), and
+    // a fixed step would skip the rest of every page. Stops at the same total
+    // as before (SEARCH_PAGE × SEARCH_MAX_PAGES), which callers treat as the
+    // "results cut off" limit.
+    let limit = SEARCH_PAGE * SEARCH_MAX_PAGES;
+    for _ in 0..SEARCH_MAX_PAGES * 2 {
+        if spans.len() >= limit {
+            break;
+        }
+        let r = http.post_xml("/ISAPI/ContentMgmt/search", &search_body(&id, n, from, to, spans.len())).await?;
         if !r.ok() {
             return Err(match r.status {
                 403 | 404 | 501 => AppError::Unsupported("recording search is not available on this device".into()),

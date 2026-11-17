@@ -118,32 +118,44 @@ pub async fn search_device_recordings(
         return Err(AppError::invalid(format!("search a range of up to {MAX_SEARCH_DAYS} days")));
     }
     let t = target(core, channel_id).await?;
-    // A recorder that rejected the password is not signed in to again from
-    // here (each search is a login; recorders lock the account after a few).
-    if repo::get_device(&core.db, t.creds.device_id).await?.status == "auth_failed" {
+    let device_id = t.creds.device_id;
+    // Per recorder and address: a recorder moved to a new address is a new one here.
+    let key = format!("{device_id}@{}:{}", t.creds.host, t.creds.http_port);
+    // One search at a time per recorder: picking 30 cameras of one recorder
+    // must not open 30 logins and finders at once (recorders allow a few).
+    let _turn = search_turn(&key).acquire_owned().await;
+    // Checked after waiting our turn, so searches queued behind one that was
+    // refused stop too. A recorder that rejected the password is not signed
+    // in to again from here (recorders lock the account after a few).
+    let device = repo::get_device(&core.db, device_id).await?;
+    let changed = device.updated_at.clone();
+    if search_refused(&key, &changed) || device.status == "auth_failed" {
         return Err(AppError::Device(
             "the recorder rejected the user name or password; correct it in Devices before searching".into(),
         ));
     }
-    // One search at a time per recorder: picking 30 cameras of one recorder
-    // must not open 30 logins and finders at once (recorders allow a few).
-    let _turn = search_turn(t.creds.device_id).acquire_owned().await;
     // Measure the skew (it drifts), at most once a minute per recorder;
     // otherwise use the last reading.
-    let measured = if skew_due(t.creds.device_id) {
-        let m = drivers::check(&t.creds).await.ok().flatten();
+    let measured = if skew_due(&key) {
+        let m = noting_refusal(&key, &changed, drivers::check(&t.creds).await);
+        if matches!(m, Err(AppError::DeviceAuth)) {
+            return Err(AppError::DeviceAuth);
+        }
+        let m = m.ok().flatten();
         if let Some(skew) = m {
-            repo::set_device_clock(&core.db, t.creds.device_id, Some(skew)).await?;
+            repo::set_device_clock(&core.db, device_id, Some(skew)).await?;
         }
         m
     } else {
         None
     };
-    let stored = repo::get_device(&core.db, t.creds.device_id).await?.clock_skew_secs;
+    // Read after waiting our turn: an earlier search may have measured it.
+    let stored = device.clock_skew_secs;
     let skew_opt = measured.or(stored).or(t.stored_skew);
     let skew = skew_opt.unwrap_or(0);
     let shift = chrono::Duration::seconds(skew);
-    let mut spans = drivers::search_recordings(&t.creds, t.number, from + shift, to + shift).await?;
+    let mut spans =
+        noting_refusal(&key, &changed, drivers::search_recordings(&t.creds, t.number, from + shift, to + shift).await)?;
     let mut truncated = spans.len() >= RECORDER_SEARCH_LIMIT;
     // The recorder stopped at its limit (newest footage cut off): a week of
     // motion-split recording can exceed it. Search again day by day.
@@ -153,7 +165,11 @@ pub async fn search_device_recordings(
         let mut day_start = from;
         while day_start < to {
             let day_end = (day_start + chrono::Duration::days(1)).min(to);
-            let day = drivers::search_recordings(&t.creds, t.number, day_start + shift, day_end + shift).await?;
+            let day = noting_refusal(
+                &key,
+                &changed,
+                drivers::search_recordings(&t.creds, t.number, day_start + shift, day_end + shift).await,
+            )?;
             truncated |= day.len() >= RECORDER_SEARCH_LIMIT;
             spans.extend(day);
             day_start = day_end;
@@ -174,30 +190,54 @@ pub async fn search_device_recordings(
     })
 }
 
+/// When each recorder last refused a search login, and the device's
+/// `updated_at` then: editing the device (a corrected password) lifts it.
+type Refusals = std::collections::HashMap<String, (std::time::Instant, String)>;
+static SEARCH_REFUSED: std::sync::Mutex<Option<Refusals>> = std::sync::Mutex::new(None);
+/// How long searches of a recorder that refused the password are not tried.
+const SEARCH_REFUSED_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+fn search_refused(key: &str, updated_at: &str) -> bool {
+    let map = SEARCH_REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+    map.as_ref().and_then(|m| m.get(key)).is_some_and(|(t, at)| at == updated_at && t.elapsed() < SEARCH_REFUSED_FOR)
+}
+
+/// Passes `r` through, noting a refused login so queued searches stop.
+fn noting_refusal<T>(key: &str, updated_at: &str, r: AppResult<T>) -> AppResult<T> {
+    if matches!(r, Err(AppError::DeviceAuth)) {
+        SEARCH_REFUSED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(Default::default)
+            .insert(key.to_string(), (std::time::Instant::now(), updated_at.to_string()));
+    }
+    r
+}
+
 /// The per-recorder search queue (one search at a time).
-fn search_turn(device_id: i64) -> std::sync::Arc<tokio::sync::Semaphore> {
-    static TURNS: std::sync::Mutex<Option<std::collections::HashMap<i64, std::sync::Arc<tokio::sync::Semaphore>>>> =
+fn search_turn(key: &str) -> std::sync::Arc<tokio::sync::Semaphore> {
+    static TURNS: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Semaphore>>>> =
         std::sync::Mutex::new(None);
     TURNS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(Default::default)
-        .entry(device_id)
+        .entry(key.to_string())
         .or_insert_with(|| std::sync::Arc::new(tokio::sync::Semaphore::new(1)))
         .clone()
 }
 
 /// True (and noted) when the recorder's clock was not measured in the last
 /// minute; a batch of searches on one recorder measures it once.
-fn skew_due(device_id: i64) -> bool {
-    static MEASURED: std::sync::Mutex<Option<std::collections::HashMap<i64, std::time::Instant>>> =
+fn skew_due(key: &str) -> bool {
+    static MEASURED: std::sync::Mutex<Option<std::collections::HashMap<String, std::time::Instant>>> =
         std::sync::Mutex::new(None);
     let mut map = MEASURED.lock().unwrap_or_else(|e| e.into_inner());
     let map = map.get_or_insert_with(Default::default);
-    if map.get(&device_id).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) {
+    if map.get(key).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) {
         return false;
     }
-    map.insert(device_id, std::time::Instant::now());
+    map.insert(key.to_string(), std::time::Instant::now());
     true
 }
 
