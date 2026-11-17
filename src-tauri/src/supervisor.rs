@@ -275,6 +275,7 @@ pub async fn pass(core: &Arc<Core>, states: &mut States) -> AppResult<usize> {
                 let import_retry_at = state.import_retry_at;
                 *state = DeviceState { next_due: Some(now + interval), import_retry_at, ..Default::default() };
                 retry_channel_import(core, &d, state, now);
+                correct_kind(core, &d).await;
             }
             "auth_failed" if drivers::supports(&d.driver) => {
                 state.failures += 1;
@@ -314,6 +315,22 @@ fn retry_channel_import(core: &Arc<Core>, d: &Device, state: &mut DeviceState, n
             tokio::spawn(async move {
                 let _ = crate::api::devices::import_from_device(&core, id).await;
             });
+        }
+    }
+}
+
+/// Sets the device type from the stored model name when they disagree, so
+/// recorders added before the type was read correctly (every SmartPSS
+/// import was stored as "nvr") show DVR / Hybrid DVR without a re-import.
+async fn correct_kind(core: &Arc<Core>, d: &Device) {
+    let kind = match d.driver.as_str() {
+        "dahua" => crate::devices::vendor_import::dahua_kind_from_model(&d.model),
+        "hikvision" => drivers::hikvision_kind_from_model(&d.model),
+        _ => None,
+    };
+    if let Some(kind) = kind.filter(|k| *k != d.kind) {
+        if repo::set_device_kind(&core.db, d.id, kind).await.is_ok() {
+            tracing::info!(device_id = d.id, host = %d.host, from = %d.kind, to = kind, "device type corrected from its model");
         }
     }
 }
@@ -474,6 +491,24 @@ mod tests {
         assert_eq!(pass(&core, &mut states).await.unwrap(), 1);
         assert!(hits.load(std::sync::atomic::Ordering::SeqCst) > before, "the retry reached the device");
         assert_eq!(pass(&core, &mut states).await.unwrap(), 0, "paused again for another period");
+    }
+
+    #[tokio::test]
+    async fn stored_type_is_corrected_from_the_model_name() {
+        let (core, _dir) = core().await;
+        let port = testserver::start(
+            vec![("/cgi-bin/global.cgi?action=getCurrentTime", 200, "result=2026-11-17 12:00:00\r\n")],
+            Some("Login to 9Z0000SIMA00004"),
+        )
+        .await;
+        // As imported from SmartPSS before the fix: "nvr", but the model says XVR.
+        let mut input = dahua(port);
+        input.kind = "nvr".into();
+        let d = repo::create_device(&core.db, input).await.unwrap();
+        repo::set_device_identity(&core.db, d.id, "Dahua", "DH-XVR4B16", "", "9Z0000SIMA00004").await.unwrap();
+        let mut states = States::new();
+        pass(&core, &mut states).await.unwrap();
+        assert_eq!(repo::get_device(&core.db, d.id).await.unwrap().kind, "hybrid_dvr");
     }
 
     #[tokio::test]

@@ -205,7 +205,7 @@ export function ToursPage() {
                         <Input
                           aria-label="Stay time for all cameras in this window"
                           type="number"
-                          className="!h-7 w-20"
+                          className="!h-7 !w-20 shrink-0"
                           min={MIN_STAY}
                           max={MAX_STAY}
                           defaultValue={window.entries[0].stay}
@@ -226,7 +226,7 @@ export function ToursPage() {
                           <Input
                             aria-label={`Stay time of ${names.get(e.channel) ?? e.channel}`}
                             type="number"
-                            className="!h-7 w-20"
+                            className="!h-7 !w-20 shrink-0"
                             min={MIN_STAY}
                             max={MAX_STAY}
                             value={e.stay}
