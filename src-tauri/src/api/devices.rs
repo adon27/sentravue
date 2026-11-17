@@ -45,6 +45,8 @@ pub async fn create_device(core: &Core, token: &str, input: DeviceInput) -> AppR
             let _ = import_from_device(&core, id).await;
         });
     }
+    // Online / offline / password rejected within seconds, not at the next pass.
+    crate::supervisor::check_soon(core.self_arc(), d.id);
     Ok(d)
 }
 
@@ -211,6 +213,8 @@ pub async fn update_device(core: &Core, token: &str, id: i64, input: DeviceInput
         json!({ "name": d.name, "host": d.host, "enabled": d.enabled, "password_changed": password_changed }),
     )
     .await;
+    // Show the result of the new settings straight away.
+    crate::supervisor::check_soon(core.self_arc(), d.id);
     Ok(d)
 }
 
@@ -1231,6 +1235,36 @@ pub(crate) mod tests {
         })
         .await;
         assert!(matches!(m, LoginMatch::Unverified { at: 0, .. }), "{m:?}");
+    }
+
+    #[tokio::test]
+    async fn saving_a_new_password_shows_online_within_seconds() {
+        use crate::devices::drivers::http::testserver;
+        let f = fixture().await;
+        let t = &f.admin.token;
+        let port = testserver::start(
+            vec![("/cgi-bin/global.cgi?action=getCurrentTime", 200, "result=2026-11-17 12:00:00\r\n")],
+            Some("Login to X"),
+        )
+        .await;
+        let mut dev = input("XVR .70", "127.0.0.1", "dahua");
+        dev.http_port = port as i64;
+        let d = repo::create_device(&f.core.db, dev.clone()).await.unwrap();
+        // As after a rejected login: paused, waiting for new settings.
+        repo::set_device_status(&f.core.db, d.id, "auth_failed", "user name or password rejected").await.unwrap();
+
+        dev.password = Some("the-right-one".into());
+        update_device(&f.core, t, d.id, dev).await.unwrap();
+        let started = std::time::Instant::now();
+        let mut status = String::new();
+        while started.elapsed() < Duration::from_secs(5) {
+            status = repo::get_device(&f.core.db, d.id).await.unwrap().status;
+            if status == "online" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(status, "online", "checked right after saving, not at the next pass");
     }
 
     #[tokio::test]

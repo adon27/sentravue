@@ -143,6 +143,24 @@ pub async fn check(core: &Core, device: &Device) -> Outcome {
     }
 }
 
+/// Checks one device now and stores the result, outside the schedule. Used
+/// right after a device is added or its settings change, so the operator
+/// sees online, offline or "password rejected" within seconds instead of
+/// at the next pass (which, after failures, can be minutes away). A device
+/// that comes online without channels then imports them, as in a pass.
+pub fn check_soon(core: Arc<Core>, device_id: i64) {
+    tokio::spawn(async move {
+        let Ok(d) = repo::get_device(&core.db, device_id).await else { return };
+        if !d.enabled {
+            return;
+        }
+        let outcome = check(&core, &d).await;
+        if let Err(e) = apply(&core, &d, &outcome).await {
+            tracing::error!(device_id, error = %e, "storing device status failed");
+        }
+    });
+}
+
 /// Stores an outcome and raises events on changes.
 async fn apply(core: &Arc<Core>, device: &Device, outcome: &Outcome) -> AppResult<()> {
     let previous = repo::set_device_status(&core.db, device.id, outcome.status, &outcome.detail).await?;
