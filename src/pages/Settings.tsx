@@ -7,6 +7,7 @@ import { api, errorMessage, type AuditQuery, type BackupFile, type BackupStatus,
 import { formatBitrate, formatBytes, formatDateTime, formatDuration } from "../services/format";
 import { attempt, useApp, type SettingsSection } from "../services/store";
 import { cameraListPrefs, loadLivePrefs, patchLivePrefs, type CameraListPrefs } from "../services/livePrefs";
+import { effectiveSize, INTERFACE_SIZES, loadInterfaceSize, saveInterfaceSize, type InterfaceSize } from "../services/uiZoom";
 import { FilesTab, SchedulesTab } from "./Recordings";
 import { StoragePage } from "./Storage";
 import { usePolling } from "../hooks";
@@ -594,6 +595,40 @@ function AboutTab() {
 
 // ---- display (per user) ------------------------------------------------------------
 
+/** Interface size for this computer's screen (1080p to 4K). */
+function InterfaceSizeCard() {
+  const [size, setSize] = useState<InterfaceSize>(() => loadInterfaceSize());
+  const auto = Math.round(effectiveSize("auto") * 100);
+  return (
+    <Card title="Interface size">
+      <div className="grid gap-2 p-4">
+        <label className="text-[13px] font-medium" htmlFor="interface-size">
+          Size of text, buttons and panels on this computer
+        </label>
+        <Select
+          id="interface-size"
+          className="max-w-xs"
+          value={String(size)}
+          onChange={(e) => {
+            const v = e.target.value === "auto" ? "auto" : (Number(e.target.value) as InterfaceSize);
+            setSize(v);
+            saveInterfaceSize(v);
+          }}
+        >
+          {INTERFACE_SIZES.map((s) => (
+            <option key={String(s)} value={String(s)}>
+              {s === "auto" ? `Automatic for this screen (${auto}%)` : `${Math.round(s * 100)}%`}
+            </option>
+          ))}
+        </Select>
+        <p className="text-[12px] text-muted">
+          Automatic suits normal monitors and laptops, and enlarges the interface on very wide screens such as 4K at 100% Windows scaling. Saved for this computer only.
+        </p>
+      </div>
+    </Card>
+  );
+}
+
 function DisplaySection() {
   const [prefs, setPrefs] = useState<CameraListPrefs | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -629,6 +664,7 @@ function DisplaySection() {
   };
   return (
     <div className="flex-1 space-y-4 overflow-auto p-5 pt-2">
+      <InterfaceSizeCard />
       <Card title="Camera list">
         <div className="grid gap-4 p-4">
           <div>

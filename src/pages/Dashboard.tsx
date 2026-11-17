@@ -360,7 +360,7 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
   const ev = data.events;
 
   return (
-    <div className="flex-1 overflow-y-auto overflow-x-hidden p-5">
+    <div className="flex-1 overflow-y-auto overflow-x-hidden p-5 [&>*]:mx-auto [&>*]:max-w-[2400px]">
       {error && (
         <div className="mb-3">
           <Notice tone="warn">Showing the last values received. Refresh failed: {error}</Notice>

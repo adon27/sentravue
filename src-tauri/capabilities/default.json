@@ -8,6 +8,7 @@
     "core:window:allow-set-fullscreen",
     "core:window:allow-is-fullscreen",
     "core:window:allow-set-title",
-    "core:app:allow-version"
+    "core:app:allow-version",
+    "core:webview:allow-set-webview-zoom"
   ]
 }
