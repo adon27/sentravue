@@ -28,9 +28,14 @@ playback.
   answers only Digest challenges. A camera or any host answering at its
   address that asks for `Basic` gets no credentials (the session fails with
   an authentication error) instead of the password in plain text. Dahua
-  and Hikvision recorders use Digest for RTSP. (The HTTP side of CUL VMS
-  answers Basic only for very old Dahua firmware that offers nothing else,
-  sends it only to that device, and logs a warning; RTSP never does.)
+  and Hikvision recorders use Digest for RTSP.
+- `Cargo.toml` and `src/client/mod.rs` (18 Nov 2026): `basic-scheme` is
+  built too, but a `Basic` challenge is answered only when the session sets
+  `SessionOptions::allow_basic_auth(true)` (off by default; see
+  `password_client`). CUL VMS sets it only for a device whose HTTP API was
+  seen offering nothing but Basic (very old Dahua firmware: .63 on site
+  refuses Digest on HTTP and RTSP alike, so its recordings could not be
+  played). Every other device still gets Digest only.
 
 - `src/rtsp/msg.rs` and `src/client/mod.rs`: header `RATE_CONTROL`
   ("Rate-Control") and `PlayOptions::no_rate_control()`; when set, `play()`

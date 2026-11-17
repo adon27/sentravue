@@ -492,6 +492,22 @@ pub struct SessionOptions {
     receiver_reports: ReceiverReportPolicy,
     bind_addr: Option<std::net::IpAddr>,
     backchannel: bool,
+    /// CUL VMS patch: answer a `Basic` challenge (password sent base64,
+    /// not hashed). Off by default; set only for a device known to offer
+    /// nothing else.
+    allow_basic: bool,
+}
+
+/// CUL VMS patch: the client for a challenge, refusing `Basic` unless the
+/// session allows it.
+fn password_client(www_authenticate: &str, allow_basic: bool) -> Result<http_auth::PasswordClient, String> {
+    let c = http_auth::PasswordClient::try_from(www_authenticate).map_err(|e| e.to_string())?;
+    if !allow_basic && matches!(c, http_auth::PasswordClient::Basic(_)) {
+        return Err(
+            "the server asked for Basic (plain-text) authentication, which is not allowed for this device".into(),
+        );
+    }
+    Ok(c)
 }
 
 /// Policy for handling data received on unassigned RTSP interleaved channels.
@@ -692,6 +708,12 @@ pub struct TcpTransportOptions;
 pub struct UdpTransportOptions;
 
 impl SessionOptions {
+    /// CUL VMS patch: answers a `Basic` challenge too (see [`SessionOptions`]).
+    pub fn allow_basic_auth(mut self, allow: bool) -> Self {
+        self.allow_basic = allow;
+        self
+    }
+
     /// Uses the given credentials when/if the server requests digest authentication.
     #[inline]
     pub fn creds(mut self, creds: Option<Credentials>) -> Self {
@@ -1574,7 +1596,7 @@ impl RtspConnection {
                     })
                 }
                 let www_authenticate: &str = www_authenticate;
-                *requested_auth = match http_auth::PasswordClient::try_from(www_authenticate) {
+                *requested_auth = match password_client(www_authenticate, options.allow_basic) {
                     Ok(c) => Some(c),
                     Err(e) => bail!(ErrorInt::RtspResponseError {
                         conn_ctx: *self.inner.ctx(),
@@ -2715,7 +2737,7 @@ impl Session<Playing> {
                         && let Some(h) = response.headers.get("WWW-Authenticate")
                     {
                         let h: &str = h;
-                        match http_auth::PasswordClient::try_from(h) {
+                        match password_client(h, inner.options.allow_basic) {
                             Ok(c) => {
                                 *inner.requested_auth = Some(c);
                                 if !retried {

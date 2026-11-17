@@ -489,6 +489,7 @@ async fn engine_falls_back_from_rtsp_404_to_the_private_protocol() {
                 scale: None,
                 no_rate_control: false,
                 dvrip: Some(target(dvrip_port, 9, key.profile == StreamProfile::Sub)),
+                basic_auth: false,
             })
         })
     });
@@ -540,6 +541,7 @@ async fn engine_falls_back_when_rtsp_refuses_the_credentials() {
                 scale: None,
                 no_rate_control: false,
                 dvrip: Some(target(dvrip_port, 1, key.profile == StreamProfile::Sub)),
+                basic_auth: false,
             })
         })
     });

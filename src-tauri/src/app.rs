@@ -392,8 +392,10 @@ pub async fn resolve_playback(
     )
     .ok_or_else(|| AppError::Unsupported("playback from the recorder needs a Dahua or Hikvision device".into()))?;
     let creds = repo::credentials(db, device.id).await?;
+    let basic_auth = crate::devices::drivers::http::offers_only_basic(&creds);
     Ok(StreamSource {
         url,
+        basic_auth,
         username: creds.username,
         password: creds.password,
         transport: if creds.rtsp_transport == "udp" { RtspTransport::Udp } else { RtspTransport::Tcp },
@@ -440,8 +442,10 @@ pub async fn resolve_stream(db: &Db, key: StreamKey) -> AppResult<StreamSource> 
         )));
     }
     let creds = repo::credentials(db, device.id).await?;
+    let basic_auth = crate::devices::drivers::http::offers_only_basic(&creds);
     Ok(StreamSource {
         url,
+        basic_auth,
         username: creds.username,
         password: creds.password,
         transport: if creds.rtsp_transport == "udp" { RtspTransport::Udp } else { RtspTransport::Tcp },

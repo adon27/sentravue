@@ -160,7 +160,8 @@ pub async fn run(
     let options = SessionOptions::default()
         .creds(creds)
         .user_agent(concat!("CUL-VMS/", env!("CARGO_PKG_VERSION")).to_string())
-        .session_group(group);
+        .session_group(group)
+        .allow_basic_auth(source.basic_auth);
 
     let mut session = with_timeout("connecting", Session::describe(url, options)).await?;
 
@@ -271,6 +272,23 @@ mod tests {
     // the password (vendored retina builds http-auth Digest-only).
     #[tokio::test]
     async fn basic_challenge_gets_no_password() {
+        let seen = basic_only_server_sees(false).await;
+        assert!(seen.contains("DESCRIBE"), "{seen}");
+        assert!(!seen.to_ascii_lowercase().contains("authorization:"), "no credentials sent:\n{seen}");
+    }
+
+    /// .63 on site offers only Basic, on HTTP and RTSP alike. A device seen
+    /// offering nothing else (StreamSource::basic_auth) gets the Basic
+    /// sign-in, so its recordings can be played.
+    #[tokio::test]
+    async fn basic_only_device_gets_basic_when_allowed() {
+        let seen = basic_only_server_sees(true).await;
+        assert!(seen.to_ascii_lowercase().contains("authorization: basic "), "Basic sign-in sent:\n{seen}");
+    }
+
+    /// Requests a server that answers every request with a Basic challenge
+    /// receives, with Basic allowed or not.
+    async fn basic_only_server_sees(basic_auth: bool) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
@@ -307,11 +325,10 @@ mod tests {
             scale: None,
             no_rate_control: false,
             dvrip: None,
+            basic_auth,
         };
         let r = run(&source, Arc::new(SessionGroup::default()), Instant::now(), None, &mut Discard, || {}).await;
-        assert!(r.is_err(), "a Basic-only camera is refused");
-        let seen = server.await.unwrap();
-        assert!(seen.contains("DESCRIBE"), "{seen}");
-        assert!(!seen.to_ascii_lowercase().contains("authorization:"), "no credentials sent:\n{seen}");
+        assert!(r.is_err(), "the test server never lets anyone in");
+        server.await.unwrap()
     }
 }
