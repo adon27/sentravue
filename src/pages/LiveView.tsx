@@ -180,6 +180,8 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   const [aspects, setAspects] = useState<Record<number, AspectMode>>({});
   /** Cameras whose main stream could not be decoded here; they use the sub stream (VID-07). */
   const fellBack = useRef(new Set<number>());
+  // Cameras whose sub stream the recorder refuses: shown on the main stream.
+  const [noSub, setNoSub] = useState<Set<number>>(() => new Set());
   const [showInfo, setShowInfo] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
   const [panelOpen, setPanelOpen] = useState(true);
@@ -361,7 +363,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
     const explicit = overrides[index] ?? (mode === "auto" ? null : mode);
     if (explicit) return explicit;
     if (maximised === index) return "main";
-    if (!channel.has_sub_stream) return "main";
+    if (!channel.has_sub_stream || noSub.has(channel.id)) return "main";
     return cells <= threshold ? "main" : "sub";
   };
 
@@ -744,6 +746,10 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
                       name={ch.name}
                       active={streamsActive}
                       showInfo={showInfo}
+                      onSubMissing={() => {
+                        if (overrides[index] === "sub" || noSub.has(id)) return;
+                        setNoSub((s) => new Set(s).add(id));
+                      }}
                       onUnsupported={() => {
                         // An undecodable main stream falls back to the sub stream, once (VID-07).
                         if (profileFor(index, ch) !== "main" || !ch.has_sub_stream || fellBack.current.has(id)) return;

@@ -35,6 +35,8 @@ interface Props {
   onInfo?: (info: TileInfo) => void;
   /** Called when this stream cannot be decoded here (e.g. H.265 without a decoder), so the page can try the sub stream (VID-07). */
   onUnsupported?: (message: string) => void;
+  /** The sub stream is refused (404) or never answers, so the page can show the main stream instead, as SmartPSS does. */
+  onSubMissing?: () => void;
   /** Window scale: original shape, fill the tile, or forced 4:3 / 16:9. */
   aspect?: AspectMode;
 }
@@ -43,11 +45,13 @@ const RETRY_MIN = 2000;
 const RETRY_MAX = 20000;
 
 export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
-  { channelId, profile, name, active, showInfo, onInfo, onUnsupported, aspect = "original" },
+  { channelId, profile, name, active, showInfo, onInfo, onUnsupported, onSubMissing, aspect = "original" },
   ref,
 ) {
   const unsupportedRef = useRef(onUnsupported);
   unsupportedRef.current = onUnsupported;
+  const subMissingRef = useRef(onSubMissing);
+  subMissingRef.current = onSubMissing;
   const host = useRef<HTMLDivElement>(null);
   /** Holds the picture; scaled and moved by the digital zoom. */
   const layer = useRef<HTMLDivElement>(null);
@@ -94,6 +98,9 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
     // The server stops streams when the session ends or locks; that is a
     // normal stop and must not be retried (the page reopens on unlock).
     let sessionEnded = false;
+    // Failures of the sub stream before it ever played.
+    let subFailures = 0;
+    let everLive = false;
     const onMessage = (m: FromWorker) => {
       if (cancelled) return;
       switch (m.type) {
@@ -101,7 +108,14 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
           if (m.code === "session_ended") sessionEnded = true;
           setState(m.state);
           setMessage(m.message);
-          if (m.state === "live") retryDelay = RETRY_MIN;
+          if (m.state === "live") {
+            retryDelay = RETRY_MIN;
+            everLive = true;
+          }
+          if (profile === "sub" && !everLive && m.state === "reconnecting" && /(404)|timed out/.test(m.message)) {
+            subFailures += 1;
+            if (subFailures === 2) subMissingRef.current?.();
+          }
           if (m.state === "unsupported") unsupportedRef.current?.(m.message);
           break;
         case "info":
