@@ -326,6 +326,14 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
     [inUse, working.tiles, selected, place, toast],
   );
 
+  /** SmartPSS's "Close All Videos": every tile emptied (streams released), the grid kept. */
+  const closeAll = useCallback(() => {
+    if (touringRef.current) setTouring(null);
+    setMaximised(null);
+    setWorking((w) => ({ ...w, tiles: w.tiles.map(() => null), layoutId: null }));
+    setSelected(0);
+  }, []);
+
   const addMany = useCallback(
     (start: number, ids: number[]) => {
       const r = placeMany(working, start, ids);
@@ -523,6 +531,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
       },
       { label: "Open PTZ controls", icon: <Move size={15} />, onSelect: () => go("ptz", id), disabled: !ch.ptz_capable || !can("ptz.control"), separatorBefore: true },
       { label: "Remove from view", icon: <Trash2 size={15} />, shortcut: "Del", onSelect: () => place(index, null), danger: true, separatorBefore: true },
+      { label: "Close all videos", icon: <Square size={15} />, onSelect: closeAll, danger: true },
     );
     return items;
   };
@@ -601,7 +610,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
               </IconButton>
             </div>
             {tree.data ? (
-              <CameraList tree={tree.data} hosts={hosts} variant="drag" inUse={inUse} onActivate={addCamera} onActivateMany={(ids) => addMany(selected, ids)} />
+              <CameraList tree={tree.data} hosts={hosts} variant="drag" startCollapsed inUse={inUse} onActivate={addCamera} onActivateMany={(ids) => addMany(selected, ids)} />
             ) : (
               <div className="flex-1 p-4 text-xs text-muted">{tree.error ?? "Loading cameras"}</div>
             )}

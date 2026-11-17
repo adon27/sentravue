@@ -21,6 +21,7 @@ import {
   MemoryStick,
   Move,
   RefreshCw,
+  Route,
   ScrollText,
   Server,
   Timer,
@@ -55,6 +56,7 @@ const MODULES: Module[] = [
   { label: "Recordings", text: "Schedules and recorded files", icon: <CalendarClock size={21} />, page: "recordings", permissions: ["recording.manage"] },
   { label: "Users", text: "Users, roles and camera access", icon: <UserCog size={21} />, page: "users", permissions: ["users.manage"] },
   { label: "Logs", text: "Tamper-evident audit log", icon: <ScrollText size={21} />, page: "logs", permissions: ["audit.view"] },
+  { label: "Tour & Task", text: "Camera tours, by hand or on a schedule", icon: <Route size={21} />, page: "tour", permissions: ["layouts.shared"] },
   { label: "Video Wall", text: "Views on other screens", icon: <LayoutGrid size={21} />, unavailable: true },
   { label: "People Counting", text: "Needs camera analytics support", icon: <UsersRound size={21} />, unavailable: true },
   { label: "Heat Map", text: "Needs camera analytics support", icon: <MapPin size={21} />, unavailable: true },
@@ -279,7 +281,7 @@ function RecordingCard({ eventTick }: { eventTick: number }) {
     const problems = recordingProblems(r);
     body = (
       <>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-[repeat(3,minmax(0,1fr))] gap-2">
           <div className="rounded-xl bg-c-low p-2.5">
             <div className="tabular text-xl font-semibold text-ok">{s.channels_ok}</div>
             <div className="text-[11.5px] text-muted">Recording</div>
@@ -353,7 +355,8 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
   const unreachable = data.storage.filter((s) => !s.available);
   const healthy = h.database_ok && unreachable.length === 0;
   const scoped = data.devices.total === 0 && data.storage.length === 0 && !can("devices.view");
-  const modules = MODULES.filter((m) => m.unavailable || !m.permissions || m.permissions.some(can));
+  // Modules that are not built yet ("Soon") are not shown on Home.
+  const modules = MODULES.filter((m) => !m.unavailable && (!m.permissions || m.permissions.some(can)));
   const ev = data.events;
 
   return (
@@ -450,7 +453,7 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
           </div>
         </div>
 
-        <div className="grid content-start gap-4">
+        <div className="grid min-w-0 content-start gap-4">
           {/* overview */}
           <section className="rounded-xl border border-line bg-surface p-4" aria-label="System overview">
             <h2 className="mb-3 text-[17px] font-semibold">System overview</h2>
@@ -466,7 +469,7 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
                 </div>
               </div>
             </div>
-            <div className="mt-2.5 grid grid-cols-3 gap-2">
+            <div className="mt-2.5 grid grid-cols-[repeat(3,minmax(0,1fr))] gap-2">
               <div className="rounded-xl bg-c-low p-2.5">
                 <div className="tabular text-xl font-semibold">{data.channels.total}</div>
                 <div className="text-[11.5px] text-muted">Camera channels</div>

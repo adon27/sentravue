@@ -3,10 +3,10 @@
 // player, and a timeline of the searched period. The player module
 // (modules/playback) is unchanged; one camera plays at a time.
 
-import { Camera, ChevronLeft, ChevronRight, Download, FastForward, Pause, Play, PlaySquare, RefreshCw, Rewind, Search as SearchIcon, Square } from "lucide-react";
+import { Camera, ChevronLeft, ChevronRight, Download, FastForward, Pause, Play, PlaySquare, RefreshCw, Rewind, Search as SearchIcon, Scissors, Square, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, type DeviceRecordings, type Recording } from "../services/api";
-import { downloadBlob, formatDateTime, safeFileName } from "../services/format";
+import { downloadBlob, formatDateTime, formatDuration, safeFileName } from "../services/format";
 import { attempt, useApp } from "../services/store";
 import { useHotkeys, usePolling } from "../hooks";
 import { locate, type Span } from "../modules/playback/plan";
@@ -47,9 +47,42 @@ function localBars(list: Span[]): Bar[] {
   }));
 }
 
-function Timeline({ range, bars, playhead, current, onPick, legend }: { range: Range; bars: Bar[]; playhead: number | null; current: string | null; onPick: (t: number) => void; legend: Array<[Bar["tone"], string]> }) {
+/** A clip being marked on the timeline (Split). `to` is null after the first click. */
+export interface SplitMarks {
+  from: number | null;
+  to: number | null;
+}
+
+/** Next marks after a click at `t` in Split mode: first click sets the start, the second the end (in either order), a third starts again. Exported for tests. */
+export function splitClick(m: SplitMarks, t: number): SplitMarks {
+  if (m.from === null || m.to !== null) return { from: t, to: null };
+  return t >= m.from ? { from: m.from, to: t } : { from: t, to: m.from };
+}
+
+function Timeline({
+  range,
+  bars,
+  playhead,
+  current,
+  onPick,
+  legend,
+  split,
+  onSplit,
+}: {
+  range: Range;
+  bars: Bar[];
+  playhead: number | null;
+  current: string | null;
+  onPick: (t: number) => void;
+  legend: Array<[Bar["tone"], string]>;
+  /** Split mode: clicks and drags mark a clip instead of playing. */
+  split?: SplitMarks | null;
+  onSplit?: (m: SplitMarks) => void;
+}) {
   const bar = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<number | null>(null);
+  const drag = useRef<{ x: number; t: number; moved: boolean } | null>(null);
+  const splitting = !!split && !!onSplit;
   const len = range.to - range.from;
   const toTime = (clientX: number) => {
     const r = bar.current!.getBoundingClientRect();
@@ -67,7 +100,9 @@ function Timeline({ range, bars, playhead, current, onPick, legend }: { range: R
             {label}
           </span>
         ))}
-        <span className="ml-auto text-faint">Click the timeline to play from that time · ← → move one minute</span>
+        <span className={cx("ml-auto", splitting ? "font-medium text-accent" : "text-faint")}>
+          {splitting ? "Split: click the start and the end of the clip, or drag across the bar" : "Click the timeline to play from that time · ← → move one minute"}
+        </span>
       </div>
       <div
         ref={bar}
@@ -78,10 +113,37 @@ function Timeline({ range, bars, playhead, current, onPick, legend }: { range: R
         aria-valuemax={Math.round(len / 60000)}
         aria-valuenow={playhead ? Math.round((playhead - range.from) / 60000) : 0}
         aria-valuetext={playhead ? `${new Date(playhead).toLocaleDateString()} ${CLOCK.format(new Date(playhead))}` : "No position"}
-        className="relative h-9 cursor-pointer rounded-lg border border-line bg-c-lowest"
-        onClick={(e) => onPick(toTime(e.clientX))}
-        onMouseMove={(e) => setHover(toTime(e.clientX))}
-        onMouseLeave={() => setHover(null)}
+        className={cx("relative h-9 rounded-lg border bg-c-lowest", splitting ? "cursor-crosshair border-accent" : "cursor-pointer border-line")}
+        onMouseDown={(e) => {
+          if (splitting) drag.current = { x: e.clientX, t: toTime(e.clientX), moved: false };
+        }}
+        onMouseUp={(e) => {
+          const d = drag.current;
+          drag.current = null;
+          if (!d || !splitting) return;
+          if (d.moved) {
+            const t = toTime(e.clientX);
+            onSplit!({ from: Math.min(d.t, t), to: Math.max(d.t, t) });
+          } else {
+            onSplit!(splitClick(split!, d.t));
+          }
+        }}
+        onClick={(e) => {
+          if (!splitting) onPick(toTime(e.clientX));
+        }}
+        onMouseMove={(e) => {
+          const t = toTime(e.clientX);
+          setHover(t);
+          const d = drag.current;
+          if (d && splitting && Math.abs(e.clientX - d.x) > 4) {
+            d.moved = true;
+            onSplit!({ from: Math.min(d.t, t), to: Math.max(d.t, t) });
+          }
+        }}
+        onMouseLeave={() => {
+          setHover(null);
+          drag.current = null;
+        }}
         onKeyDown={(e) => {
           if (playhead === null) return;
           if (e.key === "ArrowRight") onPick(playhead + 60_000);
@@ -101,6 +163,16 @@ function Timeline({ range, bars, playhead, current, onPick, legend }: { range: R
             />
           );
         })}
+        {split?.from != null && (
+          <div
+            aria-label="Marked clip"
+            className="pointer-events-none absolute -inset-y-0.5 rounded border-x-2 border-accent bg-accent/25"
+            style={{
+              left: pct(Math.max(range.from, split.from)),
+              width: split.to !== null ? `calc(${pct(Math.min(range.to, split.to))} - ${pct(Math.max(range.from, split.from))})` : "2px",
+            }}
+          />
+        )}
         {playhead !== null && playhead >= range.from && playhead < range.to && (
           <div className="pointer-events-none absolute -inset-y-1 w-0.5 bg-warn" style={{ left: pct(playhead) }}>
             <span className="absolute -top-1 left-1/2 -translate-x-1/2 border-x-[5px] border-t-[6px] border-x-transparent border-t-[var(--warn)]" />
@@ -218,21 +290,34 @@ export function PlaybackPage() {
     [],
   );
 
-  // First visit: the first camera, today. From Live View: that camera.
+  // From Live View: that camera, today. Otherwise nothing is chosen for the
+  // operator (as in SmartPSS): pick a camera and it is searched.
   useEffect(() => {
     if (!channels.data || channels.data.length === 0) return;
     if (focusChannel !== null && recordable.has(focusChannel)) {
       useApp.setState({ focusChannel: null });
       setPicked(new Set([focusChannel]));
       runSearch([focusChannel], presetRange("today"), "", source);
-      return;
     }
-    if (query === null) {
-      const first = channels.data[0].id;
-      setPicked(new Set([first]));
-      runSearch([first], presetRange("today"), "", source);
+  }, [channels.data, focusChannel, recordable, runSearch, source]);
+
+  /** Removes one camera from the results (its tab's close button). */
+  const closeCamera = (id: number) => {
+    setPicked((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+    if (!query) return;
+    const ids = query.ids.filter((x) => x !== id);
+    if (ids.length === 0) {
+      setQuery(null);
+      setActive(null);
+    } else {
+      setQuery({ ...query, ids });
+      if (active === id) setActive(ids[0]);
     }
-  }, [channels.data, focusChannel, recordable, query, runSearch, source]);
+  };
 
   const search = () => runSearch([...picked].filter((id) => recordable.has(id)), { from: fromText ? fromLocalInput(fromText) : NaN, to: toText ? fromLocalInput(toText) : NaN }, type, source);
   const applyPreset = (p: Preset) => {
@@ -327,6 +412,8 @@ export function PlaybackPage() {
   listRef.current = list;
   const recorder = useRef<RecorderPlayerHandle>(null);
   const [clipDialog, setClipDialog] = useState<{ start: number; end: number } | null>(null);
+  /** Split: marking a clip on the timeline, to download it without typing times. */
+  const [split, setSplit] = useState<SplitMarks | null>(null);
   const [exportsOpen, setExportsOpen] = useState(false);
   const [exportsActive, setExportsActive] = useState(false);
   // Poll every 1.5 s while a job is queued or running, otherwise slowly.
@@ -505,7 +592,7 @@ export function PlaybackPage() {
 
   return (
     <div className="flex min-h-0 flex-1">
-      <aside aria-label="Search recordings" className="flex w-[300px] shrink-0 flex-col overflow-y-auto border-r border-line bg-c-lowest">
+      <aside aria-label="Search recordings" className="flex w-[300px] shrink-0 flex-col overflow-y-auto overflow-x-hidden border-r border-line bg-c-lowest">
         <div className="flex h-11 shrink-0 items-center gap-2 px-3">
           <SearchIcon size={16} className="text-accent" aria-hidden />
           <h2 className="flex-1 text-[14px] font-medium">Search recordings</h2>
@@ -513,7 +600,7 @@ export function PlaybackPage() {
             <RefreshCw size={15} />
           </IconButton>
         </div>
-        <div className="grid gap-2 px-3 pb-2">
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 px-3 pb-2">
           <RecordingCalendar
             month={calMonth}
             onMonth={setCalMonth}
@@ -523,7 +610,7 @@ export function PlaybackPage() {
             note={marks.note}
             onPick={pickDay}
           />
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-[minmax(0,1fr)] gap-2">
             <Field label="Start date and time">
               <input type="datetime-local" step={1} value={fromText} onChange={(e) => setFromText(e.target.value)} className="h-8 w-full rounded-[10px] border border-line-strong bg-c-lowest px-2 text-[11.5px] text-fg [color-scheme:dark]" />
             </Field>
@@ -564,14 +651,23 @@ export function PlaybackPage() {
               variant="check"
               checked={picked}
               dense
+              startCollapsed
               emptyText="No cameras you may play back."
-              onToggle={(ids, on) =>
+              onToggle={(ids, on) => {
+                // From the recorder one camera plays at a time: ticking a single
+                // camera chooses it (replacing the previous one) and searches it
+                // at once, as in SmartPSS.
+                if (on && ids.length === 1 && source === "nvr") {
+                  setPicked(new Set(ids));
+                  runSearch(ids, query?.range ?? presetRange("today"), type, source);
+                  return;
+                }
                 setPicked((prev) => {
                   const next = new Set(prev);
                   ids.forEach((id) => (on ? next.add(id) : next.delete(id)));
                   return next;
-                })
-              }
+                });
+              }}
             />
           ) : (
             <div className="flex min-h-0 flex-1 flex-col gap-2 px-3">
@@ -637,20 +733,25 @@ export function PlaybackPage() {
           {tabs.length > 1 && (
             <div role="tablist" aria-label="Camera to play" className="ml-2 flex min-w-0 gap-1 overflow-x-auto">
               {tabs.map((g) => (
-                <button
-                  key={g.channelId}
-                  role="tab"
-                  type="button"
-                  aria-selected={activeId === g.channelId}
-                  onClick={() => setActive(g.channelId)}
-                  className={cx("h-7 shrink-0 rounded-full px-3 text-xs", activeId === g.channelId ? "bg-pc text-on-pc" : "text-muted hover:bg-c hover:text-fg")}
-                >
-                  {g.name} <span className="tabular text-faint">{g.count}</span>
-                </button>
+                <span key={g.channelId} className={cx("flex h-7 shrink-0 items-center rounded-full pl-3 pr-1 text-xs", activeId === g.channelId ? "bg-pc text-on-pc" : "text-muted hover:bg-c hover:text-fg")}>
+                  <button role="tab" type="button" aria-selected={activeId === g.channelId} onClick={() => setActive(g.channelId)}>
+                    {g.name} <span className="tabular text-faint">{g.count}</span>
+                  </button>
+                  <button type="button" aria-label={`Close ${g.name}`} title="Close" onClick={() => closeCamera(g.channelId)} className="ml-1 flex h-5 w-5 items-center justify-center rounded-full hover:bg-black/20">
+                    <X size={12} />
+                  </button>
+                </span>
               ))}
             </div>
           )}
-          {tabs.length === 1 && <span className="text-[13px] font-medium">{tabs[0].name}</span>}
+          {tabs.length === 1 && (
+            <span className="flex items-center gap-1 text-[13px] font-medium">
+              {tabs[0].name}
+              <IconButton label={`Close ${tabs[0].name}`} onClick={() => closeCamera(tabs[0].channelId)}>
+                <X size={14} />
+              </IconButton>
+            </span>
+          )}
           {nvr && activeDevice && !activeDevice.error && !activeDevice.skewKnown && (
             <Badge tone="warn" title="The recorder's clock offset is not known yet, so times may be off by the recorder's drift.">
               Recorder clock not checked
@@ -805,11 +906,50 @@ export function PlaybackPage() {
               </span>
             )}
             <span className="flex-1" />
-            {can("export.video") && (
+            {can("export.video") && nvr && split && (
+              <span className="tabular flex items-center gap-2 text-[12px]" aria-live="polite">
+                {split.from === null ? (
+                  <span className="text-muted">Mark the start on the timeline</span>
+                ) : split.to === null ? (
+                  <span className="text-muted">From {CLOCK.format(new Date(split.from))} · now mark the end</span>
+                ) : (
+                  <span className="font-medium text-fg">
+                    {CLOCK.format(new Date(split.from))} → {CLOCK.format(new Date(split.to))} ({formatDuration(Math.round((split.to - split.from) / 1000))})
+                  </span>
+                )}
+                <Button
+                  variant="filled"
+                  icon={<Download size={15} />}
+                  disabled={split.from === null || split.to === null || split.to <= split.from}
+                  onClick={() => {
+                    if (split.from === null || split.to === null) return;
+                    setClipDialog({ start: split.from, end: split.to });
+                    setSplit(null);
+                  }}
+                >
+                  Download clip
+                </Button>
+                <Button variant="text" onClick={() => setSplit(null)}>
+                  Cancel
+                </Button>
+              </span>
+            )}
+            {can("export.video") && !split && (
               <>
                 <Button variant="tonal" icon={<Camera size={15} />} disabled={nvr ? recState !== "playing" : !current} onClick={() => void snapshot()}>
                   Snapshot
                 </Button>
+                {nvr && (
+                  <Button
+                    variant="tonal"
+                    icon={<Scissors size={15} />}
+                    disabled={!activeDevice || activeDevice.spans.length === 0}
+                    title="Mark a clip on the timeline, then download it"
+                    onClick={() => setSplit({ from: null, to: null })}
+                  >
+                    Split
+                  </Button>
+                )}
                 {nvr ? (
                   <Button
                     variant="filled"
@@ -867,6 +1007,8 @@ export function PlaybackPage() {
             playhead={playhead}
             current={nvr ? null : current ? `r${current.rec.id}` : null}
             onPick={pick}
+            split={nvr ? split : null}
+            onSplit={setSplit}
           />
         </div>
       </div>

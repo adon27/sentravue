@@ -10,7 +10,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(()
 
 import { useApp } from "../services/store";
 import { resetLivePrefsCache } from "../services/livePrefs";
-import { PlaybackPage } from "./Playback";
+import { PlaybackPage, splitClick } from "./Playback";
 
 const tree = {
   groups: [],
@@ -73,6 +73,8 @@ afterEach(cleanup);
 
 async function renderPage() {
   await act(async () => {
+    // As when opened from a Live View tile: that camera is chosen and searched.
+    useApp.setState({ focusChannel: 100 });
     render(<PlaybackPage />);
   });
   await screen.findByText(/recorded period\(s\) on the recorder/);
@@ -172,5 +174,53 @@ describe("Playback", () => {
     });
     expect(invoke.mock.calls.filter((c) => c[0] === "search_device_recordings").length).toBeGreaterThan(before);
     expect(screen.getByText("2 recorded period(s) on the recorder on this day")).toBeTruthy();
+  });
+});
+
+describe("Playback camera choice (as in SmartPSS)", () => {
+  it("does not pick a camera by itself", async () => {
+    useApp.setState({ focusChannel: null });
+    await act(async () => {
+      render(<PlaybackPage />);
+    });
+    await screen.findByText("Search recordings");
+    expect(invoke.mock.calls.some((c) => c[0] === "search_device_recordings")).toBe(false);
+  });
+});
+
+describe("Split: mark a clip on the timeline and download it", () => {
+  it("first click sets the start, the second the end in either order, a third starts again", () => {
+    expect(splitClick({ from: null, to: null }, 10)).toEqual({ from: 10, to: null });
+    expect(splitClick({ from: 10, to: null }, 30)).toEqual({ from: 10, to: 30 });
+    expect(splitClick({ from: 30, to: null }, 10)).toEqual({ from: 10, to: 30 });
+    expect(splitClick({ from: 10, to: 30 }, 50)).toEqual({ from: 50, to: null });
+  });
+
+  it("marks 06:00 to 12:00 with two clicks and opens Export clip with those times", async () => {
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Split" }));
+    const bar = screen.getByRole("slider", { name: "Time of day" });
+    // The bar spans the whole day: 1000 px wide from x = 0.
+    bar.getBoundingClientRect = () => ({ left: 0, width: 1000, top: 0, height: 36, right: 1000, bottom: 36, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    fireEvent.mouseDown(bar, { clientX: 250 });
+    fireEvent.mouseUp(bar, { clientX: 250 });
+    fireEvent.mouseDown(bar, { clientX: 500 });
+    fireEvent.mouseUp(bar, { clientX: 500 });
+    expect(screen.getByLabelText("Marked clip")).toBeTruthy();
+    expect(screen.getByText(/→/).textContent).toMatch(/06:00:00.*12:00:00.*6h/);
+    fireEvent.click(screen.getByRole("button", { name: "Download clip" }));
+    const dialog = screen.getByRole("dialog", { name: "Export clip from the recorder" });
+    expect((within(dialog).getByLabelText("Start") as HTMLInputElement).value).toMatch(/T06:00/);
+    expect((within(dialog).getByLabelText("End") as HTMLInputElement).value).toMatch(/T12:00/);
+    // Manual times can still be typed in the dialog.
+    expect((within(dialog).getByLabelText("End") as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it("Cancel leaves Split without opening anything", async () => {
+    await renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Split" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Split" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Export clip from the recorder" })).toBeNull();
   });
 });

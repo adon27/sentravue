@@ -35,6 +35,9 @@ pub fn parse_kv(body: &str) -> BTreeMap<String, String> {
 
 async fn cgi(http: &DeviceHttp, path: &str) -> AppResult<BTreeMap<String, String>> {
     let r = http.get(path).await?;
+    if refused_login(&r.body) {
+        return Err(AppError::DeviceAuth);
+    }
     if !r.ok() {
         let detail = r.body.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
         return Err(match r.status {
@@ -98,6 +101,9 @@ pub fn parse_time(kv: &BTreeMap<String, String>) -> AppResult<NaiveDateTime> {
 pub async fn clock(http: &DeviceHttp) -> AppResult<NaiveDateTime> {
     let path = "/cgi-bin/global.cgi?action=getCurrentTime";
     let r = http.get(path).await?;
+    if refused_login(&r.body) {
+        return Err(AppError::DeviceAuth);
+    }
     if !r.ok() {
         // Same reporting as other CGI calls (status and the device's words).
         return parse_time(&cgi(http, path).await?);
@@ -108,6 +114,13 @@ pub async fn clock(http: &DeviceHttp) -> AppResult<NaiveDateTime> {
         AppError::Device(m) => AppError::Device(format!("{m} (the device said: \"{}\")", reply_excerpt(&r.body))),
         other => other,
     })
+}
+
+/// Older Dahua firmware (3.210, 2017; seen on .52 on 17 Nov 2026) answers a
+/// wrong password with HTTP 200 and "Error ErrorID=0, Detail=Invalid Authority!"
+/// instead of 401.
+pub fn refused_login(body: &str) -> bool {
+    body.contains("Invalid Authority")
 }
 
 /// The first 120 characters of a device reply, on one line.
@@ -513,6 +526,12 @@ mod tests {
             "/cgi-bin/configManager.cgi?action=setConfig&NTP.Enable=true&NTP.Address=pool.ntp.org&NTP.Port=123&NTP.UpdatePeriod=60"
         );
         assert!(set_ntp_path("a&b=c", 60).contains("NTP.Address=a%26b%3Dc&"));
+    }
+
+    #[test]
+    fn invalid_authority_is_a_refused_login() {
+        assert!(refused_login("Error\r\nErrorID=0, Detail=Invalid Authority!\r\n"));
+        assert!(!refused_login("result=2026-11-17 10:50:39\r\n"));
     }
 
     #[test]

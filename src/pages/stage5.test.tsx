@@ -71,14 +71,13 @@ describe("Home", () => {
     expect(screen.getByText("System healthy")).toBeTruthy();
   });
 
-  it("marks modules without a backend as unavailable and never invents figures for them", async () => {
+  it("hides modules that are not built yet and never invents figures for them", async () => {
     invoke.mockImplementation((cmd: string) => (cmd === "dashboard" ? Promise.resolve(dashboard) : new Promise(() => undefined)));
     await act(async () => {
       render(<DashboardPage eventTick={0} />);
     });
     await screen.findByText("Welcome to");
-    const wall = screen.getByRole("button", { name: /Video Wall/ }) as HTMLButtonElement;
-    expect(wall.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: /Video Wall/ })).toBeNull();
     expect(screen.queryByText(/People Count\b/)).toBeNull();
     expect(screen.queryByText(/Peak Activity/)).toBeNull();
     expect(screen.queryByText(/%\s*uptime/i)).toBeNull();

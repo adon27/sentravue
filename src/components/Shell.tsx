@@ -519,7 +519,8 @@ function Sidebar({ current, counts, collapsed, onToggle }: { current: PageId; co
     <nav aria-label="Main" className={cx("flex shrink-0 flex-col border-r border-line bg-c-lowest transition-[width]", collapsed ? "w-[72px]" : "w-[244px]")}>
       <div className="flex-1 overflow-y-auto overflow-x-hidden px-2.5 py-2">
         {NAV_SECTIONS.map((section) => {
-          const items = section.items.filter((i) => (i.kind === "unavailable" ? !restricted : allowed(i)));
+          // Modules not built yet ("Soon") are not listed; they appear once they exist.
+          const items = section.items.filter((i) => i.kind !== "unavailable" && allowed(i));
           if (items.length === 0) return null;
           return (
             <div key={section.title} className="mb-1">

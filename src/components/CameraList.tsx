@@ -121,6 +121,7 @@ export function CameraList({
   onToggle,
   onActivate,
   onActivateMany,
+  startCollapsed = false,
   emptyText = "No cameras are available to you.",
   dense,
 }: {
@@ -137,6 +138,8 @@ export function CameraList({
   onActivate?: (id: number) => void;
   /** "drag" variant: a whole recorder (or place) was double-clicked; its enabled cameras in order. */
   onActivateMany?: (ids: number[]) => void;
+  /** Recorders start folded; the operator opens the ones needed (Playback, as in SmartPSS). */
+  startCollapsed?: boolean;
   emptyText?: string;
   dense?: boolean;
 }) {
@@ -213,7 +216,8 @@ export function CameraList({
       <div className="min-h-0 flex-1 overflow-auto px-1.5 pb-2" role="tree" aria-label={prefs.mode === "place" ? "Cameras by place" : "Cameras by recorder"}>
         {sections.length === 0 && <div className="px-3 py-6 text-center text-xs text-muted">{searching ? "No cameras match the search." : emptyText}</div>}
         {sections.map((s) => {
-          const open = searching || !collapsed.has(s.key);
+          // "collapsed" holds the sections the operator flipped from the default.
+          const open = searching || (startCollapsed ? collapsed.has(s.key) : !collapsed.has(s.key));
           const ids = s.rows.filter((r) => r.channel.enabled).map((r) => r.channel.id);
           const all = variant === "check" && ids.length > 0 && ids.every((id) => checked?.has(id));
           const some = variant === "check" && ids.some((id) => checked?.has(id));

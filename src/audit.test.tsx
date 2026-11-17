@@ -213,6 +213,7 @@ describe("FE-04 playback reselects a reloaded recording", () => {
     });
     signIn(["playback.view"], false);
     await act(async () => {
+      useApp.setState({ focusChannel: 100 });
       render(<PlaybackPage />);
     });
     fireEvent.change(screen.getByLabelText("Source"), { target: { value: "local" } });

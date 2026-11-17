@@ -97,13 +97,13 @@ describe("Shell", () => {
     expect(within(nav).getByRole("button", { name: "Home" }).getAttribute("aria-current")).toBe("page");
   });
 
-  it("shows unavailable modules as disabled, not as working pages", () => {
+  it("does not list modules that are not built yet (owner, 17 Nov)", () => {
     render(<Shell locked={false} />);
     const nav = screen.getByRole("navigation", { name: "Main" });
-    const wall = within(nav).getByRole("button", { name: /Video Wall/ });
-    expect(wall.getAttribute("aria-disabled")).toBe("true");
-    fireEvent.click(wall);
-    expect(useApp.getState().page).toBe("dashboard");
+    for (const name of [/Video Wall/, /People Counting/, /Heat Map/, /PC NVR/, /Reports/, /Analytics/]) {
+      expect(within(nav).queryByRole("button", { name })).toBeNull();
+    }
+    expect(within(nav).getByRole("button", { name: /Tour & Task/ })).toBeTruthy();
   });
 
   it("shows a live-view-only user only Live View, with no Home, Settings or unavailable modules", () => {

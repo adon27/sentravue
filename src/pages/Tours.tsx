@@ -302,6 +302,7 @@ export function ToursPage() {
                 tree={tree.data}
                 hosts={hosts}
                 variant="check"
+                startCollapsed
                 checked={inWindow}
                 onToggle={toggleCameras}
                 dense
