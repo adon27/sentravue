@@ -24,9 +24,30 @@ pub async fn list_devices(core: &Core, token: &str) -> AppResult<Vec<Device>> {
     repo::list_devices(&core.db).await
 }
 
-pub async fn create_device(core: &Core, token: &str, input: DeviceInput) -> AppResult<Device> {
+/// Fills in the driver when the form left it to CUL VMS (`"auto"`), by
+/// asking the device without logging in. The type (NVR, DVR...) is then
+/// read from the device after the first login, as SmartPSS does.
+async fn resolve_driver(input: &mut DeviceInput) -> AppResult<()> {
+    if input.driver != "auto" {
+        return Ok(());
+    }
+    let host = crate::devices::model::validate_host(&input.host)?;
+    let port = u16::try_from(input.http_port).map_err(|_| AppError::invalid("HTTP port must be 1 to 65535"))?;
+    input.driver = match crate::devices::drivers::detect_driver(&host, port, input.use_https).await {
+        Some(d) => d.to_string(),
+        None => {
+            return Err(AppError::invalid(format!(
+                "no device answered at {host} on port {port}: check the address and that the device is on"
+            )))
+        }
+    };
+    Ok(())
+}
+
+pub async fn create_device(core: &Core, token: &str, mut input: DeviceInput) -> AppResult<Device> {
     let s = session(core, token)?;
     permit(core, &s, p::DEVICES_MANAGE).await?;
+    resolve_driver(&mut input).await?;
     let d = repo::create_device(&core.db, input).await?;
     audit_ok(
         core,
@@ -111,12 +132,17 @@ async fn read_device(core: &Core, d: &Device) -> AppResult<(SyncResult, &'static
                 repo::set_device_identity(&core.db, d.id, &id.manufacturer, &id.model, &id.firmware, &id.serial_number)
                     .await?;
                 repo::set_device_clock(&core.db, d.id, report.clock_skew_secs).await?;
-                // Hikvision's deviceType is unreliable on these DVRs; Dahua's class is not.
-                if d.driver == "dahua" {
+                // The type comes from the device, as in SmartPSS: Dahua's class
+                // (or its model name); Hikvision's model name (its deviceType is
+                // unreliable on these DVRs).
+                let kind = if d.driver == "dahua" {
                     use crate::devices::vendor_import::{dahua_kind, dahua_kind_from_model};
-                    if let Some(kind) = dahua_kind(&id.device_class).or_else(|| dahua_kind_from_model(&id.model)) {
-                        repo::set_device_kind(&core.db, d.id, kind).await?;
-                    }
+                    dahua_kind(&id.device_class).or_else(|| dahua_kind_from_model(&id.model))
+                } else {
+                    drivers::hikvision_kind_from_model(&id.model)
+                };
+                if let Some(kind) = kind {
+                    repo::set_device_kind(&core.db, d.id, kind).await?;
                 }
                 if let Some(skew) = report.clock_skew_secs.filter(|s| s.abs() >= CLOCK_SKEW_WARN_SECS) {
                     core.events
@@ -490,9 +516,15 @@ async fn request_credentials(core: &Core, req: &TestRequest) -> AppResult<Device
 
 /// Tests reachability and, for ONVIF-capable drivers, authentication and
 /// capability discovery. Nothing is stored.
-pub async fn test_connection(core: &Core, token: &str, req: TestRequest) -> AppResult<TestResult> {
+pub async fn test_connection(core: &Core, token: &str, mut req: TestRequest) -> AppResult<TestResult> {
     let s = session(core, token)?;
     permit(core, &s, p::DEVICES_MANAGE).await?;
+    if req.driver == "auto" {
+        let host = crate::devices::model::validate_host(&req.host)?;
+        let port = u16::try_from(req.http_port).map_err(|_| AppError::invalid("HTTP port must be 1 to 65535"))?;
+        req.driver =
+            crate::devices::drivers::detect_driver(&host, port, req.use_https).await.unwrap_or("rtsp").to_string();
+    }
     let creds = request_credentials(core, &req).await?;
     let mut result = TestResult {
         http_reachable: probe_reachable(&creds.host, creds.http_port).await,
@@ -1238,12 +1270,61 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn device_type_is_found_without_logging_in() {
+        use crate::devices::drivers::{self, http::testserver};
+        // Dahua: the CGI challenges with "Login to <serial>".
+        let (dahua, dahua_hits) = testserver::start_counted(vec![], Some("Login to 9Z0000SIMA00002")).await;
+        assert_eq!(drivers::detect_driver("127.0.0.1", dahua, false).await, Some("dahua"));
+        assert_eq!(dahua_hits.load(std::sync::atomic::Ordering::SeqCst), 1, "one request, no login");
+
+        // Hikvision: no Dahua CGI, but /ISAPI/ asks for a login.
+        let hik = testserver::start(vec![], None).await;
+        let hik_auth = testserver::start(vec![("/ISAPI/System/deviceInfo", 401, "")], None).await;
+        assert_eq!(drivers::detect_driver("127.0.0.1", hik_auth, false).await, Some("hikvision"));
+        // Nothing recognised: a plain RTSP source.
+        assert_eq!(drivers::detect_driver("127.0.0.1", hik, false).await, Some("rtsp"));
+
+        // Nothing listening at all.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        assert_eq!(drivers::detect_driver("127.0.0.1", port, false).await, None);
+
+        // Adding with driver "auto" stores the detected one.
+        let f = fixture().await;
+        let mut dev = input("New recorder", "127.0.0.1", "auto");
+        dev.http_port = dahua as i64;
+        let d = create_device(&f.core, &f.admin.token, dev).await.unwrap();
+        assert_eq!(d.driver, "dahua");
+    }
+
+    #[test]
+    fn hikvision_type_comes_from_the_model_name() {
+        use crate::devices::drivers::hikvision_kind_from_model as k;
+        assert_eq!(k("DS-7A08HQHI-K1"), Some("dvr"), "the site's Turbo HD DVRs");
+        assert_eq!(k("DS-7608NI-K2"), Some("nvr"));
+        assert_eq!(k("DS-7732NXI-K4"), Some("nvr"));
+        assert_eq!(k("DS-2CD2143G2-I"), Some("ip_camera"));
+        assert_eq!(k(""), None);
+    }
+
+    #[tokio::test]
     async fn saving_a_new_password_shows_online_within_seconds() {
         use crate::devices::drivers::http::testserver;
         let f = fixture().await;
         let t = &f.admin.token;
         let port = testserver::start(
-            vec![("/cgi-bin/global.cgi?action=getCurrentTime", 200, "result=2026-11-17 12:00:00\r\n")],
+            vec![
+                ("/cgi-bin/global.cgi?action=getCurrentTime", 200, "result=2026-11-17 12:00:00\r\n"),
+                // Coming online starts the channel import; answer it as .70 does.
+                ("/cgi-bin/magicBox.cgi?action=getDeviceType", 200, "type=DH-XVR5108HS\r\n"),
+                ("/cgi-bin/magicBox.cgi?action=getDeviceClass", 200, "class=HCVR\r\n"),
+                (
+                    "/cgi-bin/configManager.cgi?action=getConfig&name=ChannelTitle",
+                    200,
+                    "table.ChannelTitle[0].Name=CB IV Hall\r\n",
+                ),
+            ],
             Some("Login to X"),
         )
         .await;

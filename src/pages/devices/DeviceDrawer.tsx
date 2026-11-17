@@ -16,6 +16,7 @@ const KINDS: DeviceKind[] = ["nvr", "dvr", "hybrid_dvr", "ip_camera"];
 const DRIVERS: DeviceDriver[] = ["dahua", "hikvision", "onvif", "rtsp"];
 
 const DRIVER_HELP: Record<DeviceDriver, string> = {
+  auto: "CUL VMS asks the device what it is (Dahua, Hikvision, ONVIF or RTSP) without logging in, then reads its type, model and channels after the first login.",
   onvif: "Standards-based. Channels, stream addresses and PTZ are read from the device.",
   hikvision: "Hikvision's own web interface, RTSP addresses, plus ONVIF when enabled. Channels are imported automatically after adding.",
   dahua: "Dahua's own web interface, RTSP addresses, plus ONVIF when enabled. Channels are imported automatically after adding.",
@@ -25,8 +26,10 @@ const DRIVER_HELP: Record<DeviceDriver, string> = {
 export function emptyDevice(groupId: number | null): DeviceInput {
   return {
     name: "",
+    // Both are read from the device, as in SmartPSS; "nvr" is replaced
+    // after the first login.
     kind: "nvr",
-    driver: "dahua",
+    driver: "auto",
     host: "",
     http_port: 80,
     rtsp_port: 554,
@@ -211,20 +214,26 @@ export function DeviceDrawer({
             <Input value={form.name} onChange={(e) => set("name", e.target.value)} onBlur={() => touch("name")} aria-invalid={!!shown("name")} placeholder="e.g. Library NVR" maxLength={128} />
           </Field>
           <div className="grid grid-cols-2 gap-2.5">
-            <Field label="Device type" required>
-              <Select value={form.kind} onChange={(e) => set("kind", e.target.value as DeviceKind)}>
-                {KINDS.map((k) => (
-                  <option key={k} value={k}>
-                    {deviceKindLabel(k)}
-                  </option>
-                ))}
-              </Select>
-            </Field>
+            {isNew ? (
+              <Field label="Device type" hint="Read from the device after adding.">
+                <Input value="Detected automatically" readOnly disabled />
+              </Field>
+            ) : (
+              <Field label="Device type" required>
+                <Select value={form.kind} onChange={(e) => set("kind", e.target.value as DeviceKind)}>
+                  {KINDS.map((k) => (
+                    <option key={k} value={k}>
+                      {deviceKindLabel(k)}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            )}
             <Field label="Integration" required>
               <Select value={form.driver} onChange={(e) => set("driver", e.target.value as DeviceDriver)} title={DRIVER_HELP[form.driver]}>
-                {DRIVERS.map((d) => (
+                {(isNew ? (["auto", ...DRIVERS] as DeviceDriver[]) : DRIVERS).map((d) => (
                   <option key={d} value={d}>
-                    {driverLabel(d).replace(" (RTSP + ONVIF)", "")}
+                    {d === "auto" ? "Automatic (recommended)" : driverLabel(d).replace(" (RTSP + ONVIF)", "")}
                   </option>
                 ))}
               </Select>

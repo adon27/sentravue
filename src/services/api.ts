@@ -116,7 +116,8 @@ export interface PermissionInfo {
 }
 
 export type DeviceKind = "ip_camera" | "nvr" | "dvr" | "hybrid_dvr";
-export type DeviceDriver = "onvif" | "rtsp" | "dahua" | "hikvision";
+/** "auto": only when adding; CUL VMS asks the device what it is. */
+export type DeviceDriver = "auto" | "onvif" | "rtsp" | "dahua" | "hikvision";
 
 export interface Device {
   id: number;

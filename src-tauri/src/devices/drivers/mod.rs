@@ -189,6 +189,68 @@ pub async fn check(creds: &DeviceCredentials) -> AppResult<Option<i64>> {
     Ok(Some(skew_secs(clock, chrono::Local::now().naive_local())))
 }
 
+/// Recognises the kind of device at an address without logging in, so
+/// detection never counts as a failed login. Dahua answers its CGI with
+/// `401` and the realm "Login to <serial>"; Hikvision answers `/ISAPI/`
+/// with `401`; anything that offers ONVIF's device service is ONVIF;
+/// otherwise the device is treated as a plain RTSP source. `None` when
+/// nothing answers on the HTTP port.
+pub async fn detect_driver(host: &str, http_port: u16, use_https: bool) -> Option<&'static str> {
+    let http = crate::devices::onvif::soap::http_client(use_https, Duration::from_secs(4)).ok()?;
+    let scheme = if use_https { "https" } else { "http" };
+    let base = format!("{scheme}://{}:{http_port}", crate::devices::model::url_host(host));
+    let get = |path: &'static str| {
+        let req = http.get(format!("{base}{path}"));
+        async move { req.send().await.ok() }
+    };
+    let challenge = |r: &reqwest::Response| {
+        r.headers()
+            .get_all("www-authenticate")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .map(|v| v.to_ascii_lowercase())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let dahua = get("/cgi-bin/magicBox.cgi?action=getDeviceType").await?;
+    if dahua.status() == reqwest::StatusCode::UNAUTHORIZED && challenge(&dahua).contains("login to") {
+        return Some("dahua");
+    }
+    if let Some(r) = get("/ISAPI/System/deviceInfo").await {
+        if r.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Some("hikvision");
+        }
+    }
+    // A Dahua device whose realm is worded differently still has the CGI.
+    if dahua.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Some("dahua");
+    }
+    if let Some(r) = get("/onvif/device_service").await {
+        if r.status() != reqwest::StatusCode::NOT_FOUND {
+            return Some("onvif");
+        }
+    }
+    Some("rtsp")
+}
+
+/// Device kind from a Hikvision model name. Hikvision's own `deviceType`
+/// is unreliable on these DVRs (the site's DS-7A08HQHI-K1 reports "IPC").
+pub fn hikvision_kind_from_model(model: &str) -> Option<&'static str> {
+    let m = model.trim().to_ascii_uppercase();
+    if m.starts_with("DS-2C") || m.starts_with("DS-2D") || m.starts_with("DS-2X") {
+        Some("ip_camera")
+    } else if ["HQHI", "HUHI", "HGHI", "HTHI", "HQHR", "HUHR"].iter().any(|t| m.contains(t)) {
+        Some("dvr")
+    } else if m.contains("NI-") || m.contains("NXI") || m.contains("NI/") || m.ends_with("NI") {
+        Some("nvr")
+    } else if m.starts_with("DS-7") || m.starts_with("DS-9") || m.starts_with("IDS-7") || m.starts_with("IDS-9") {
+        // Recorders without a recognised suffix: most of these are DVRs.
+        Some("dvr")
+    } else {
+        None
+    }
+}
+
 /// Tries one user name and password with a single request. `Ok(true)`:
 /// accepted. `Ok(false)`: rejected, and the device has counted one failed
 /// login. `Err`: the device could not be asked (unreachable, timed out).

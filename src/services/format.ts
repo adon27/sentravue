@@ -114,6 +114,7 @@ export function deviceKindLabel(kind: string): string {
 }
 
 const DRIVER: Record<string, string> = {
+  auto: "Automatic",
   onvif: "ONVIF",
   rtsp: "Generic RTSP",
   dahua: "Dahua (RTSP + ONVIF)",
