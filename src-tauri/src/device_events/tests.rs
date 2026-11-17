@@ -273,6 +273,62 @@ async fn dropped_stream_reconnects_and_repeats_are_folded() {
     assert_eq!((got[0].kind.as_str(), got[0].channel_id), (kind::TAMPER, Some(ch)));
 }
 
+/// Older Dahua firmware sends no heartbeat: its quiet stream is kept open
+/// instead of being dropped (and logged in to again) every 30 s.
+#[tokio::test]
+async fn quiet_dahua_stream_without_heartbeats_is_kept_open() {
+    let (core, _dir) = core().await;
+    core.device_events.set_timing(Timing {
+        idle_dahua: Duration::from_millis(100),
+        idle_quiet: Duration::from_secs(60),
+        ..fast()
+    });
+    let script =
+        Script { content_type: "multipart/x-mixed-replace; boundary=myboundary", chunks: vec![], hold_open: true };
+    let (port, hits) = testserver::start_streaming(DAHUA_PATH, None, script).await;
+    let d = repo::create_device(&core.db, device("dahua", port)).await.unwrap();
+    core.device_events.sync(&core).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(hits.load(SeqCst), 1, "one login, not one per heartbeat timeout");
+    assert_eq!(core.device_events.status_of(d.id).unwrap().state, "connected");
+}
+
+/// Once a stream has sent a heartbeat, silence still means it is dead.
+#[tokio::test]
+async fn dahua_stream_that_stops_its_heartbeats_is_reopened() {
+    let (core, _dir) = core().await;
+    core.device_events.set_timing(Timing {
+        idle_dahua: Duration::from_millis(100),
+        idle_quiet: Duration::from_secs(60),
+        ..fast()
+    });
+    let script = Script {
+        content_type: "multipart/x-mixed-replace; boundary=myboundary",
+        chunks: vec![(0, dahua_part("Heartbeat"))],
+        hold_open: true,
+    };
+    let (port, hits) = testserver::start_streaming(DAHUA_PATH, None, script).await;
+    repo::create_device(&core.db, device("dahua", port)).await.unwrap();
+    core.device_events.sync(&core).await.unwrap();
+    for _ in 0..60 {
+        if hits.load(SeqCst) >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(hits.load(SeqCst) >= 2, "reopened after the heartbeats stopped");
+}
+
+#[test]
+fn basic_only_recorders_are_reopened_at_most_every_floor() {
+    let t = Timing::default();
+    for failures in [1, 3, 20] {
+        assert!(reconnect_delay(&t, failures, true) >= t.basic_only_floor);
+        assert!(reconnect_delay(&t, failures, false) <= t.backoff_max.mul_f64(1.2));
+    }
+    assert!(reconnect_delay(&t, 1, false) < Duration::from_secs(10));
+}
+
 #[tokio::test]
 async fn subscriptions_follow_the_device_list_and_the_setting() {
     let (core, _dir) = core().await;

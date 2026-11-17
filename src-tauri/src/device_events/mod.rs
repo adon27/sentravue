@@ -14,7 +14,12 @@
 //! same alarm on the same channel within a few seconds are folded into
 //! one event; the end of a condition (Stop / inactive) is not recorded.
 //!
-//! A dropped stream is reopened with backoff (5 s doubling to 5 min). No
+//! A dropped stream is reopened with backoff (5 s doubling to 5 min). Older
+//! Dahua firmware (V3.2xx) ignores `heartbeat=5` and sends nothing until
+//! an alarm, so a Dahua stream is held to the 30 s heartbeat rule only once
+//! it has sent a heartbeat; until then it may stay quiet for 15 min. Each
+//! reopen is a login, so a recorder that offers only Basic login (password
+//! sent base64-encoded) is reopened no more than every 15 min. No
 //! connection is attempted while the device's status is `auth_failed`, and
 //! a subscription the recorder refuses (401) stops until the device's
 //! settings change: recorders lock an account after a few failed logins.
@@ -54,6 +59,12 @@ pub struct Timing {
     pub header_timeout: Duration,
     /// Silence after which a Dahua stream (heartbeat every 5 s) is dead.
     pub idle_dahua: Duration,
+    /// Silence allowed on a Dahua stream that has not sent a heartbeat
+    /// (older firmware sends nothing between alarms).
+    pub idle_quiet: Duration,
+    /// Least delay before reopening the stream of a recorder that offers
+    /// only Basic login.
+    pub basic_only_floor: Duration,
     /// Silence after which a Hikvision stream is dead. Firmware V4.30
     /// sends a heartbeat every few seconds; others may be quieter.
     pub idle_hikvision: Duration,
@@ -78,6 +89,8 @@ impl Default for Timing {
             connect_timeout: Duration::from_secs(5),
             header_timeout: Duration::from_secs(10),
             idle_dahua: Duration::from_secs(30),
+            idle_quiet: Duration::from_secs(15 * 60),
+            basic_only_floor: Duration::from_secs(15 * 60),
             idle_hikvision: Duration::from_secs(120),
             dedup_window: Duration::from_secs(10),
             healthy_after: Duration::from_secs(60),
@@ -243,6 +256,17 @@ pub fn backoff(timing: &Timing, failures: u32) -> Duration {
     base.mul_f64(jitter)
 }
 
+/// Delay before reopening a stream: the backoff, and for a recorder that
+/// offers only Basic login at least [`Timing::basic_only_floor`].
+pub fn reconnect_delay(timing: &Timing, failures: u32, basic_only: bool) -> Duration {
+    let delay = backoff(timing, failures);
+    if basic_only {
+        delay.max(timing.basic_only_floor)
+    } else {
+        delay
+    }
+}
+
 fn set_status(status: &StatusMap, device_id: i64, state: &'static str, detail: impl Into<String>) {
     let mut map = lock(status);
     let entry = map.entry(device_id).or_insert_with(|| SubscriptionStatus {
@@ -323,7 +347,11 @@ async fn run_device(core: Weak<Core>, device_id: i64, timing: Timing, status: St
             return;
         }
         failures = if started.elapsed() >= timing.healthy_after { 1 } else { failures + 1 };
-        let delay = backoff(&timing, failures);
+        let basic_only = repo::credentials(&db, device_id)
+            .await
+            .map(|c| crate::devices::drivers::http::offers_only_basic(&c))
+            .unwrap_or(false);
+        let delay = reconnect_delay(&timing, failures, basic_only);
         tracing::info!(
             device_id,
             host = %device.host,
@@ -360,6 +388,9 @@ async fn subscribe(ctx: &Ctx<'_>, timing: &Timing, dedup: &mut Dedup) -> AppResu
         return Err(AppError::Device(format!("the recorder did not open the alarm stream (HTTP {})", stream.status)));
     }
     let hik = device.driver == "hikvision";
+    // Older Dahua firmware never sends a heartbeat; until one arrives the
+    // stream may be quiet for long stretches.
+    let mut heard_heartbeat = hik;
     let mut splitter = match parse::boundary(&stream.content_type) {
         Some(b) => parse::PartSplitter::multipart(&b),
         None if hik => parse::PartSplitter::hikvision_documents(),
@@ -368,10 +399,14 @@ async fn subscribe(ctx: &Ctx<'_>, timing: &Timing, dedup: &mut Dedup) -> AppResu
     tracing::info!(device_id = device.id, host = %device.host, "alarm stream open");
     set_status(ctx.status, device.id, "connected", "");
     loop {
-        let Some(chunk) = stream.next_chunk(idle).await? else {
+        let wait = if heard_heartbeat { idle } else { timing.idle_quiet };
+        let Some(chunk) = stream.next_chunk(wait).await? else {
             return Err(AppError::Device("the recorder closed the alarm stream".into()));
         };
         for part in splitter.push(&chunk) {
+            if !hik && !heard_heartbeat && parse::is_dahua_heartbeat(&part) {
+                heard_heartbeat = true;
+            }
             let alarms = if hik { parse::hikvision(&part).into_iter().collect() } else { parse::dahua(&part) };
             for alarm in alarms {
                 handle(ctx, alarm, dedup).await;

@@ -219,6 +219,12 @@ pub struct RawAlarm {
     pub details: serde_json::Value,
 }
 
+/// True for the `Heartbeat` part a Dahua stream sends every few seconds
+/// when the firmware honours `heartbeat=`.
+pub fn is_dahua_heartbeat(part: &str) -> bool {
+    part.trim().eq_ignore_ascii_case("heartbeat")
+}
+
 /// Parses one Dahua part. Heartbeats and lines without a code give
 /// nothing; a part may carry more than one event.
 pub fn dahua(body: &str) -> Vec<RawAlarm> {
