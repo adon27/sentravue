@@ -142,6 +142,11 @@ fn signed_in_check_due(device_id: i64, now: Instant) -> bool {
         .is_none_or(|t| now.saturating_duration_since(*t) >= BASIC_SIGNED_IN_EVERY)
 }
 
+/// When the device last had a signed-in check (any driver that signs in).
+fn last_signed_in(device_id: i64) -> Option<Instant> {
+    SIGNED_IN_AT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&device_id).copied())
+}
+
 fn note_signed_in_check(device_id: i64, now: Instant) {
     SIGNED_IN_AT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(device_id, now);
 }
@@ -323,13 +328,17 @@ pub async fn pass(core: &Arc<Core>, states: &mut States) -> AppResult<usize> {
         let presence_due = camera_presence_due(&core, states.get(&d.id), &d, now);
         tasks.spawn(async move {
             let _permit = limiter.acquire_owned().await;
+            let signed_in_before = last_signed_in(d.id);
             let outcome = check(&core, &d).await;
             if let Err(e) = apply(&core, &d, &outcome).await {
                 tracing::error!(device_id = d.id, error = %e, "storing device status failed");
             }
             // Only after a login that just worked, so it never adds to a
-            // refused one.
-            let presence = if presence_due && outcome.status == "online" {
+            // refused one. A Basic-only recorder found online by the light,
+            // credential-free check has not signed in: its password is not
+            // sent again just for this.
+            let signed_in_now = last_signed_in(d.id) != signed_in_before;
+            let presence = if presence_due && signed_in_now && outcome.status == "online" {
                 Some(refresh_camera_presence(&core, &d).await)
             } else {
                 None

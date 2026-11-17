@@ -109,7 +109,9 @@ export interface Snapshot {
   channels: Map<number, Item>;
 }
 
-const isDown = (i: Item) => i.enabled && i.status !== "online" && i.status !== "unknown";
+// An empty recorder slot ("no_camera") is not a camera that went down.
+/** Exported for tests. */
+export const isDown = (i: Item) => i.enabled && i.status !== "online" && i.status !== "unknown" && i.status !== "no_camera";
 
 /**
  * One pushed change applied to the snapshot. Only ids already in the user's
