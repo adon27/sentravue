@@ -25,6 +25,12 @@ pub struct EngineConfig {
     /// How long an unused stream stays connected (lets a user flip between
     /// layouts without reconnecting).
     pub linger: Duration,
+    /// How long an unused live stream stays connected: going to Playback or
+    /// Events and back to Live View then shows the wall at once instead of
+    /// reconnecting every camera. At most `max_viewers` unused live streams
+    /// are kept (oldest closed first), so a tour cannot pile them up.
+    /// Recorder playbacks use `linger`.
+    pub live_linger: Duration,
     pub ticket_ttl: Duration,
     /// File that keeps the channels using the private protocol (port 37777)
     /// across restarts; `None` keeps them in memory only.
@@ -37,6 +43,7 @@ impl Default for EngineConfig {
             max_viewers: 64,
             max_connecting: 8,
             linger: Duration::from_secs(8),
+            live_linger: Duration::from_secs(120),
             ticket_ttl: Duration::from_secs(30),
             dvrip_memory: None,
         }
@@ -61,6 +68,7 @@ pub struct StreamManager {
     viewers: Arc<AtomicUsize>,
     max_viewers: AtomicUsize,
     linger: Duration,
+    live_linger: Mutex<Duration>,
     ticket_ttl: Duration,
     validator: Mutex<Option<ViewerValidator>>,
 }
@@ -110,6 +118,7 @@ impl StreamManager {
             viewers: Arc::new(AtomicUsize::new(0)),
             max_viewers: AtomicUsize::new(config.max_viewers.max(1)),
             linger: config.linger,
+            live_linger: Mutex::new(config.live_linger.max(config.linger)),
             ticket_ttl: config.ticket_ttl,
             validator: Mutex::new(None),
         })
@@ -155,26 +164,47 @@ impl StreamManager {
     /// Closes sessions that have had no consumer for the linger period.
     pub fn reap(&self) {
         let mut stopped = Vec::new();
+        let live_linger = self.live_linger();
         {
             let mut sessions = self.sessions();
-            sessions.retain(|_, session| {
+            sessions.retain(|key, session| {
                 let mut idle = session.idle_since.lock().unwrap_or_else(|e| e.into_inner());
                 if session.hub.subscriber_count() > 0 {
                     *idle = None;
                     return true;
                 }
+                let linger = if key.is_playback() { self.linger } else { live_linger };
                 match *idle {
                     None => {
                         *idle = Some(Instant::now());
                         true
                     }
-                    Some(since) if since.elapsed() < self.linger => true,
+                    Some(since) if since.elapsed() < linger => true,
                     Some(_) => {
                         stopped.push(session.clone());
                         false
                     }
                 }
             });
+            // Unused live streams kept for a quick return: no more than the
+            // live stream limit (oldest closed first). A tour leaves each
+            // step's cameras unused; without this they would pile up on the
+            // recorders.
+            let cap = self.max_viewers();
+            let mut idle_live: Vec<(Instant, StreamKey)> = sessions
+                .iter()
+                .filter(|(k, s)| !k.is_playback() && s.hub.subscriber_count() == 0)
+                .filter_map(|(k, s)| (*s.idle_since.lock().unwrap_or_else(|e| e.into_inner())).map(|t| (t, *k)))
+                .collect();
+            if idle_live.len() > cap {
+                idle_live.sort_by_key(|(t, _)| *t);
+                let excess = idle_live.len() - cap;
+                for (_, key) in idle_live.into_iter().take(excess) {
+                    if let Some(s) = sessions.remove(&key) {
+                        stopped.push(s);
+                    }
+                }
+            }
         }
         for s in stopped {
             self.finish(&s);
@@ -193,6 +223,16 @@ impl StreamManager {
 
     pub fn events(&self) -> broadcast::Receiver<EngineEvent> {
         self.shared.events.subscribe()
+    }
+
+    /// How long an unused live stream stays connected (see
+    /// [`EngineConfig::live_linger`]); never shorter than the playback linger.
+    pub fn set_live_linger(&self, d: Duration) {
+        *self.live_linger.lock().unwrap_or_else(|e| e.into_inner()) = d.max(self.linger);
+    }
+
+    fn live_linger(&self) -> Duration {
+        *self.live_linger.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn set_max_viewers(&self, n: usize) {
@@ -347,6 +387,7 @@ mod tests {
                 max_viewers,
                 max_connecting: 2,
                 linger: Duration::from_millis(linger_ms),
+                live_linger: Duration::from_millis(linger_ms),
                 ticket_ttl: Duration::from_millis(80),
                 dvrip_memory: None,
             },
@@ -437,6 +478,32 @@ mod tests {
         .await
         .expect("error state expected");
         assert!(state.message().contains("channel"));
+    }
+
+    /// Unused live streams stay connected for a quick return to Live View,
+    /// but never more of them than the live stream limit (oldest first).
+    #[tokio::test]
+    async fn unused_live_streams_linger_up_to_the_limit() {
+        let m = StreamManager::new(
+            EngineConfig {
+                max_viewers: 2,
+                max_connecting: 2,
+                linger: Duration::from_millis(10),
+                live_linger: Duration::from_secs(600),
+                ticket_ttl: Duration::from_millis(80),
+                dvrip_memory: None,
+            },
+            unreachable_resolver(),
+        );
+        for n in 1..=3 {
+            drop(m.subscribe(key(n)));
+            m.reap(); // marks it unused
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        m.reap();
+        assert_eq!(m.session_count(), 2, "the oldest unused stream beyond the limit is closed");
+        let remaining: Vec<i64> = m.sessions().keys().map(|k| k.channel_id).collect();
+        assert!(!remaining.contains(&1), "{remaining:?}");
     }
 
     #[tokio::test]

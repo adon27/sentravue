@@ -17,7 +17,10 @@ const CRASH_REASON = "The video decoder stopped unexpectedly; reconnecting.";
 
 function workerCount(): number {
   const cores = navigator.hardwareConcurrency || 4;
-  return Math.max(1, Math.min(4, Math.floor(cores / 2)));
+  // Up to 8: on site (16 logical cores) 4 workers held a 144-tile wall to
+  // 0-5 fps while the processor was 80% idle; each worker is one thread
+  // that receives, decodes and draws its share of the tiles.
+  return Math.max(1, Math.min(8, Math.floor(cores / 2)));
 }
 
 export class PlayerPool {

@@ -553,7 +553,12 @@ async fn unused_streams_are_released() {
     let mut ws = open(&e, ch, StreamProfile::Main).await;
     until_state(&mut ws, "live").await;
     drop(ws);
-    // After the linger period the camera connection is closed.
+    // An unused live stream is kept a while, for a quick return to Live
+    // View ...
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(e.core.streams.session_count(), 1, "kept for a quick return");
+    // ... and the camera connection is closed once that time is over.
+    e.core.streams.set_live_linger(Duration::from_secs(1));
     wait_for("idle stream release", || async {
         e.core.streams.session_count() == 0 && e.sim.rtsp.connections.load(std::sync::atomic::Ordering::SeqCst) == 0
     })

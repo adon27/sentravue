@@ -84,7 +84,10 @@ pub const DEFINITIONS: &[Definition] = &[
     },
     Definition {
         key: MAX_CONNECTING,
-        default: "8",
+        // 16: a 100-camera wall fills in about half the time of 8 (measured
+        // on site, 18 Nov 2026); each attempt is one connection to one
+        // recorder, and recorders serve many at once.
+        default: "16",
         kind: Kind::Int { min: 1, max: 64 },
         label: "Simultaneous connection attempts",
         help: "",
