@@ -44,6 +44,7 @@ import { CameraList } from "../components/CameraList";
 import { Button, Confirm, ContextMenu, cx, EmptyState, Field, IconButton, Modal, Select, type MenuItem } from "../components/ui";
 import { fitTiles, layoutTiles, MAX_GRID, ViewEditor } from "./live/ViewEditor";
 import { loadTours, scheduleActive, tourHasCameras, tourTilesAt, type Tour } from "../services/tours";
+import { ASPECT_LABELS, type AspectMode } from "../modules/video/aspect";
 
 const PRESETS = [1, 2, 3, 4, 5, 6, 8] as const; // n x n: 1, 4, 9, 16, 25, 36, 64 tiles
 type Mode = "auto" | StreamProfile;
@@ -174,8 +175,8 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   const [maximised, setMaximised] = useState<number | null>(null);
   const [mode, setMode] = useState<Mode>("auto");
   const [overrides, setOverrides] = useState<Record<number, StreamProfile>>({});
-  /** Window scale per tile: true fills the tile (SmartPSS "Window Scale"). */
-  const [fills, setFills] = useState<Record<number, boolean>>({});
+  /** Window scale per tile (SmartPSS "Window Scale"). */
+  const [aspects, setAspects] = useState<Record<number, AspectMode>>({});
   /** Cameras whose main stream could not be decoded here; they use the sub stream (VID-07). */
   const fellBack = useRef(new Set<number>());
   const [showInfo, setShowInfo] = useState(true);
@@ -526,12 +527,14 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
         },
         { label: "Open in Playback", icon: <CirclePlay size={15} />, onSelect: () => go("playback", id) },
       );
+    const shape = aspects[index] ?? "original";
     items.push(
-      {
-        label: fills[index] ? "Show the whole picture" : "Fill the tile",
-        onSelect: () => setFills((f) => ({ ...f, [index]: !f[index] })),
-        separatorBefore: true,
-      },
+      ...(Object.keys(ASPECT_LABELS) as AspectMode[]).map((m, i) => ({
+        label: `Picture: ${ASPECT_LABELS[m]}`,
+        checked: shape === m,
+        onSelect: () => setAspects((a) => ({ ...a, [index]: m })),
+        separatorBefore: i === 0,
+      })),
       {
         label: current === "main" ? "Switch to sub stream" : "Switch to main stream",
         onSelect: () => setOverrides((o) => ({ ...o, [index]: current === "main" ? "sub" : "main" })),
@@ -737,7 +740,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
                       }}
                       channelId={id}
                       profile={profileFor(index, ch)}
-                      fill={fills[index] ?? false}
+                      aspect={aspects[index] ?? "original"}
                       name={ch.name}
                       active={streamsActive}
                       showInfo={showInfo}

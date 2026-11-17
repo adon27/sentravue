@@ -10,6 +10,7 @@ import { api, errorMessage, type StreamProfile } from "../../services/api";
 import { useApp } from "../../services/store";
 import { playerPool } from "../../modules/video/pool";
 import { useDigitalZoom } from "../../modules/video/zoom";
+import { useAspect, type AspectMode } from "../../modules/video/aspect";
 import type { FromWorker, HardwarePreference } from "../../modules/video/player.worker";
 import { toLocalInput } from "./search";
 
@@ -24,12 +25,13 @@ export type RecorderState = "idle" | "opening" | "playing" | "ended" | "error";
 
 export const RecorderPlayer = forwardRef<
   RecorderPlayerHandle,
-  { channelId: number; profile: StreamProfile; onState: (s: RecorderState, message: string) => void; onPosition: (ms: number | null) => void }
->(function RecorderPlayer({ channelId, profile, onState, onPosition }, ref) {
+  { channelId: number; profile: StreamProfile; onState: (s: RecorderState, message: string) => void; onPosition: (ms: number | null) => void; aspect?: AspectMode }
+>(function RecorderPlayer({ channelId, profile, onState, onPosition, aspect = "original" }, ref) {
   const host = useRef<HTMLDivElement>(null);
   /** Holds the picture; scaled and moved by the digital zoom. */
   const layer = useRef<HTMLDivElement>(null);
   const zoom = useDigitalZoom();
+  useAspect(host, layer, aspect);
   const stream = useRef<number | null>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const generation = useRef(0);

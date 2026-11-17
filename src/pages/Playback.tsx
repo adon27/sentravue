@@ -12,7 +12,8 @@ import { useHotkeys, usePolling } from "../hooks";
 import { locate, type Span } from "../modules/playback/plan";
 import { PlaybackError, RecordingPlayer } from "../modules/playback/player";
 import { CameraList } from "../components/CameraList";
-import { Badge, Button, cx, EmptyState, Field, IconButton, Notice, SearchField, Select, Spinner, Status } from "../components/ui";
+import { Badge, Button, ContextMenu, cx, EmptyState, Field, IconButton, Notice, SearchField, Select, Spinner, Status, type MenuItem } from "../components/ui";
+import { ASPECT_LABELS, type AspectMode } from "../modules/video/aspect";
 import { fromLocalInput, groupByCamera, isSingleDay, presetRange, RECORD_TYPES, ticks, toLocalInput, validRange, type Preset, type Range } from "./playback/search";
 import { RecorderPlayer, type RecorderPlayerHandle, type RecorderState } from "./playback/RecorderPlayer";
 import { announceQueued, ExportClipDialog, ExportsPanel } from "./playback/Exports";
@@ -426,6 +427,22 @@ export function PlaybackPage() {
   const [recSpeed, setRecSpeed] = useState(1);
   /** Playback grid, as in SmartPSS: 1 camera, or 4 / 9 / 16 played together on one timeline. */
   const [layout, setLayout] = useState<1 | 4 | 9 | 16>(1);
+  /** Window scale per camera (right-click on the picture), as in Live View. */
+  const [aspects, setAspects] = useState<Record<number, AspectMode>>({});
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const pictureMenu = (e: { preventDefault: () => void; clientX: number; clientY: number }, channelId: number) => {
+    e.preventDefault();
+    const shape = aspects[channelId] ?? "original";
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: (Object.keys(ASPECT_LABELS) as AspectMode[]).map((m) => ({
+        label: `Picture: ${ASPECT_LABELS[m]}`,
+        checked: shape === m,
+        onSelect: () => setAspects((a) => ({ ...a, [channelId]: m })),
+      })),
+    });
+  };
   const tileRefs = useRef(new Map<number, RecorderPlayerHandle>());
   const [tileStates, setTileStates] = useState<Record<number, RecorderState>>({});
   const gridGroups = nvr && layout > 1 ? deviceGroups.slice(0, layout) : [];
@@ -849,6 +866,10 @@ export function PlaybackPage() {
                         aria-label={`Window ${i + 1}: ${g.name}`}
                         aria-pressed={activeId === g.channelId}
                         onClick={() => setActive(g.channelId)}
+                        onContextMenu={(e) => {
+                          setActive(g.channelId);
+                          pictureMenu(e, g.channelId);
+                        }}
                         className={cx("relative min-h-0 min-w-0 bg-video", activeId === g.channelId && "outline outline-2 -outline-offset-2 outline-accent")}
                       >
                         <RecorderPlayer
@@ -859,6 +880,7 @@ export function PlaybackPage() {
                           channelId={g.channelId}
                           // Recorders record the main stream only (a sub-stream playback is 404 on .32).
                           profile="main"
+                          aspect={aspects[g.channelId] ?? "original"}
                           onState={(st) => {
                             setTileStates((m) => ({ ...m, [g.channelId]: st }));
                             if (g.channelId === activeId) setRecState(st);
@@ -882,7 +904,9 @@ export function PlaybackPage() {
                   )}
                 </div>
               ) : (
-                <RecorderPlayer key={activeDevice.channelId} ref={recorder} channelId={activeDevice.channelId} profile="main" onState={(st) => setRecState(st)} onPosition={setRecPos} />
+                <div className="h-full w-full" onContextMenu={(e) => pictureMenu(e, activeDevice.channelId)}>
+                  <RecorderPlayer key={activeDevice.channelId} ref={recorder} channelId={activeDevice.channelId} profile="main" aspect={aspects[activeDevice.channelId] ?? "original"} onState={(st) => setRecState(st)} onPosition={setRecPos} />
+                </div>
               )}
               {!grid && recState === "idle" && (
                 <div className="absolute inset-0 flex items-center justify-center">
@@ -1124,6 +1148,7 @@ export function PlaybackPage() {
           />
         </div>
       </div>
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} label="Picture" onClose={() => setMenu(null)} />}
       {clipDialog && activeDevice && (
         <ExportClipDialog
           channelId={activeDevice.channelId}
