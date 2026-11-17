@@ -723,7 +723,7 @@ interface ModalProps {
   footer?: ReactNode;
   width?: number;
   icon?: ReactNode;
-  /** False: no Close button, and Escape / clicking outside do nothing (FE-09). */
+  /** False: no Close button, and Escape does nothing (FE-09). Clicking outside never closes. */
   dismissible?: boolean;
 }
 
@@ -754,7 +754,9 @@ export function Modal({ title, onClose, children, footer, width = 520, icon, dis
   }, []);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-6" style={{ background: "var(--scrim)" }} onMouseDown={(e) => dismissible && e.target === e.currentTarget && onClose()}>
+    // A click outside never closes a dialog (owner: "without clicking close do
+    // not close the window"): only Close / ✕, the dialog's own buttons or Escape.
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-6" style={{ background: "var(--scrim)" }}>
       <div
         ref={panel}
         role="dialog"

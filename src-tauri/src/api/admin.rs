@@ -424,9 +424,9 @@ pub async fn add_network(core: &Core, token: &str, cidr: &str, label: &str) -> A
     let s = session(core, token)?;
     permit(core, &s, permissions::SETTINGS_MANAGE).await?;
     let parsed = Cidr::parse(cidr)?;
-    if !parsed.is_private() {
+    if !parsed.is_site_network() {
         return Err(AppError::invalid(
-            "only private networks (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, link-local) can be authorised",
+            "only this site's networks can be authorised: private ranges, or ranges in the same /16 as this computer",
         ));
     }
     if parsed.prefix < 16 {

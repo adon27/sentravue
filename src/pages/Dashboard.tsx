@@ -296,7 +296,7 @@ function RecordingCard({ eventTick }: { eventTick: number }) {
             <div className="text-[11.5px] text-muted">Recorder disks</div>
           </div>
         </div>
-        {s.channels_unknown > 0 && <p className="mt-1.5 text-[11.5px] text-faint">{s.channels_unknown} camera(s) could not be checked (recorder offline or did not answer).</p>}
+        {s.channels_unknown > 0 && <p className="mt-1.5 text-[11.5px] text-faint">{s.channels_unknown} not checked (recorder did not answer).</p>}
         {problems.length > 0 && (
           <ul className="mt-2 grid max-h-56 gap-1 overflow-auto" aria-label="Recording problems">
             {problems.map((p) => (
@@ -315,7 +315,6 @@ function RecordingCard({ eventTick }: { eventTick: number }) {
             ))}
           </ul>
         )}
-        <p className="mt-1.5 text-[11px] text-faint">Checked on the recorders every {r.interval_minutes} min, looking at the last {r.window_minutes} min.</p>
       </>
     );
   }

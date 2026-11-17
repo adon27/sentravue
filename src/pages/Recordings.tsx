@@ -492,7 +492,7 @@ export function RecordingsPage() {
   const [tab, setTab] = useState<"schedules" | "files">("schedules");
   return (
     <>
-      <PageHeader title="Recordings" description="Record cameras to local storage continuously, on a weekly schedule or on demand." />
+      <PageHeader title="Recordings" />
       <Tabs
         tabs={[
           { id: "schedules", label: "Schedules" },

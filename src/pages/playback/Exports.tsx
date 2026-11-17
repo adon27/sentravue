@@ -12,6 +12,26 @@ import { useApp } from "../../services/store";
 import { Button, EmptyState, Field, Modal, Notice, SegmentedControl, Status } from "../../components/ui";
 import { fromLocalInput, toLocalInput } from "./search";
 
+/** "MB_Reception_20261116_175800-180300.mp4", as the backend names clips. */
+export function suggestedClipName(camera: string, start: number, end: number): string {
+  const safe = camera.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^[._]+|[._]+$/g, "") || "Camera";
+  const d = (t: number) => toLocalInput(t).replace(/[-:]/g, "").replace("T", "_");
+  return `${safe}_${d(start)}-${d(end).slice(9)}.mp4`;
+}
+
+/** Asks where to save (Windows "Save as"); null when cancelled. Outside the app (tests): the clip folder. */
+async function askWhereToSave(name: string): Promise<string | null | undefined> {
+  try {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    // The clip folder as the starting place; never wait long for it.
+    const folders = await Promise.race([api.fileFolders().catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 1500))]);
+    const defaultPath = folders ? `${folders.clips}\\${name}` : name;
+    return await save({ title: "Save the clip as", defaultPath, filters: [{ name: "MP4 video", extensions: ["mp4"] }] });
+  } catch {
+    return undefined;
+  }
+}
+
 export const MAX_CLIP_MS = 4 * 3_600_000;
 
 export function validateClip(start: number, end: number): string | null {
@@ -39,7 +59,10 @@ export function ExportClipDialog({ channelId, camera, initial, onQueued, onClose
     setBusy(true);
     setError(null);
     try {
-      const job = await api.exportDeviceClip(channelId, toLocalInput(s), toLocalInput(e), profile, speed);
+      const path = await askWhereToSave(suggestedClipName(camera, s, e));
+      if (path === null) return; // cancelled in the dialog
+      const target = path && !/\.mp4$/i.test(path) ? `${path}.mp4` : path;
+      const job = await api.exportDeviceClip(channelId, toLocalInput(s), toLocalInput(e), profile, speed, target ?? undefined);
       onQueued(job);
     } catch (err) {
       setError(errorMessage(err));
@@ -60,7 +83,7 @@ export function ExportClipDialog({ channelId, camera, initial, onQueued, onClose
             Cancel
           </Button>
           <Button variant="filled" busy={busy} disabled={!!invalid} onClick={() => void submit()}>
-            Start export
+            Export…
           </Button>
         </>
       }
@@ -173,7 +196,6 @@ export function ExportsPanel({ jobs, error, onCancel, onClose }: { jobs: DeviceE
             );
           })}
         </ul>
-        <p className="text-[11px] text-faint">At most 2 exports per recorder and 10 in total run at once; others wait as Queued. The list clears when CUL VMS restarts; the files stay.</p>
       </div>
     </Modal>
   );

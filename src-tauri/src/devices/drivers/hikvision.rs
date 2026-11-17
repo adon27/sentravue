@@ -239,6 +239,33 @@ async fn time_zone(http: &DeviceHttp) -> AppResult<String> {
     Ok(doc.find("timeZone").map(|e| e.text.trim().to_string()).unwrap_or_default())
 }
 
+/// Replaces the text of the first `<name>` element (the channel name).
+pub fn replace_name(xml: &str, name: &str) -> Option<String> {
+    let start = xml.find("<name>")? + "<name>".len();
+    let end = start + xml[start..].find("</name>")?;
+    let escaped = name.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    Some(format!("{}{}{}", &xml[..start], escaped, &xml[end..]))
+}
+
+/// Renames an analog channel on the device (`/ISAPI/System/Video/inputs/channels/<n>`:
+/// read, change the name, write back). IP channels behind an NVR are not
+/// renamed there: writing their settings back can disturb the NVR's link to
+/// the camera, so they are renamed in CUL VMS only.
+pub async fn rename_channel(http: &DeviceHttp, number: i64, name: &str) -> AppResult<()> {
+    if number < 1 || number > IP_CHANNEL_OFFSET {
+        return Err(AppError::Unsupported(
+            "IP cameras behind a Hikvision NVR are renamed in CUL VMS only; rename them on the NVR to change it there".into(),
+        ));
+    }
+    let path = format!("/ISAPI/System/Video/inputs/channels/{number}");
+    let r = http.get(&path).await?;
+    if !(200..=299).contains(&r.status) {
+        return Err(AppError::Unsupported("the device does not offer renaming this channel".into()));
+    }
+    let body = replace_name(&r.body, name).ok_or_else(|| AppError::Device("the device's channel settings have no name".into()))?;
+    isapi_put(http, &path, &body).await
+}
+
 /// Sets the device clock in manual mode, keeping its time zone.
 pub async fn set_time(http: &DeviceHttp, t: NaiveDateTime) -> AppResult<()> {
     let zone = time_zone(http).await?;
@@ -327,6 +354,16 @@ pub async fn storage(http: &DeviceHttp) -> AppResult<super::StorageStatus> {
 mod tests {
     use super::super::http::testserver;
     use super::*;
+
+    #[test]
+    fn rename_changes_only_the_channel_name() {
+        let xml = "<VideoInputChannel><id>2</id><name>Camera 02</name><videoFormat>PAL</videoFormat></VideoInputChannel>";
+        assert_eq!(
+            replace_name(xml, "Gate <A>").unwrap(),
+            "<VideoInputChannel><id>2</id><name>Gate &lt;A&gt;</name><videoFormat>PAL</videoFormat></VideoInputChannel>"
+        );
+        assert!(replace_name("<x/>", "y").is_none());
+    }
     use crate::devices::repo::DeviceCredentials;
 
     const STORAGE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>

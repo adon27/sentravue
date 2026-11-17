@@ -155,7 +155,6 @@ function NetworkTab() {
     <div className="flex-1 space-y-4 overflow-auto p-5">
       <Card title="Networks authorised for discovery scans">
         <div className="space-y-3 p-4">
-          <p className="text-xs text-muted">Private ranges only, /16 or smaller.</p>
           {editable && (
             <div className="flex items-end gap-2">
               <div className="w-48">
@@ -187,7 +186,7 @@ function NetworkTab() {
           )}
           {networks.error && <Notice tone="crit">{networks.error}</Notice>}
           {(networks.data ?? []).length === 0 ? (
-            <p className="text-xs text-faint">No network is authorised. ONVIF discovery on the local segment still works.</p>
+            <p className="text-xs text-faint">None</p>
           ) : (
             <Table className="rounded-md border border-line">
               <thead>
@@ -588,7 +587,6 @@ function AboutTab() {
           <Logo size={64} />
           <h2 className="mt-2 text-xl font-semibold">CUL VMS</h2>
           <p className="text-sm text-muted">open-source video management system</p>
-          <p className="text-xs text-faint">Intelligent Video Surveillance &amp; Management</p>
           <div className="mt-2 flex gap-2">
             <Badge tone="info">Version {status?.version ?? "unknown"}</Badge>
             <Badge>Apache License 2.0</Badge>

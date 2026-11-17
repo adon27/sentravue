@@ -6,8 +6,10 @@
 //! JSON report (camera, recorder, range, clock skew, user, time), as the
 //! handover asks for evidential exports.
 //!
-//! Recorders send playback at normal speed, so a clip takes about as long
-//! as it lasts. Jobs run in the background with progress, at most 2 per
+//! Dahua recorders are asked for a download (`Rate-Control: no`): every
+//! frame as fast as the network and the recorder's disk allow. Others send
+//! at normal speed (or at the `Scale` asked), so a clip takes about as
+//! long as it lasts. Jobs run in the background with progress, at most 2 per
 //! recorder and 10 in all, and can be cancelled.
 
 use std::collections::{BTreeMap, HashMap};
@@ -288,6 +290,23 @@ pub struct ExportRequest {
     /// same either way.
     #[serde(default)]
     pub speed: Option<f32>,
+    /// Where to save, chosen in the "Save as" dialog: a full path ending in
+    /// .mp4. Empty or missing: the clip folder (Settings), with a generated name.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// Checks a chosen save path: absolute, `.mp4`, in an existing folder.
+fn chosen_path(p: &str) -> AppResult<PathBuf> {
+    let path = PathBuf::from(p.trim());
+    let ok_ext = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
+    if !path.is_absolute() || !ok_ext || p.len() > 400 || p.chars().any(char::is_control) {
+        return Err(AppError::invalid("choose where to save the clip as an .mp4 file"));
+    }
+    if !path.parent().is_some_and(|d| d.is_dir()) {
+        return Err(AppError::invalid("the folder chosen for the clip does not exist"));
+    }
+    Ok(path)
 }
 
 fn main_profile() -> StreamProfile {
@@ -312,6 +331,7 @@ pub async fn export_device_clip(core: &Core, token: &str, req: ExportRequest) ->
     if scale < 1.0 {
         return Err(AppError::invalid("an export cannot be slower than normal speed"));
     }
+    let target = req.path.as_deref().filter(|p| !p.trim().is_empty()).map(chosen_path).transpose()?;
     let channel = repo::get_channel(&core.db, req.channel_id).await?;
     let device = repo::get_device(&core.db, channel.device_id).await?;
     if !drivers::supports(&device.driver) {
@@ -351,7 +371,7 @@ pub async fn export_device_clip(core: &Core, token: &str, req: ExportRequest) ->
     let actor = s.actor();
     tokio::spawn(async move {
         let skew = device.clock_skew_secs.unwrap_or(0);
-        run_job(&core, &actor, id, device.id, req.profile, (start, end, scale), skew, cancel_rx).await;
+        run_job(&core, &actor, id, device.id, req.profile, (start, end, scale), skew, target, cancel_rx).await;
     });
     Ok(job)
 }
@@ -400,6 +420,7 @@ async fn run_job(
     profile: StreamProfile,
     (start, end, scale): (NaiveDateTime, NaiveDateTime, f32),
     skew: i64,
+    target: Option<PathBuf>,
     mut cancel: watch::Receiver<bool>,
 ) {
     let exports = &core.exports;
@@ -416,7 +437,7 @@ async fn run_job(
     };
     exports.update(id, |j| j.state = JobState::Running);
     let job = exports.get(id).expect("job exists");
-    let result = pull(core, id, &job, profile, (start, end, scale), skew, &mut cancel).await;
+    let result = pull(core, id, &job, profile, (start, end, scale), skew, target, &mut cancel).await;
     let (state, outcome) = match &result {
         Ok(_) => (JobState::Done, Outcome::Success),
         Err(e) if e == "cancelled" => (JobState::Cancelled, Outcome::Failure),
@@ -456,6 +477,7 @@ async fn pull(
     profile: StreamProfile,
     (start, end, scale): (NaiveDateTime, NaiveDateTime, f32),
     skew: i64,
+    target: Option<PathBuf>,
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<String, String> {
     let shift = chrono::Duration::seconds(skew);
@@ -465,15 +487,27 @@ async fn pull(
         device_end: end + shift,
         played: Duration::ZERO,
         scale,
+        download: true,
     });
     let key = StreamKey { channel_id: job.channel_id, profile, playback };
     let mut sub = core.streams.subscribe(key);
     let range_secs = (end - start).num_seconds().max(1) as f64;
     // Recorders send at normal speed; allow for reconnections.
     let deadline = Instant::now() + Duration::from_secs_f64(range_secs * 2.0 + 120.0);
-    let clip_dir = crate::api::files::clip_dir(core).await;
-    tokio::fs::create_dir_all(&clip_dir).await.map_err(|e| e.to_string())?;
-    let path = unique_path(&clip_dir, &clip_name(&job.camera, start, end));
+    let path = match target {
+        // The chosen file; an existing one is never overwritten (an earlier
+        // export may be evidence): "-2" is added instead.
+        Some(t) => {
+            let dir = t.parent().map(Path::to_path_buf).unwrap_or_default();
+            let name = t.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            unique_path(&dir, &name)
+        }
+        None => {
+            let clip_dir = crate::api::files::clip_dir(core).await;
+            tokio::fs::create_dir_all(&clip_dir).await.map_err(|e| e.to_string())?;
+            unique_path(&clip_dir, &clip_name(&job.camera, start, end))
+        }
+    };
     let mut writer: Option<ClipWriter> = None;
     let mut config: Option<Arc<VideoConfig>> = None;
     let mut note = String::new();

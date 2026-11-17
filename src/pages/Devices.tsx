@@ -291,7 +291,6 @@ export function DevicesPage() {
           </div>
           <div className="min-w-0">
             <h1 className="text-[28px] leading-tight font-semibold tracking-[-0.2px]">Devices</h1>
-            <p className="text-[13px] text-muted">Add, manage and configure cameras, DVRs, NVRs and encoders.</p>
             <p role="status" className="text-[12px] text-faint">
               {lastChange ? statusChangeText(lastChange, all.find((d) => d.id === lastChange.id)?.name) : ""}
             </p>

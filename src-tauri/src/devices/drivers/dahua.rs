@@ -256,6 +256,21 @@ pub fn set_ntp_path(server: &str, period_minutes: u32) -> String {
     )
 }
 
+/// Path that renames channel `number` (1-based) on the device
+/// (`configManager setConfig ChannelTitle[n].Name`, `n` 0-based).
+pub fn rename_path(number: i64, name: &str) -> String {
+    let name = url::form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>().replace('+', "%20"); // a literal + is already %2B
+    format!("/cgi-bin/configManager.cgi?action=setConfig&ChannelTitle[{}].Name={name}", number - 1)
+}
+
+/// Renames a channel on the recorder, as SmartPSS does.
+pub async fn rename_channel(http: &DeviceHttp, number: i64, name: &str) -> AppResult<()> {
+    if number < 1 {
+        return Err(AppError::invalid("this channel has no number on the device"));
+    }
+    cgi_set(http, &rename_path(number, name)).await
+}
+
 /// Turns on NTP. From Dahua's published API; not yet run on site.
 pub async fn set_ntp(http: &DeviceHttp, server: &str, period_minutes: u32) -> AppResult<()> {
     cgi_set(http, &set_ntp_path(server, period_minutes)).await
@@ -383,6 +398,14 @@ pub async fn storage(http: &DeviceHttp) -> AppResult<super::StorageStatus> {
 mod tests {
     use super::super::http::testserver;
     use super::*;
+
+    #[test]
+    fn rename_asks_for_the_zero_based_title_with_the_name_encoded() {
+        assert_eq!(
+            rename_path(3, "MB Lab & Store"),
+            "/cgi-bin/configManager.cgi?action=setConfig&ChannelTitle[2].Name=MB%20Lab%20%26%20Store"
+        );
+    }
     use crate::devices::repo::DeviceCredentials;
 
     #[test]

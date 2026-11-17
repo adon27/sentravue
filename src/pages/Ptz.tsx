@@ -131,7 +131,6 @@ export function PtzPage({ paused }: { paused: boolean }) {
       <PageHeader
         icon={<Move size={22} />}
         title="PTZ"
-        description="Pan, tilt, zoom and presets through the ONVIF PTZ service"
         actions={
           <Select aria-label="Camera" className="w-64" value={channelId ?? ""} onChange={(e) => setChannelId(Number(e.target.value))} disabled={cameras.length === 0}>
             {cameras.length === 0 && <option value="">No PTZ cameras</option>}
@@ -187,7 +186,6 @@ export function PtzPage({ paused }: { paused: boolean }) {
                     )}
                     {/* The backend offers zoom and presets for every PTZ camera
                         without asking it (FE-08), so say so. */}
-                    <p className="text-center text-[11px] text-faint">Zoom and presets are not confirmed by the camera; some cameras do not support them.</p>
                     <label className="w-full text-xs text-muted">
                       <span className="flex justify-between">
                         <span>Speed</span>
@@ -247,7 +245,6 @@ export function PtzPage({ paused }: { paused: boolean }) {
                           {tour ? "Stop tour" : "Start preset tour"}
                         </Button>
                       </div>
-                      <p className="text-[11px] text-faint">The tour runs while this page is open and stops on manual movement.</p>
                     </div>
                   </Card>
                 )}

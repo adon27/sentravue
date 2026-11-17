@@ -242,6 +242,11 @@ async fn create_channel(core: Ctx<'_>, token: String, device_id: i64, input: Cha
 }
 
 #[tauri::command]
+async fn rename_channel(core: Ctx<'_>, token: String, id: i64, name: String) -> AppResult<devices::RenameResult> {
+    devices::rename_channel(&core, &token, id, &name).await
+}
+
+#[tauri::command]
 async fn update_channel(core: Ctx<'_>, token: String, id: i64, input: ChannelInput) -> AppResult<Channel> {
     devices::update_channel(&core, &token, id, input).await
 }
@@ -665,6 +670,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         list_channels,
         create_channel,
         update_channel,
+        rename_channel,
         delete_channel,
         generate_channels,
         list_groups,

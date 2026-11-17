@@ -251,6 +251,8 @@ pub fn run() {
         // Must be the first plugin: a second copy exits here, before it
         // opens the database or connects to any device, so streams are
         // never doubled (a SmartPSS fault seen on site).
+        // The Windows "Save as" dialog for exports (only `dialog:allow-save` is granted).
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             tracing::info!("a second copy was started; focusing the running window");
             focus_main_window(app);

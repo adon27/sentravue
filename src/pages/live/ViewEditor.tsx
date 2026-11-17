@@ -278,7 +278,7 @@ export function ViewEditor({
             ))}
           </div>
           <p className="text-[11px] text-faint">
-            {filled} of {cells} tiles filled. Empty tiles stay blank on screen.
+            {filled} of {cells} tiles filled
           </p>
           {error && <Notice tone="crit">Not saved: {error}</Notice>}
         </section>
@@ -290,7 +290,6 @@ export function ViewEditor({
           <div className="flex min-h-0 flex-1 flex-col rounded-[12px] border border-line bg-c-lowest pt-2.5">
             <CameraList tree={tree} hosts={hosts} variant="check" checked={picked} onToggle={toggle} dense />
           </div>
-          <p className="text-[11px] text-faint">Tick a recorder or place to add all its cameras. Cameras that do not fit are left out.</p>
         </section>
       </div>
     </Modal>

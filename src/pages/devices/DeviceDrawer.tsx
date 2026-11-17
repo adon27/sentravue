@@ -239,8 +239,7 @@ export function DeviceDrawer({
               </Select>
             </Field>
           </div>
-          <p className="-mt-1.5 text-[11px] text-faint">{DRIVER_HELP[form.driver]}</p>
-          <Field label="Method to add" hint="CUL VMS connects by address. SmartPSS's P2P / serial-number method is not used.">
+          <Field label="Method to add">
             <Select value="ip" onChange={() => undefined}>
               <option value="ip">IP / Domain</option>
             </Select>

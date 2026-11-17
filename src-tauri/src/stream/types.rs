@@ -52,6 +52,9 @@ pub struct PlaybackEntry {
     pub played: std::time::Duration,
     /// Playback speed (1.0 normal), sent as RTSP `Scale`.
     pub scale: f32,
+    /// A download (export): Dahua recorders are asked to send every frame
+    /// as fast as the connection allows (`Rate-Control: no`).
+    pub download: bool,
 }
 
 /// Open recorder playbacks, by id.
@@ -125,6 +128,8 @@ pub struct StreamSource {
     /// Recorder playback speed sent as RTSP `Scale`; `None` for live video
     /// and normal-speed playback.
     pub scale: Option<f32>,
+    /// Ask for no real-time pacing (`Rate-Control: no`, Dahua downloads).
+    pub no_rate_control: bool,
 }
 
 impl std::fmt::Debug for StreamSource {
@@ -135,6 +140,7 @@ impl std::fmt::Debug for StreamSource {
             .field("password", &"<redacted>")
             .field("transport", &self.transport)
             .field("scale", &self.scale)
+            .field("no_rate_control", &self.no_rate_control)
             .finish()
     }
 }
@@ -387,6 +393,7 @@ mod tests {
             password: "topsecret".into(),
             transport: RtspTransport::Tcp,
             scale: None,
+            no_rate_control: false,
         };
         assert!(!format!("{s:?}").contains("topsecret"));
     }

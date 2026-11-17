@@ -19,6 +19,7 @@ import { fromLocalInput, groupByCamera, isSingleDay, presetRange, RECORD_TYPES, 
 import { RecorderPlayer, type RecorderPlayerHandle, type RecorderState } from "./playback/RecorderPlayer";
 import { announceQueued, ExportClipDialog, ExportsPanel } from "./playback/Exports";
 import { DateTimePicker } from "./playback/DateTimePicker";
+import { follow, panBy, windowAt, ZOOM_LEVELS, zoomAt } from "./playback/zoom";
 import { addMonths, chunks, daysWith, monthStart } from "./playback/calendar";
 
 const SPEEDS = [0.25, 0.5, 1, 2, 4, 8, 16];
@@ -88,15 +89,51 @@ function Timeline({
   const bar = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<number | null>(null);
   const drag = useRef<{ x: number; t: number; moved: boolean } | null>(null);
+  /** Right-button drag pans the zoomed timeline. */
+  const pan = useRef<{ x: number; view: Range } | null>(null);
   const splitting = !!split && !!onSplit;
-  const len = range.to - range.from;
+  // Zoom (as in SmartPSS): `view` is the visible part of the searched range.
+  const [view, setView] = useState<Range>(range);
+  useEffect(() => setView(range), [range.from, range.to]); // eslint-disable-line react-hooks/exhaustive-deps
+  const zoomed = view.to - view.from < range.to - range.from;
+  useEffect(() => {
+    if (playhead !== null && zoomed) setView((v) => follow(range, v, playhead));
+  }, [playhead]); // eslint-disable-line react-hooks/exhaustive-deps
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  // Mouse wheel zooms around the pointer; Shift + wheel pans. A native
+  // listener, so the page does not scroll at the same time.
+  useEffect(() => {
+    const el = bar.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const v = viewRef.current;
+      const r = el.getBoundingClientRect();
+      if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        const d = e.shiftKey ? e.deltaY : e.deltaX;
+        setView(panBy(range, v, (d / r.width) * (v.to - v.from)));
+        return;
+      }
+      const anchor = v.from + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * (v.to - v.from);
+      setView(zoomAt(range, v, e.deltaY > 0 ? 1.4 : 1 / 1.4, anchor));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [range.from, range.to]); // eslint-disable-line react-hooks/exhaustive-deps
+  const len = view.to - view.from;
   const toTime = (clientX: number) => {
     const r = bar.current!.getBoundingClientRect();
-    return range.from + Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * len;
+    return view.from + Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * len;
   };
-  const pct = (t: number) => `${((t - range.from) / len) * 100}%`;
-  const marks = ticks(range, 9);
-  const multiDay = len > 86_400_000;
+  const pct = (t: number) => `${((t - view.from) / len) * 100}%`;
+  const marks = ticks(view, 9);
+  const multiDay = range.to - range.from > 86_400_000;
+  const zoomTo = (span: number | null) => {
+    const center = playhead !== null && playhead >= range.from && playhead < range.to ? playhead : (view.from + view.to) / 2;
+    setView(windowAt(range, span, center));
+  };
+  const currentLevel = ZOOM_LEVELS.find((z) => (z.span === null ? !zoomed : Math.abs(z.span - len) < 1000))?.label;
   return (
     <div className="select-none px-4 pb-3 pt-1">
       <div className="mb-1.5 flex items-center gap-4 text-[11px] text-muted">
@@ -106,9 +143,28 @@ function Timeline({
             {label}
           </span>
         ))}
-        <span className={cx("ml-auto", splitting ? "font-medium text-accent" : "text-faint")}>
-          {splitting ? "Split: click the start and the end of the clip, or drag across the bar" : "Click the timeline to play from that time · ← → move one minute"}
+        <span className={cx("ml-auto truncate", splitting ? "font-medium text-accent" : "text-faint")}>
+          {splitting ? "Split: click the start and the end of the clip, or drag across the bar" : "Click to play · wheel to zoom · Shift + wheel or right-drag to move"}
         </span>
+        <div role="group" aria-label="Timeline zoom" className="flex shrink-0 items-center rounded-[8px] border border-line bg-c-lowest p-[2px]">
+          <button type="button" aria-label="Zoom out" title="Zoom out" className="h-6 w-6 rounded-[6px] text-[13px] text-muted hover:bg-c hover:text-fg" onClick={() => setView((v) => zoomAt(range, v, 2, (v.from + v.to) / 2))}>
+            −
+          </button>
+          {ZOOM_LEVELS.map((z) => (
+            <button
+              key={z.label}
+              type="button"
+              aria-pressed={currentLevel === z.label}
+              onClick={() => zoomTo(z.span)}
+              className={cx("h-6 rounded-[6px] px-2 text-[11px]", currentLevel === z.label ? "bg-pc font-medium text-on-pc" : "text-muted hover:bg-c hover:text-fg")}
+            >
+              {z.label}
+            </button>
+          ))}
+          <button type="button" aria-label="Zoom in" title="Zoom in" className="h-6 w-6 rounded-[6px] text-[13px] text-muted hover:bg-c hover:text-fg" onClick={() => setView((v) => zoomAt(range, v, 0.5, playhead !== null && playhead >= v.from && playhead < v.to ? playhead : (v.from + v.to) / 2))}>
+            +
+          </button>
+        </div>
       </div>
       <div
         ref={bar}
@@ -121,9 +177,18 @@ function Timeline({
         aria-valuetext={playhead ? `${new Date(playhead).toLocaleDateString()} ${CLOCK.format(new Date(playhead))}` : "No position"}
         className={cx("relative h-9 rounded-lg border bg-c-lowest", splitting ? "cursor-crosshair border-accent" : "cursor-pointer border-line")}
         onMouseDown={(e) => {
+          if (e.button === 2) {
+            pan.current = { x: e.clientX, view };
+            return;
+          }
           if (splitting) drag.current = { x: e.clientX, t: toTime(e.clientX), moved: false };
         }}
+        onContextMenu={(e) => e.preventDefault()}
         onMouseUp={(e) => {
+          if (pan.current) {
+            pan.current = null;
+            return;
+          }
           const d = drag.current;
           drag.current = null;
           if (!d || !splitting) return;
@@ -138,6 +203,12 @@ function Timeline({
           if (!splitting) onPick(toTime(e.clientX));
         }}
         onMouseMove={(e) => {
+          const pn = pan.current;
+          if (pn) {
+            const r = bar.current!.getBoundingClientRect();
+            setView(panBy(range, pn.view, ((pn.x - e.clientX) / r.width) * (pn.view.to - pn.view.from)));
+            return;
+          }
           const t = toTime(e.clientX);
           setHover(t);
           const d = drag.current;
@@ -149,6 +220,7 @@ function Timeline({
         onMouseLeave={() => {
           setHover(null);
           drag.current = null;
+          pan.current = null;
         }}
         onKeyDown={(e) => {
           if (playhead === null) return;
@@ -157,8 +229,8 @@ function Timeline({
         }}
       >
         {bars.map((b) => {
-          const start = Math.max(b.start, range.from);
-          const end = Math.min(b.end, range.to);
+          const start = Math.max(b.start, view.from);
+          const end = Math.min(b.end, view.to);
           if (end <= start) return null;
           return (
             <div
@@ -174,12 +246,12 @@ function Timeline({
             aria-label="Marked clip"
             className="pointer-events-none absolute -inset-y-0.5 rounded border-x-2 border-accent bg-accent/25"
             style={{
-              left: pct(Math.max(range.from, split.from)),
-              width: split.to !== null ? `calc(${pct(Math.min(range.to, split.to))} - ${pct(Math.max(range.from, split.from))})` : "2px",
+              left: pct(Math.min(view.to, Math.max(view.from, split.from))),
+              width: split.to !== null ? `calc(${pct(Math.max(view.from, Math.min(view.to, split.to)))} - ${pct(Math.min(view.to, Math.max(view.from, split.from)))})` : "2px",
             }}
           />
         )}
-        {playhead !== null && playhead >= range.from && playhead < range.to && (
+        {playhead !== null && playhead >= view.from && playhead < view.to && (
           <div className="pointer-events-none absolute -inset-y-1 w-0.5 bg-warn" style={{ left: pct(playhead) }}>
             <span className="absolute -top-1 left-1/2 -translate-x-1/2 border-x-[5px] border-t-[6px] border-x-transparent border-t-[var(--warn)]" />
           </div>
@@ -195,7 +267,7 @@ function Timeline({
         {marks.map((t) => (
           <span
             key={t}
-            className={cx("absolute whitespace-nowrap", (t - range.from) / len < 0.03 ? "" : (t - range.from) / len > 0.97 ? "-translate-x-full" : "-translate-x-1/2")}
+            className={cx("absolute whitespace-nowrap", (t - view.from) / len < 0.03 ? "" : (t - view.from) / len > 0.97 ? "-translate-x-full" : "-translate-x-1/2")}
             style={{ left: pct(t) }}
           >
             {multiDay && new Date(t).getHours() === 0 ? TICK_DAY.format(new Date(t)) : TICK.format(new Date(t))}
@@ -738,6 +810,7 @@ export function PlaybackPage() {
               variant="check"
               checked={picked}
               dense
+              onRenamed={() => void tree.reload()}
               startCollapsed
               emptyText="No cameras you may play back."
               onToggle={(ids, on) => {

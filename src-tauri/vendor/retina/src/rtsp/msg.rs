@@ -389,6 +389,8 @@ impl HeaderName {
         CSEQ => "CSeq",
         PUBLIC => "Public",
         RANGE => "Range",
+        // CUL VMS patch: Dahua "send as fast as possible" for downloads.
+        RATE_CONTROL => "Rate-Control",
         REQUIRE => "Require",
         RTP_INFO => "RTP-Info",
         // CUL VMS patch: playback speed (RFC 2326 section 12.34).

@@ -146,7 +146,7 @@ function CustomGridDialog({ rows, cols, onApply, onClose }: { rows: number; cols
           </Select>
         </Field>
       </div>
-      <p className="mt-3 text-xs text-muted">{r * c} tiles. How many streams can play smoothly at once depends on this computer and the network; check Settings → Diagnostics.</p>
+      <p className="mt-3 text-xs text-muted">{r * c} tiles</p>
     </Modal>
   );
 }
@@ -635,7 +635,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
               </IconButton>
             </div>
             {tree.data ? (
-              <CameraList tree={tree.data} hosts={hosts} variant="drag" startCollapsed inUse={inUse} onActivate={addCamera} onActivateMany={(ids) => addMany(selected, ids)} />
+              <CameraList tree={tree.data} hosts={hosts} variant="drag" startCollapsed inUse={inUse} onActivate={addCamera} onActivateMany={(ids) => addMany(selected, ids)} onRenamed={() => void tree.reload()} />
             ) : (
               <div className="flex-1 p-4 text-xs text-muted">{tree.error ?? "Loading cameras"}</div>
             )}

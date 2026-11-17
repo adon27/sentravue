@@ -282,6 +282,16 @@ pub async fn set_time(creds: &DeviceCredentials) -> AppResult<()> {
     }
 }
 
+/// Renames channel `number` on the device itself.
+pub async fn rename_channel(creds: &DeviceCredentials, number: i64, name: &str) -> AppResult<()> {
+    let http = http::DeviceHttp::new(creds, PROBE_TIMEOUT)?;
+    match creds.driver.as_str() {
+        "dahua" => dahua::rename_channel(&http, number, name).await,
+        "hikvision" => hikvision::rename_channel(&http, number, name).await,
+        other => Err(AppError::Unsupported(format!("renaming on the device is not available for '{other}' devices"))),
+    }
+}
+
 /// Turns on NTP against `server`.
 pub async fn set_ntp(creds: &DeviceCredentials, server: &str, interval_minutes: u32) -> AppResult<()> {
     let http = http::DeviceHttp::new(creds, PROBE_TIMEOUT)?;

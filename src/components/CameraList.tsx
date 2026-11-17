@@ -9,7 +9,9 @@ import { ChevronDown, ChevronRight, Server, Tag, Video } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { CameraTree, TreeChannel } from "../services/api";
 import { cameraListPrefs, loadLivePrefs, patchLivePrefs, type CameraListPrefs, type RecorderLabel } from "../services/livePrefs";
-import { cx, MenuButton, SearchField, SegmentedControl, StatusDot, statusTone } from "./ui";
+import { ContextMenu, cx, MenuButton, SearchField, SegmentedControl, StatusDot, statusTone } from "./ui";
+import { RenameCameraDialog } from "./RenameCamera";
+import { useApp } from "../services/store";
 
 export interface ListRow {
   channel: TreeChannel;
@@ -124,6 +126,7 @@ export function CameraList({
   startCollapsed = false,
   emptyText = "No cameras are available to you.",
   dense,
+  onRenamed,
 }: {
   tree: CameraTree;
   /** Recorder IP addresses by device id, when the user may see them. */
@@ -142,10 +145,22 @@ export function CameraList({
   startCollapsed?: boolean;
   emptyText?: string;
   dense?: boolean;
+  /** A camera was renamed (right-click > Rename): reload the list. */
+  onRenamed?: () => void;
 }) {
   const [prefs, setPrefs] = useState<CameraListPrefs>(cameraListPrefs(null));
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  // Right-click on a camera (SmartPSS): Rename, for users who manage devices.
+  const canRename = useApp((s) => s.can)("devices.manage") && !!onRenamed;
+  const [menu, setMenu] = useState<{ x: number; y: number; id: number; name: string } | null>(null);
+  const [renaming, setRenaming] = useState<{ id: number; name: string } | null>(null);
+  const cameraMenu = (e: React.MouseEvent, id: number, name: string) => {
+    if (!canRename) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({ x: e.clientX, y: e.clientY, id, name });
+  };
 
   // A choice made before the stored preference arrives wins over it.
   const touched = useRef(false);
@@ -290,6 +305,7 @@ export function CameraList({
                             onActivate?.(c.id);
                           }
                         }}
+                        onContextMenu={(e) => cameraMenu(e, c.id, c.name)}
                         title={c.enabled ? "Drag onto a tile, or double-click / Enter to add" : "This camera is disabled"}
                         className={cx("flex items-center gap-2 rounded-lg pl-7 pr-2 text-[14px] text-fg", dense ? "h-8" : "h-9", c.enabled ? "cursor-grab hover:bg-c" : "opacity-50")}
                       >
@@ -299,7 +315,7 @@ export function CameraList({
                         <StatusDot tone={statusTone(c.enabled ? c.status : "idle")} />
                       </div>
                     ) : (
-                      <label key={c.id} className={cx("flex cursor-pointer items-center gap-2 rounded-lg pl-7 pr-2 text-[14px] text-fg hover:bg-c", dense ? "h-8" : "h-9", !c.enabled && "opacity-50")}>
+                      <label key={c.id} onContextMenu={(e) => cameraMenu(e, c.id, c.name)} className={cx("flex cursor-pointer items-center gap-2 rounded-lg pl-7 pr-2 text-[14px] text-fg hover:bg-c", dense ? "h-8" : "h-9", !c.enabled && "opacity-50")}>
                         <input type="checkbox" className="h-4 w-4 accent-[var(--primary)]" disabled={!c.enabled} checked={on} onChange={(e) => onToggle?.([c.id], e.target.checked)} />
                         <span
                           className="flex min-w-0 flex-1 items-baseline gap-1.5"
@@ -321,6 +337,16 @@ export function CameraList({
           );
         })}
       </div>
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          label={menu.name}
+          items={[{ label: "Rename…", onSelect: () => setRenaming({ id: menu.id, name: menu.name }) }]}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      {renaming && <RenameCameraDialog id={renaming.id} name={renaming.name} onDone={() => onRenamed?.()} onClose={() => setRenaming(null)} />}
     </div>
   );
 }

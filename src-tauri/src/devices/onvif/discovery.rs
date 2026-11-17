@@ -242,6 +242,36 @@ impl Cidr {
     }
 }
 
+/// The address this computer uses to reach `ip` (no packet is sent: a
+/// UDP "connect" only picks the route).
+fn local_address_towards(ip: Ipv4Addr) -> Option<Ipv4Addr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect(SocketAddr::new(IpAddr::V4(ip), 9)).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(v4) if !v4.is_unspecified() => Some(v4),
+        _ => None,
+    }
+}
+
+/// Same /16 as `local` (e.g. 198.51.100.0/24 seen from 198.51.200.42).
+pub fn same_site_block(net: &Cidr, local: Ipv4Addr) -> bool {
+    net.prefix >= 16 && Cidr { network: u32::from(local) & 0xFFFF_0000, prefix: 16 }.contains_cidr(net)
+}
+
+impl Cidr {
+    /// A network of this site: private (RFC 1918), or inside the same /16 as
+    /// the address this computer uses to reach it. Campuses often number
+    /// their own networks from public-looking blocks (e.g. 198.51.x.x); a
+    /// genuinely outside network is still refused.
+    pub fn is_site_network(&self) -> bool {
+        if self.is_private() {
+            return true;
+        }
+        let probe = Ipv4Addr::from(self.network.wrapping_add(1));
+        local_address_towards(probe).is_some_and(|local| same_site_block(self, local))
+    }
+}
+
 impl std::fmt::Display for Cidr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}/{}", Ipv4Addr::from(self.network), self.prefix)
@@ -334,6 +364,17 @@ pub async fn scan_range(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_networks_share_the_computers_slash_16() {
+        let pc: Ipv4Addr = "198.51.200.42".parse().unwrap();
+        assert!(same_site_block(&Cidr::parse("198.51.100.0/24").unwrap(), pc));
+        assert!(!same_site_block(&Cidr::parse("172.51.150.0/24").unwrap(), pc));
+        assert!(!same_site_block(&Cidr::parse("8.8.8.0/24").unwrap(), pc));
+        assert!(!same_site_block(&Cidr::parse("172.0.0.0/8").unwrap(), pc), "wider than the /16");
+        // Private ranges are always site networks.
+        assert!(Cidr::parse("192.168.1.0/24").unwrap().is_site_network());
+    }
 
     #[test]
     fn cidr_parsing_and_membership() {

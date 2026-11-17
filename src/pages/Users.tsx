@@ -142,7 +142,6 @@ function RoleDialog({ role, permissions, tree, onSaved, onClose }: { role: Role 
               {tree.groups.length > 0 && (
                 <div>
                   <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-faint">Whole recorder groups (by the recorder's group, includes sub-groups)</div>
-                  <p className="mb-1 text-[11px] text-faint">A camera's own place under Organise cameras does not grant access; give such cameras individually below.</p>
                   {tree.groups.map((g) => (
                     <Checkbox key={g.id} label={g.name} checked={form.group_ids.includes(g.id)} onChange={(e) => toggle("group_ids", g.id, e.target.checked)} className="flex py-0.5" />
                   ))}
@@ -195,7 +194,6 @@ export function UsersPage() {
       <PageHeader
         icon={<UserCog size={22} />}
         title="Users"
-        description="Who can sign in, what they can do, and which cameras they see."
         actions={
           tab === "users" ? (
             <>

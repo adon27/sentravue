@@ -8,7 +8,7 @@ import { PageHeader } from "../components/ui";
 export function LogsPage() {
   return (
     <>
-      <PageHeader icon={<ScrollText size={22} />} title="Logs" description="Who did what, and when. Every entry is chained so tampering can be detected." />
+      <PageHeader icon={<ScrollText size={22} />} title="Logs" />
       <div className="flex min-h-0 flex-1 flex-col">
         <AuditTab />
       </div>

@@ -111,7 +111,6 @@ export function ToursPage() {
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader
         title="Tour & Task"
-        description="Each window of a tour cycles through its own cameras. Start a tour from Live View, or let it run by itself on a schedule."
         actions={
           <>
             <Button icon={<Plus size={14} />} onClick={add} disabled={tours.length >= MAX_TOURS}>
@@ -247,7 +246,7 @@ export function ToursPage() {
                       ))}
                     </ol>
                   )}
-                  <p className="mt-1 text-[11px] text-faint">Stay time {MIN_STAY} s to 12 h. Each window cycles on its own.</p>
+                  <p className="mt-1 text-[11px] text-faint">{MIN_STAY} s to 12 h</p>
                 </div>
               )}
 
@@ -287,7 +286,7 @@ export function ToursPage() {
                       })}
                       <span className="self-center pl-1 text-[11px] text-faint">{tour.schedule.days.length === 0 ? "No day chosen: every day" : ""}</span>
                     </div>
-                    <p className="text-[11px] text-faint">A scheduled tour runs in Live View while CUL VMS is open and the Live View page is shown.</p>
+                    <p className="text-[11px] text-faint">Runs while Live View is open.</p>
                   </>
                 )}
               </fieldset>

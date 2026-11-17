@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const invoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (cmd: string, args: unknown) => invoke(cmd, args) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => undefined)) }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(() => Promise.resolve("D:/Clips/gate.mp4")) }));
 
 import { useApp } from "../services/store";
 import { resetLivePrefsCache } from "../services/livePrefs";
@@ -51,6 +52,8 @@ beforeEach(() => {
         });
       case "search_recordings":
         return Promise.resolve([]);
+      case "file_folders":
+        return Promise.resolve({ snapshots: "D:/Snaps", clips: "D:/Clips", default_snapshots: "D:/Snaps", default_clips: "D:/Clips" });
       case "list_device_exports":
         return Promise.resolve(jobs);
       case "export_device_clip":
@@ -143,13 +146,13 @@ describe("Playback", () => {
     const start = (within(dialog).getByLabelText("Start") as HTMLInputElement).value;
     fireEvent.change(within(dialog).getByLabelText("End"), { target: { value: `${start.slice(0, 10)}T23:59:00` } });
     expect(within(dialog).getByText("A clip can be at most 4 hours long.")).toBeTruthy();
-    expect((within(dialog).getByRole("button", { name: "Start export" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(dialog).getByRole("button", { name: "Export…" }) as HTMLButtonElement).disabled).toBe(true);
 
     fireEvent.change(within(dialog).getByLabelText("End"), { target: { value: `${start.slice(0, 10)}T06:45:00` } });
     await act(async () => {
-      fireEvent.click(within(dialog).getByRole("button", { name: "Start export" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Export…" }));
     });
-    expect(invoke).toHaveBeenCalledWith("export_device_clip", expect.objectContaining({ request: expect.objectContaining({ channel_id: 100, profile: "main" }) }));
+    expect(invoke).toHaveBeenCalledWith("export_device_clip", expect.objectContaining({ request: expect.objectContaining({ channel_id: 100, profile: "main", path: "D:/Clips/gate.mp4" }) }));
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /^Exports/ }));

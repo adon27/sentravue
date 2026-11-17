@@ -394,6 +394,7 @@ pub async fn resolve_playback(
         transport: if creds.rtsp_transport == "udp" { RtspTransport::Udp } else { RtspTransport::Tcp },
         // Only sent when not normal speed: some recorders reject Scale.
         scale: (entry.scale != 1.0).then_some(entry.scale),
+        no_rate_control: entry.download && device.driver == "dahua",
     })
 }
 
@@ -433,6 +434,7 @@ pub async fn resolve_stream(db: &Db, key: StreamKey) -> AppResult<StreamSource> 
         password: creds.password,
         transport: if creds.rtsp_transport == "udp" { RtspTransport::Udp } else { RtspTransport::Tcp },
         scale: None,
+        no_rate_control: false,
     })
 }
 

@@ -832,6 +832,9 @@ pub struct PlayOptions {
     /// CUL VMS patch: value of the RTSP `Scale` header (playback speed;
     /// 2.0 is double speed). Not sent when `None`.
     scale: Option<f32>,
+    /// CUL VMS patch: send `Rate-Control: no` (Dahua): every frame, as fast
+    /// as the connection allows, for downloads. Others ignore it.
+    no_rate_control: bool,
     initial_timestamp: InitialTimestampPolicy,
     initial_seq: InitialSequenceNumberPolicy,
     enforce_timestamps_with_max_jump_secs: Option<NonZeroU32>,
@@ -842,6 +845,15 @@ impl PlayOptions {
     /// CUL VMS patch: requests playback at `scale` times normal speed with
     /// the RTSP `Scale` header. Servers may ignore it or answer with the
     /// scale they actually use.
+    /// CUL VMS patch: asks the server to send without real-time pacing
+    /// (`Rate-Control: no`), keeping every frame. For downloads.
+    pub fn no_rate_control(self) -> Self {
+        Self {
+            no_rate_control: true,
+            ..self
+        }
+    }
+
     pub fn scale(self, scale: f32) -> Self {
         Self {
             scale: Some(scale),
@@ -2119,6 +2131,9 @@ impl Session<Described> {
                 msg::HeaderName::SCALE,
                 msg::HeaderValue::try_from(format!("{scale:.3}")).expect("a number is a valid header value"),
             );
+        }
+        if policy.no_rate_control {
+            headers.insert(msg::HeaderName::RATE_CONTROL, msg::HeaderValue::try_from("no").expect("valid header value"));
         }
         if *inner.flags & (SessionFlag::Backchannel as u8) != 0 {
             // ONVIF Streaming Specification section 5.3.2.2: "The

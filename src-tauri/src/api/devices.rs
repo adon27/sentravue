@@ -350,6 +350,55 @@ pub async fn update_channel(core: &Core, token: &str, id: i64, input: ChannelInp
     Ok(c)
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct RenameResult {
+    pub channel: Channel,
+    /// The recorder (or camera) took the new name too.
+    pub on_device: bool,
+    /// Why the device kept its old name, when it did.
+    pub device_message: String,
+}
+
+/// Renames a camera, on its recorder too where possible (SmartPSS "Rename").
+/// The name in CUL VMS changes even when the device refuses.
+pub async fn rename_channel(core: &Core, token: &str, id: i64, name: &str) -> AppResult<RenameResult> {
+    let s = session(core, token)?;
+    permit(core, &s, p::DEVICES_MANAGE).await?;
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 63 || name.chars().any(char::is_control) {
+        return Err(AppError::invalid("a camera name has 1 to 63 characters"));
+    }
+    let before = repo::get_channel(&core.db, id).await?;
+    let device = repo::get_device(&core.db, before.device_id).await?;
+    let (on_device, device_message) = if crate::devices::drivers::supports(&device.driver) && device.enabled {
+        match repo::credentials(&core.db, device.id).await {
+            Ok(creds) => match crate::devices::drivers::rename_channel(&creds, before.channel_number, name).await {
+                Ok(()) => (true, String::new()),
+                Err(e) => (false, e.to_string()),
+            },
+            Err(e) => (false, e.to_string()),
+        }
+    } else {
+        (false, "this device type is renamed in CUL VMS only".to_string())
+    };
+    sqlx::query("UPDATE channels SET name = ?, updated_at = ? WHERE id = ?")
+        .bind(name)
+        .bind(crate::db::now())
+        .bind(id)
+        .execute(&core.db)
+        .await?;
+    let channel = repo::get_channel(&core.db, id).await?;
+    audit_ok(
+        core,
+        &s,
+        "device.channel_rename",
+        format!("channel:{id}"),
+        json!({ "from": before.name, "to": channel.name, "on_device": on_device, "device_message": device_message }),
+    )
+    .await;
+    Ok(RenameResult { channel, on_device, device_message })
+}
+
 pub async fn delete_channel(core: &Core, token: &str, id: i64) -> AppResult<()> {
     let s = session(core, token)?;
     permit(core, &s, p::DEVICES_MANAGE).await?;
@@ -721,7 +770,7 @@ async fn search_networks(core: &Core) -> AppResult<Vec<Cidr>> {
         let Ok(ip) = d.host.parse::<std::net::Ipv4Addr>() else { continue };
         let o = ip.octets();
         if let Ok(net) = Cidr::parse(&format!("{}.{}.{}.0/24", o[0], o[1], o[2])) {
-            if net.is_private() && !nets.contains(&net) {
+            if net.is_site_network() && !nets.contains(&net) {
                 nets.push(net);
             }
         }
@@ -735,13 +784,17 @@ async fn search_networks(core: &Core) -> AppResult<Vec<Cidr>> {
     Ok(nets)
 }
 
-/// Scans an address range. The range must lie inside a network that an
-/// administrator has authorised.
+/// Scans an address range (SmartPSS "segment search"): a network of this
+/// site of up to 1024 addresses, or a range inside an administrator-authorised
+/// network. Never a login: one connection per port, one unauthenticated request.
 pub async fn scan_network(core: &Core, token: &str, cidr: &str) -> AppResult<DiscoveryResult> {
     let s = session(core, token)?;
     permit(core, &s, p::DISCOVERY_RUN).await?;
     let target = Cidr::parse(cidr)?;
-    let authorised = super::admin::authorised_cidrs(core).await?;
+    let mut authorised = super::admin::authorised_cidrs(core).await?;
+    if target.size() <= 1024 && target.is_site_network() {
+        authorised.push(target);
+    }
     if let Err(e) = discovery::authorise_scan(&target, &authorised) {
         core.audit
             .record_best_effort(
@@ -1608,8 +1661,9 @@ pub(crate) mod tests {
     async fn scan_requires_an_authorised_network() {
         let f = fixture().await;
         let t = &f.admin.token;
-        // Even an administrator cannot scan a range that was not authorised.
-        assert!(matches!(scan_network(&f.core, t, "192.168.77.0/24").await, Err(AppError::Forbidden(_))));
+        // A site network of up to 1024 addresses may be scanned directly (SmartPSS segment
+        // search); a larger one must be authorised, and an outside network never.
+        assert!(matches!(scan_network(&f.core, t, "10.20.0.0/16").await, Err(AppError::Forbidden(_))));
         assert!(matches!(scan_network(&f.core, t, "8.8.8.0/24").await, Err(AppError::Forbidden(_))));
         super::super::admin::add_network(&f.core, t, "127.0.0.0/24", "loopback").await.unwrap();
         let r = scan_network(&f.core, t, "127.0.0.1/32").await.unwrap();

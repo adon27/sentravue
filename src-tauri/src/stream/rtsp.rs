@@ -165,6 +165,9 @@ pub async fn run(
     if let Some(scale) = source.scale {
         play = play.scale(scale);
     }
+    if source.no_rate_control {
+        play = play.no_rate_control();
+    }
     let playing = with_timeout("starting playback", session.play(play)).await?;
     let mut demuxed = playing.demuxed().map_err(map_error)?;
 
@@ -257,6 +260,7 @@ mod tests {
             password: "dummy-pw".into(),
             transport: RtspTransport::Tcp,
             scale: None,
+            no_rate_control: false,
         };
         let r = run(&source, Arc::new(SessionGroup::default()), Instant::now(), &mut Discard, || {}).await;
         assert!(r.is_err(), "a Basic-only camera is refused");

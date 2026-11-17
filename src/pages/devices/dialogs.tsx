@@ -24,14 +24,23 @@ export function groupOptions(groups: DeviceGroup[]): Array<{ id: number; label: 
 // ---- Auto Search ---------------------------------------------------------------
 
 export function DiscoveryDialog({ onAdd, onClose }: { onAdd: (d: DiscoveredEntry) => void; onClose: () => void }) {
-  const networks = usePolling(() => api.listNetworks(), 0);
+  // Ranges offered: the networks the site's devices are on, then authorised ones.
+  const devices = usePolling(() => api.listDevices().catch(() => []), 0);
+  const networks = usePolling(() => api.listNetworks().catch(() => []), 0);
+  const suggestions = Array.from(
+    new Set([
+      ...(devices.data ?? []).map((d) => /^(\d+\.\d+\.\d+)\.\d+$/.exec(d.host)?.[1]).filter(Boolean).map((p) => `${p}.0/24`),
+      ...(networks.data ?? []).map((n) => n.cidr),
+    ]),
+  );
   const [results, setResults] = useState<DiscoveredEntry[] | null>(null);
   const [busy, setBusy] = useState<"onvif" | "scan" | null>(null);
   const [cidr, setCidr] = useState("");
+  const range = cidr.trim() || suggestions[0] || "";
 
   const run = async (kind: "onvif" | "scan") => {
     setBusy(kind);
-    const r = await attempt(() => (kind === "onvif" ? api.discoverDevices() : api.scanNetwork(cidr || networks.data?.[0]?.cidr || "")));
+    const r = await attempt(() => (kind === "onvif" ? api.discoverDevices() : api.scanNetwork(range)));
     setBusy(null);
     if (r) setResults(r.devices);
   };
@@ -41,36 +50,28 @@ export function DiscoveryDialog({ onAdd, onClose }: { onAdd: (d: DiscoveredEntry
       <div className="space-y-3">
         <div className="flex flex-wrap items-end gap-2">
           <Button variant="filled" busy={busy === "onvif"} disabled={busy !== null} icon={<Radar size={15} />} onClick={() => void run("onvif")}>
-            Find on this network segment
+            Search all
           </Button>
           <div className="mx-2 h-8 w-px bg-line" />
           <div className="w-64">
-            <Field label="Scan an authorised network">
-              <Select value={cidr} onChange={(e) => setCidr(e.target.value)} disabled={!networks.data || networks.data.length === 0}>
-                {(networks.data ?? []).length === 0 && <option value="">No authorised networks</option>}
-                {(networks.data ?? []).map((n) => (
-                  <option key={n.id} value={n.cidr}>
-                    {n.cidr}
-                    {n.label ? ` — ${n.label}` : ""}
-                  </option>
+            <Field label="Or scan a range">
+              <Input list="scan-ranges" value={cidr} onChange={(e) => setCidr(e.target.value)} placeholder={suggestions[0] ?? "192.0.2.0/24"} spellCheck={false} />
+              <datalist id="scan-ranges">
+                {suggestions.map((s) => (
+                  <option key={s} value={s} />
                 ))}
-              </Select>
+              </datalist>
             </Field>
           </div>
-          <Button variant="tonal" busy={busy === "scan"} disabled={busy !== null || !networks.data || networks.data.length === 0} onClick={() => void run("scan")}>
+          <Button variant="tonal" busy={busy === "scan"} disabled={busy !== null || range === ""} onClick={() => void run("scan")}>
             Scan range
           </Button>
         </div>
-        <p className="text-xs text-muted">
-          <b className="font-medium text-fg">Find on this network segment</b> asks ONVIF, Hikvision (SADP) and Dahua devices to announce themselves; it does not cross routers.{" "}
-          <b className="font-medium text-fg">Scan range</b> reaches recorders on other networks, such as 192.0.2.0/24, and identifies Dahua and Hikvision devices without sending
-          any password. A range must first be authorised by an administrator in Settings → Network.
-        </p>
-        {busy && <Spinner label={busy === "onvif" ? "Listening for ONVIF devices" : "Scanning; large ranges take a while"} />}
+        {busy && <Spinner label={busy === "onvif" ? "Searching" : "Scanning the range"} />}
         {results && !busy && (
           <div className="max-h-[46vh] overflow-auto rounded-[12px] border border-line">
             {results.length === 0 ? (
-              <EmptyState title="Nothing found">No device answered. Devices on other VLANs do not receive ONVIF discovery; add them by address or scan their range.</EmptyState>
+              <EmptyState title="Nothing found">Scan the range the devices are on, or add them by address.</EmptyState>
             ) : (
               <Table>
                 <thead>

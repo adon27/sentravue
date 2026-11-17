@@ -191,6 +191,7 @@ pub async fn open_device_playback(core: &Core, token: &str, req: PlaybackRequest
         device_end: end + shift,
         played: std::time::Duration::ZERO,
         scale,
+        download: false,
     });
     let key = StreamKey { channel_id: req.channel_id, profile: req.profile, playback: id };
     let ticket = core.streams.issue_ticket_for(key, token);

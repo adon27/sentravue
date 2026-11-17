@@ -375,7 +375,7 @@ function HelpButton() {
           ))}
         </dl>
         <p className="mt-3 border-t border-line px-1 pt-2 text-[11px] text-faint">
-          {status ? `${status.product} ${status.version}` : "CUL VMS"} · The user guide is in docs/USER-GUIDE.md of the installation package.
+          {status ? `${status.product} ${status.version}` : "CUL VMS"}
         </p>
       </Popover>
     </div>

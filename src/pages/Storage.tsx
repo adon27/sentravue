@@ -97,7 +97,6 @@ export function StoragePage({ embedded = false }: { embedded?: boolean } = {}) {
       <PageHeader
         size={embedded ? "section" : "page"}
         title="Storage"
-        description="Folders that hold local recordings. New recordings go to the first enabled location with enough free space."
         actions={
           <>
             {manage && (

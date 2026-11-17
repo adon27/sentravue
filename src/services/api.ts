@@ -866,6 +866,8 @@ export const api = {
   listChannels: (deviceId: number | null) => call<Channel[]>("list_channels", { deviceId }),
   createChannel: (deviceId: number, input: ChannelInput) => call<Channel>("create_channel", { deviceId, input }),
   updateChannel: (id: number, input: ChannelInput) => call<Channel>("update_channel", { id, input }),
+  /** Renames a camera, on its recorder too where possible. */
+  renameChannel: (id: number, name: string) => call<{ channel: Channel; on_device: boolean; device_message: string }>("rename_channel", { id, name }),
   deleteChannel: (id: number) => call<void>("delete_channel", { id }),
   generateChannels: (deviceId: number, first: number, count: number) =>
     call<SyncResult>("generate_channels", { deviceId, first, count }),
@@ -888,8 +890,9 @@ export const api = {
   openDevicePlayback: (channelId: number, profile: StreamProfile, start: string, end?: string, speed = 1) =>
     call<DevicePlaybackTicket>("open_device_playback", { request: { channel_id: channelId, profile, start, end, speed } }),
   /** Copies a clip (up to 4 h) from the recorder into the exports folder; runs in the background at about real time. */
-  exportDeviceClip: (channelId: number, start: string, end: string, profile: StreamProfile = "main", speed = 1) =>
-    call<DeviceExportJob>("export_device_clip", { request: { channel_id: channelId, profile, start, end, speed } }),
+  /** `path`: where to save (from the "Save as" dialog); omitted: the clip folder. */
+  exportDeviceClip: (channelId: number, start: string, end: string, profile: StreamProfile = "main", speed = 1, path?: string) =>
+    call<DeviceExportJob>("export_device_clip", { request: { channel_id: channelId, profile, start, end, speed, path } }),
   listDeviceExports: () => call<DeviceExportJob[]>("list_device_exports"),
   cancelDeviceExport: (id: number) => call<void>("cancel_device_export", { id }),
   syncDeviceTime: (ids: number[]) => call<TimeSyncReport>("sync_device_time", { ids }),
