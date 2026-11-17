@@ -56,6 +56,30 @@ the operating system's codecs (hardware-accelerated where available) via
 WebCodecs. No FFmpeg and no manufacturer SDK is bundled.
 Details: [ARCHITECTURE.md](ARCHITECTURE.md), [docs/DECISIONS.md](docs/DECISIONS.md).
 
+## Download
+
+The Windows installer is published on the
+[Releases page](https://github.com/adon27/CUL-VMS/releases), together with
+the changelog for each version.
+
+| Version | Type | Installer | SHA-256 |
+|---|---|---|---|
+| [0.1.0 RC1](https://github.com/adon27/CUL-VMS/releases/tag/v0.1.0-rc.1) | Pre-release, for the on-site live test | `CUL.VMS_0.1.0_x64-setup.exe` (213.47 MiB) | `5045C9F7F57088C80180977B89275AAC90192AC25EC36A28626F6865F388730D` |
+
+Check the file before running it:
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\CUL.VMS_0.1.0_x64-setup.exe
+```
+
+Run the installer and choose **Anyone who uses this computer**; Windows asks
+for administrator approval. The WebView2 runtime is included, so no internet
+connection is needed. Do not install an older build over a newer one: the
+newer build upgrades the database, and older builds then refuse to start.
+Before testing on site, read
+[docs/LIVE-TEST-CHECKLIST.md](docs/LIVE-TEST-CHECKLIST.md) and
+[docs/audit/READINESS.md](docs/audit/READINESS.md).
+
 ## Build and run
 
 Requirements: Windows 10/11 x64, Rust (stable, ≥ 1.96), Node.js ≥ 20,
