@@ -96,7 +96,28 @@ pub fn parse_time(kv: &BTreeMap<String, String>) -> AppResult<NaiveDateTime> {
 }
 
 pub async fn clock(http: &DeviceHttp) -> AppResult<NaiveDateTime> {
-    parse_time(&cgi(http, "/cgi-bin/global.cgi?action=getCurrentTime").await?)
+    let path = "/cgi-bin/global.cgi?action=getCurrentTime";
+    let r = http.get(path).await?;
+    if !r.ok() {
+        // Same reporting as other CGI calls (status and the device's words).
+        return parse_time(&cgi(http, path).await?);
+    }
+    parse_time(&parse_kv(&r.body)).map_err(|e| match e {
+        // Say what the recorder sent instead, so the cause is visible in the log
+        // (some firmwares answer a refused login with "Error ... Invalid Authority").
+        AppError::Device(m) => AppError::Device(format!("{m} (the device said: \"{}\")", reply_excerpt(&r.body))),
+        other => other,
+    })
+}
+
+/// The first 120 characters of a device reply, on one line.
+fn reply_excerpt(body: &str) -> String {
+    let one_line = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.is_empty() {
+        "an empty reply".into()
+    } else {
+        one_line.chars().take(120).collect()
+    }
 }
 
 /// Pages read from one search; 100 files per page covers about four days

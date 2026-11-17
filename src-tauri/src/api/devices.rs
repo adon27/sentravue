@@ -531,6 +531,43 @@ pub async fn test_connection(core: &Core, token: &str, mut req: TestRequest) -> 
         rtsp_reachable: probe_reachable(&creds.host, creds.rtsp_port).await,
         ..Default::default()
     };
+    // Dahua and Hikvision: test the recorder's own API, which is what CUL VMS
+    // uses (as SmartPSS uses its own protocol). ONVIF has separate accounts on
+    // many of these recorders, or is switched off, so an ONVIF rejection said
+    // "wrong password" for logins that work.
+    if crate::devices::drivers::supports(&creds.driver) && result.http_reachable {
+        match crate::devices::drivers::probe(&creds).await {
+            Ok(report) => {
+                let id = &report.identity;
+                result.channels_found = report.channels.len();
+                result.summary = format!(
+                    "Connected: {} {} with {} channel(s){}.",
+                    id.manufacturer,
+                    id.model,
+                    report.channels.len(),
+                    report.clock_skew_secs.map(|s| format!(", clock {}", describe_skew(s))).unwrap_or_default()
+                );
+                result.onvif = Some(DeviceInfo {
+                    manufacturer: id.manufacturer.clone(),
+                    model: id.model.clone(),
+                    firmware: id.firmware.clone(),
+                    serial_number: id.serial_number.clone(),
+                    hardware_id: String::new(),
+                });
+                return Ok(result);
+            }
+            Err(AppError::DeviceAuth) => {
+                result.auth_failed = true;
+                result.summary = "The device is reachable but rejected the user name or password.".into();
+                return Ok(result);
+            }
+            // Login worked but the reply was unexpected: say what the device said.
+            Err(e) => {
+                result.summary = format!("The device accepted the login but its answer could not be read: {e}");
+                return Ok(result);
+            }
+        }
+    }
     if creds.driver != "rtsp" && result.http_reachable {
         match OnvifClient::connect(creds, ONVIF_TIMEOUT).await {
             Ok(client) => {
