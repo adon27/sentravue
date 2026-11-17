@@ -125,6 +125,9 @@ pub struct StreamSource {
     /// Recorder playback speed sent as RTSP `Scale`; `None` for live video
     /// and normal-speed playback.
     pub scale: Option<f32>,
+    /// Live video of a Dahua-driver device: where the same channel can be
+    /// reached over the private protocol (TCP 37777) when RTSP refuses it.
+    pub dvrip: Option<super::dvrip::DvripTarget>,
 }
 
 impl std::fmt::Debug for StreamSource {
@@ -135,6 +138,7 @@ impl std::fmt::Debug for StreamSource {
             .field("password", &"<redacted>")
             .field("transport", &self.transport)
             .field("scale", &self.scale)
+            .field("dvrip", &self.dvrip)
             .finish()
     }
 }
@@ -387,6 +391,7 @@ mod tests {
             password: "topsecret".into(),
             transport: RtspTransport::Tcp,
             scale: None,
+            dvrip: None,
         };
         assert!(!format!("{s:?}").contains("topsecret"));
     }

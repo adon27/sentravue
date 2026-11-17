@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use retina::client::SessionGroup;
-use tokio::sync::{broadcast, Semaphore};
+use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 
+use super::dvrip::{self, DvripState};
 use super::hub::Hub;
 use super::rtsp::{self, RtspError, Sink};
 use super::types::{Frame, PlaybackRegistry, SessionState, StreamKey, StreamSource, StreamStats, VideoConfig};
@@ -38,6 +39,9 @@ pub struct EngineShared {
     pub epoch: Instant,
     /// Open recorder playbacks (see `StreamKey::playback`).
     pub playbacks: Arc<PlaybackRegistry>,
+    /// What the Dahua private-protocol fallback has learned (which channels
+    /// need it, which recorders refused a login).
+    pub dvrip: Arc<DvripState>,
 }
 
 pub const BACKOFF_MIN: Duration = Duration::from_secs(1);
@@ -51,6 +55,9 @@ pub const ERROR_RETRY: Duration = Duration::from_secs(60);
 /// answer is definite, and each attempt is a signed-in request to a recorder
 /// that may count it, so it is not repeated every few seconds.
 pub const NOT_FOUND_RETRY: Duration = Duration::from_secs(120);
+/// Consecutive RTSP time-outs (without video) after which a Dahua channel
+/// is tried over the private protocol.
+pub const DVRIP_AFTER_TIMEOUTS: u32 = 2;
 /// A playback interrupted with less than this left is treated as ended.
 const PLAYBACK_TAIL: Duration = Duration::from_secs(2);
 /// A connection that stayed up this long resets the backoff.
@@ -257,8 +264,110 @@ pub fn after_failure(result: &Result<(), RtspError>, backoff: &mut Backoff) -> (
     }
 }
 
+/// Called once, when video first flows on a connection attempt.
+fn playing<'a>(
+    session: &'a StreamSession,
+    shared: &'a EngineShared,
+    permit: &'a mut Option<OwnedSemaphorePermit>,
+    live_at: &'a mut Option<Instant>,
+) -> impl FnMut() + Send + 'a {
+    move || {
+        permit.take();
+        *live_at = Some(Instant::now());
+        session.set_state(shared, SessionState::Live);
+    }
+}
+
+/// Whether an RTSP failure (without video) should be followed at once by
+/// a try over the Dahua private protocol: the recorder says the stream does
+/// not exist (404), or it timed out `DVRIP_AFTER_TIMEOUTS` times in a row.
+pub fn wants_dvrip(result: &Result<(), RtspError>, consecutive_timeouts: u32) -> bool {
+    match result {
+        Err(RtspError::Timeout(_)) => consecutive_timeouts >= DVRIP_AFTER_TIMEOUTS,
+        Err(e @ RtspError::Connection(_)) => e.to_string().ends_with("(404)"),
+        _ => false,
+    }
+}
+
+/// One connection attempt: RTSP, or for a Dahua channel that RTSP refuses,
+/// the private protocol (TCP 37777). A channel whose video came over the
+/// private protocol uses it first from then on.
+async fn connect_once(
+    session: &Arc<StreamSession>,
+    shared: &EngineShared,
+    source: &StreamSource,
+    permit: &mut Option<OwnedSemaphorePermit>,
+    live_at: &mut Option<Instant>,
+    rtsp_timeouts: &mut u32,
+) -> Result<(), RtspError> {
+    let channel_id = session.key.channel_id;
+    let mut sink = SessionSink { session: session.clone() };
+    let target = source.dvrip.as_ref().filter(|_| !session.key.is_playback());
+
+    if let Some(t) = target.filter(|t| shared.dvrip.works(channel_id) && !shared.dvrip.blocked(&t.host)) {
+        let r = dvrip::run(
+            t,
+            &source.username,
+            &source.password,
+            &shared.dvrip,
+            shared.epoch,
+            &mut sink,
+            playing(session, shared, permit, live_at),
+        )
+        .await;
+        if live_at.is_none() && !matches!(r, Err(RtspError::Auth)) {
+            // No video this time: RTSP gets the next attempt again.
+            shared.dvrip.forget(channel_id);
+        }
+        return r;
+    }
+
+    let r = rtsp::run(source, shared.group.clone(), shared.epoch, &mut sink, playing(session, shared, permit, live_at))
+        .await;
+    *rtsp_timeouts = match (&r, live_at.is_some()) {
+        (Err(RtspError::Timeout(_)), false) => *rtsp_timeouts + 1,
+        _ => 0,
+    };
+    let Some(t) = target else { return r };
+    if live_at.is_some() || !wants_dvrip(&r, *rtsp_timeouts) || shared.dvrip.blocked(&t.host) {
+        return r;
+    }
+    tracing::info!(
+        channel = channel_id,
+        profile = session.key.profile.as_str(),
+        rtsp = %r.as_ref().err().map(ToString::to_string).unwrap_or_default(),
+        "RTSP refused this recorder channel; trying the Dahua private protocol (port {})",
+        t.port
+    );
+    let d = dvrip::run(
+        t,
+        &source.username,
+        &source.password,
+        &shared.dvrip,
+        shared.epoch,
+        &mut sink,
+        playing(session, shared, permit, live_at),
+    )
+    .await;
+    if live_at.is_some() {
+        shared.dvrip.remember(channel_id);
+        *rtsp_timeouts = 0;
+        return d;
+    }
+    match d {
+        // A refused login sets the longer wait.
+        Err(RtspError::Auth) => d,
+        Err(e) => {
+            tracing::info!(channel = channel_id, error = %e, "the private protocol gave no video either");
+            r
+        }
+        Ok(()) => r,
+    }
+}
+
 async fn worker(session: Arc<StreamSession>, shared: Arc<EngineShared>) {
     let mut backoff = Backoff::default();
+    let mut rtsp_timeouts = 0u32;
     loop {
         session.set_state(&shared, SessionState::Connecting);
         // Wait for a connection slot. The slot is released as soon as video
@@ -274,15 +383,7 @@ async fn worker(session: Arc<StreamSession>, shared: Arc<EngineShared>) {
 
         let result = match (shared.resolver)(session.key).await {
             Err(e) => Err(RtspError::BadAddress(e.to_string())),
-            Ok(source) => {
-                let mut sink = SessionSink { session: session.clone() };
-                let on_playing = || {
-                    permit.take();
-                    live_at = Some(Instant::now());
-                    session.set_state(&shared, SessionState::Live);
-                };
-                rtsp::run(&source, shared.group.clone(), shared.epoch, &mut sink, on_playing).await
-            }
+            Ok(source) => connect_once(&session, &shared, &source, &mut permit, &mut live_at, &mut rtsp_timeouts).await,
         };
         drop(permit);
 
@@ -360,6 +461,18 @@ mod tests {
         assert_eq!(b.current, BACKOFF_MAX);
         b.reset();
         assert_eq!(b.current, BACKOFF_MIN);
+    }
+
+    #[test]
+    fn private_protocol_is_tried_after_404_or_repeated_timeouts_only() {
+        let not_found = Err(RtspError::Connection("no video from this camera (404)".into()));
+        assert!(wants_dvrip(&not_found, 0));
+        let timeout = Err(RtspError::Timeout("while connecting".into()));
+        assert!(!wants_dvrip(&timeout, 1), "one time-out may be a passing network problem");
+        assert!(wants_dvrip(&timeout, DVRIP_AFTER_TIMEOUTS));
+        assert!(!wants_dvrip(&Err(RtspError::Auth), 9), "rejected credentials are never tried again elsewhere");
+        assert!(!wants_dvrip(&Err(RtspError::Connection("connection refused".into())), 9));
+        assert!(!wants_dvrip(&Ok(()), 9));
     }
 
     #[test]

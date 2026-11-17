@@ -94,6 +94,7 @@ impl StreamManager {
             events,
             epoch: Instant::now(),
             playbacks,
+            dvrip: Default::default(),
         });
         Arc::new(StreamManager {
             shared,

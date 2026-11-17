@@ -825,6 +825,23 @@ fn validate_order(nals: &[Nal], errs: &mut String) {
     }
 }
 
+/// Builds [`super::VideoParameters`] from H.265 VPS, SPS and PPS NAL units
+/// (without start codes), as [`super::h264::parameters_from_sps_and_pps`]
+/// does for H.264.
+///
+/// CUL VMS patch: used for video that does not come over RTSP (the Dahua
+/// private protocol on TCP 37777), whose parameter sets arrive in-band.
+pub fn parameters_from_vps_sps_pps(
+    vps_nal: &[u8],
+    sps_nal: &[u8],
+    pps_nal: &[u8],
+    framing: super::h26x::Framing,
+) -> Result<super::VideoParameters, crate::Error> {
+    InternalParameters::parse_vps_sps_pps(vps_nal, sps_nal, pps_nal, true, framing)
+        .map(|int| int.generic_parameters)
+        .map_err(|s| wrap!(crate::error::ErrorInt::InvalidArgument(s)))
+}
+
 #[derive(Clone, Debug)]
 struct InternalParameters {
     generic_parameters: super::VideoParameters,

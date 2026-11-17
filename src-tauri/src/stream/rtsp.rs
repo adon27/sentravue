@@ -73,7 +73,7 @@ fn map_error(e: retina::Error) -> RtspError {
     }
 }
 
-fn video_config(params: &VideoParameters, encoding: &str) -> Result<VideoConfig, RtspError> {
+pub(super) fn video_config(params: &VideoParameters, encoding: &str) -> Result<VideoConfig, RtspError> {
     let codec = match encoding {
         "h264" => Codec::H264,
         "h265" => Codec::H265,
@@ -257,6 +257,7 @@ mod tests {
             password: "dummy-pw".into(),
             transport: RtspTransport::Tcp,
             scale: None,
+            dvrip: None,
         };
         let r = run(&source, Arc::new(SessionGroup::default()), Instant::now(), &mut Discard, || {}).await;
         assert!(r.is_err(), "a Basic-only camera is refused");

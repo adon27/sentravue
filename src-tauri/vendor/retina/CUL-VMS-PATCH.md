@@ -31,6 +31,12 @@ playback.
   and Hikvision recorders use Digest for RTSP. This matches the HTTP side
   of CUL VMS, which never sends Basic (`src/devices/onvif/digest.rs`).
 
+- `src/codec/h265.rs`: public `parameters_from_vps_sps_pps`, the H.265
+  counterpart of the published `h264::parameters_from_sps_and_pps`. The
+  Dahua private-protocol source (`src-tauri/src/stream/dvrip.rs`) gets its
+  parameter sets in-band and needs the same decoder configuration that
+  RTSP video gets.
+
 ## Keeping it current
 
 When updating retina, re-apply the marked edits (including the Digest-only `http-auth` features in `Cargo.toml`; `src-tauri/src/stream/rtsp.rs` test `basic_challenge_gets_no_password` checks it), or drop this copy
