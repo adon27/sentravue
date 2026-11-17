@@ -16,6 +16,10 @@ export type ToWorker =
   | { type: "snapshot"; id: number; requestId: number }
   /** Size of the tile in device pixels; pictures are drawn no larger (VID-11). */
   | { type: "resize"; id: number; width: number; height: number }
+  /** Pause (keep the picture, buffer what follows) or carry on drawing. */
+  | { type: "hold"; id: number; on: boolean }
+  /** While paused: show the next (1) or previous (-1) picture. */
+  | { type: "step"; id: number; dir: 1 | -1 }
   /** Liveness check from the pool (FE-06). */
   | { type: "ping"; seq: number };
 
@@ -35,6 +39,11 @@ const MAX_DECODE_QUEUE = 24;
 const FRAME_REPORT_MS = 250;
 /** How long a full-resolution snapshot waits for the next picture. */
 const SNAPSHOT_WAIT_MS = 1500;
+
+/** Pictures kept while paused, for next-frame steps (about a second). */
+const HOLD_AHEAD = 30;
+/** Pictures kept behind the one shown, for previous-frame steps. */
+const HOLD_BEHIND = 12;
 
 const post = (m: FromWorker) => (self as unknown as DedicatedWorkerGlobalScope).postMessage(m);
 
@@ -60,6 +69,11 @@ export class Player {
   /** Last problem the server reported, kept for the close reason (VID-10). */
   private lastProblem = "";
   private snapshotWaiters: Array<(b: Blob | null) => void> = [];
+  /** Paused: pictures are kept instead of drawn. */
+  private holding = false;
+  private ahead: VideoFrame[] = [];
+  private behind: VideoFrame[] = [];
+  private shown: VideoFrame | null = null;
 
   constructor(
     private id: number,
@@ -201,6 +215,7 @@ export class Player {
     }
     const decoder = this.decoder;
     if (!decoder || decoder.state !== "configured") return;
+    if (this.holding && this.ahead.length + decoder.decodeQueueSize >= HOLD_AHEAD) return;
     if (decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
       // The decoder cannot keep up. Skip to the next key frame instead of
       // letting latency and memory grow.
@@ -266,7 +281,50 @@ export class Player {
     this.targetH = Math.max(0, Math.round(height));
   }
 
+  /** Pause or carry on. Carrying on drops what was kept. */
+  hold(on: boolean) {
+    this.holding = on;
+    if (!on) this.dropHeld();
+  }
+
+  private dropHeld() {
+    for (const f of [...this.ahead, ...this.behind]) f.close();
+    this.ahead = [];
+    this.behind = [];
+    this.shown?.close();
+    this.shown = null;
+  }
+
+  /** While paused, shows the next or previous kept picture; false when there is none. */
+  step(dir: 1 | -1): boolean {
+    if (!this.holding || !this.ctx) return false;
+    const next = dir === 1 ? this.ahead.shift() : this.behind.pop();
+    if (!next) return false;
+    if (this.shown) {
+      if (dir === 1) {
+        this.behind.push(this.shown);
+        if (this.behind.length > HOLD_BEHIND) this.behind.shift()!.close();
+      } else {
+        this.ahead.unshift(this.shown);
+      }
+    }
+    this.shown = next;
+    this.draw(next, next.displayWidth, next.displayHeight);
+    post({ type: "frame", id: this.id, pts: next.timestamp });
+    return true;
+  }
+
   private render(frame: VideoFrame) {
+    if (this.holding && !this.closed) {
+      // Paused: keep the picture for next-frame steps (decoding counts as output).
+      this.fedSinceOutput = 0;
+      if (this.ahead.length < HOLD_AHEAD) {
+        this.ahead.push(frame);
+        return;
+      }
+      frame.close();
+      return;
+    }
     try {
       if (this.closed || !this.ctx) return;
       const w = frame.displayWidth;
@@ -370,6 +428,7 @@ export class Player {
     this.snapshotWaiters.forEach((w) => w(null));
     this.snapshotWaiters = [];
     self.clearInterval(this.statsTimer);
+    this.dropHeld();
     this.resetDecoder();
     if (this.ws) {
       this.ws.onmessage = null;
@@ -408,6 +467,14 @@ function onMessage(ev: MessageEvent<ToWorker>) {
     }
     case "resize": {
       players.get(m.id)?.setTarget(m.width, m.height);
+      break;
+    }
+    case "hold": {
+      players.get(m.id)?.hold(m.on);
+      break;
+    }
+    case "step": {
+      players.get(m.id)?.step(m.dir);
       break;
     }
     case "ping": {

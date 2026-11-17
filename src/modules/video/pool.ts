@@ -139,6 +139,18 @@ export class PlayerPool {
     this.send(index, { type: "close", id });
   }
 
+  /** Pauses a stream on its current picture (true) or lets it draw again. */
+  hold(id: number, on: boolean) {
+    const index = this.assignment.get(id);
+    if (index !== undefined) this.send(index, { type: "hold", id, on });
+  }
+
+  /** While held: next (1) or previous (-1) picture. */
+  step(id: number, dir: 1 | -1) {
+    const index = this.assignment.get(id);
+    if (index !== undefined) this.send(index, { type: "step", id, dir });
+  }
+
   snapshot(id: number): Promise<Blob | null> {
     const index = this.assignment.get(id);
     if (index === undefined) return Promise.resolve(null);

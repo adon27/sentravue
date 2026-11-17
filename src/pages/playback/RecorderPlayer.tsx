@@ -18,10 +18,14 @@ export interface RecorderPlayerHandle {
   /** Starts playing at local time `ms`, asking the recorder for `speed`. */
   play: (ms: number, speed?: number) => void;
   stop: () => void;
+  /** Freezes on the current picture; play() at the position carries on. */
+  pause: () => void;
+  /** While paused: next (1) or previous (-1) picture. */
+  step: (dir: 1 | -1) => void;
   snapshot: () => Promise<Blob | null>;
 }
 
-export type RecorderState = "idle" | "opening" | "playing" | "ended" | "error";
+export type RecorderState = "idle" | "opening" | "playing" | "paused" | "ended" | "error";
 
 export const RecorderPlayer = forwardRef<
   RecorderPlayerHandle,
@@ -77,6 +81,7 @@ export const RecorderPlayer = forwardRef<
       const id = playerPool.open(ticket.url, c.transferControlToOffscreen(), hardware, (m: FromWorker) => {
         if (mine !== generation.current) return;
         if (m.type === "state") {
+          if (stateRef.current === "paused" && m.state !== "stopped" && m.state !== "error") return;
           if (m.state === "live") {
             if (!clock.current) clock.current = { base: ms, firstPts: null };
             report("playing");
@@ -97,6 +102,8 @@ export const RecorderPlayer = forwardRef<
         } else if (m.type === "info") {
           setInfo(`${m.codec} ${m.width}×${m.height}`);
         } else if (m.type === "closed") {
+          // Paused: the recorder may end the period; the frozen picture stays.
+          if (stateRef.current === "paused") return;
           // The media connection ended (end of period, session locked or
           // ended, access lost): show why and release the decoder.
           if (stateRef.current !== "ended" && stateRef.current !== "error") report("ended", m.reason);
@@ -113,6 +120,14 @@ export const RecorderPlayer = forwardRef<
 
   useImperativeHandle(ref, () => ({
     play: (ms: number, speed?: number) => void play(ms, speed),
+    pause: () => {
+      if (stream.current === null || stateRef.current !== "playing") return;
+      playerPool.hold(stream.current, true);
+      report("paused");
+    },
+    step: (dir: 1 | -1) => {
+      if (stream.current !== null && stateRef.current === "paused") playerPool.step(stream.current, dir);
+    },
     stop: () => {
       generation.current++;
       close();
@@ -134,9 +149,9 @@ export const RecorderPlayer = forwardRef<
   );
 
   return (
-    <div ref={host} className="relative h-full w-full overflow-hidden bg-video" {...(state === "playing" ? zoom.handlers : {})}>
+    <div ref={host} className="relative h-full w-full overflow-hidden bg-video" {...(state === "playing" || state === "paused" ? zoom.handlers : {})}>
       <div ref={layer} aria-hidden className="absolute inset-0" style={zoom.style} />
-      {state === "playing" && zoom.zoom.s > 1 && (
+      {(state === "playing" || state === "paused") && zoom.zoom.s > 1 && (
         <button
           type="button"
           onClick={(e) => {

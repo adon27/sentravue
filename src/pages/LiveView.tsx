@@ -37,6 +37,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } fro
 import { api, errorMessage, type Layout, type StreamProfile, type TreeChannel } from "../services/api";
 import { formatBitrate, safeFileName } from "../services/format";
 import { saveSnapshot } from "../services/snapshot";
+import { clearNoSub, loadNoSub, markNoSub } from "../services/noSub";
 import { attempt, useApp } from "../services/store";
 import { loadLivePrefs, patchLivePrefs, startupView } from "../services/livePrefs";
 import { useHotkeys, usePageActive, usePolling } from "../hooks";
@@ -181,7 +182,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   /** Cameras whose main stream could not be decoded here; they use the sub stream (VID-07). */
   const fellBack = useRef(new Set<number>());
   // Cameras whose sub stream the recorder refuses: shown on the main stream.
-  const [noSub, setNoSub] = useState<Set<number>>(() => new Set());
+  const [noSub, setNoSub] = useState<Set<number>>(() => loadNoSub());
   const [showInfo, setShowInfo] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
   const [panelOpen, setPanelOpen] = useState(true);
@@ -748,7 +749,11 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
                       showInfo={showInfo}
                       onSubMissing={() => {
                         if (overrides[index] === "sub" || noSub.has(id)) return;
-                        setNoSub((s) => new Set(s).add(id));
+                        setNoSub((s) => markNoSub(s, id));
+                      }}
+                      onInfo={(info) => {
+                        // The sub stream plays again (chosen from the tile menu): forget the fallback.
+                        if (info.state === "live" && profileFor(index, ch) === "sub" && noSub.has(id)) setNoSub((s) => clearNoSub(s, id));
                       }}
                       onUnsupported={() => {
                         // An undecodable main stream falls back to the sub stream, once (VID-07).

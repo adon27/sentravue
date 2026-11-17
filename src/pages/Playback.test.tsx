@@ -90,11 +90,11 @@ describe("Playback", () => {
     expect((screen.getByLabelText("Source") as HTMLSelectElement).value).toBe("nvr");
   });
 
-  it("flags an unchecked recorder clock and marks unsupported controls as unavailable", async () => {
+  it("flags an unchecked recorder clock; frame step waits for playback", async () => {
     await renderPage();
     expect(screen.getByText("Recorder clock not checked")).toBeTruthy();
-    expect((screen.getByRole("button", { name: /Next frame: Not available for recorder playback yet/ }) as HTMLButtonElement).disabled).toBe(true);
-    // Speed is asked of the recorder (0.25x to 8x); frame step is not available.
+    expect((screen.getByRole("button", { name: /Next frame/ }) as HTMLButtonElement).disabled).toBe(true);
+    // Speed is asked of the recorder (0.25x to 8x); frame step needs playback first.
     const speed = screen.getByLabelText("Playback speed") as HTMLSelectElement;
     expect(speed.disabled).toBe(false);
     expect([...speed.options].map((o) => o.value)).toEqual(["0.25", "0.5", "1", "2", "4", "8"]);

@@ -10,6 +10,7 @@ import {
   BellRing,
   CalendarClock,
   Check,
+  ChevronRight,
   CirclePlay,
   Cctv,
   CircleDot,
@@ -30,13 +31,13 @@ import {
   UsersRound,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, type RecordingHealthReport } from "../services/api";
-import { eventKindLabel, formatBitrate, formatDateTime, formatBytes, formatDuration, formatRelative, percent } from "../services/format";
+import { api, type Device, type RecordingHealthReport } from "../services/api";
+import { eventKindLabel, formatDateTime, formatBytes, formatDuration, formatRelative, percent } from "../services/format";
 import { useApp, type PageId } from "../services/store";
 import { usePolling } from "../hooks";
 import { statusChangeText, useStatusChanges, type StatusChange } from "../services/liveStatus";
 import { Logo } from "../components/Logo";
-import { cx, EmptyState, IconButton, Notice, Spinner, StatusDot, statusTone, UnavailableBadge } from "../components/ui";
+import { cx, EmptyState, IconButton, Modal, Notice, Spinner, StatusDot, statusTone, Table, Td, Th, UnavailableBadge } from "../components/ui";
 
 interface Module {
   label: string;
@@ -326,11 +327,83 @@ function RecordingCard({ eventTick }: { eventTick: number }) {
   );
 }
 
+const RECORDER_KINDS = new Set(["nvr", "dvr", "hybrid_dvr"]);
+
+/** Every NVR / DVR: reachable, cameras recording, disk. Opened from "System healthy". */
+function RecorderHealthModal({ onClose }: { onClose: () => void }) {
+  const report = usePolling(() => api.recordingHealth(), 60_000);
+  const devices = usePolling(() => api.listDevices(), 60_000);
+  const health = new Map((report.data?.devices ?? []).map((d) => [d.device_id, d]));
+  const recorders: Device[] = (devices.data ?? []).filter((d) => RECORDER_KINDS.has(d.kind)).sort((a, b) => a.host.localeCompare(b.host, undefined, { numeric: true }));
+  const loading = !devices.data && !devices.error;
+  return (
+    <Modal title="NVR / DVR health" onClose={onClose} width={900}>
+      {loading ? (
+        <Spinner label="Loading" />
+      ) : devices.error ? (
+        <Notice tone="crit">{devices.error}</Notice>
+      ) : recorders.length === 0 ? (
+        <EmptyState title="No NVR or DVR added" />
+      ) : (
+        <div className="max-h-[65vh] overflow-auto">
+          <Table>
+            <thead>
+              <tr>
+                <Th>Recorder</Th>
+                <Th>Status</Th>
+                <Th className="text-right">Cameras</Th>
+                <Th>Recording</Th>
+                <Th>Disk</Th>
+                <Th>Checked</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {recorders.map((d) => {
+                const h = health.get(d.id);
+                const ok = h?.channels.filter((c) => c.recording === "ok").length ?? 0;
+                const missing = h?.channels.filter((c) => c.recording === "missing").length ?? 0;
+                const disk = h?.disk;
+                const diskBad = disk && disk.status !== "unknown" && !diskHealthy(disk.status);
+                return (
+                  <tr key={d.id}>
+                    <Td>
+                      <div className="font-medium">{d.name}</div>
+                      <div className="tabular text-[11.5px] text-muted">{d.host}</div>
+                    </Td>
+                    <Td>
+                      <span className="flex items-center gap-1.5">
+                        <StatusDot tone={statusTone(d.enabled ? d.status : "idle")} />
+                        <span className={d.status === "online" ? "" : "text-crit"}>{d.enabled ? d.status.replace(/_/g, " ") : "disabled"}</span>
+                      </span>
+                    </Td>
+                    <Td className="tabular text-right">{d.channel_count}</Td>
+                    <Td className={cx("tabular", missing > 0 ? "text-crit" : ok > 0 ? "text-ok" : "text-muted")}>
+                      {!h || h.state === "not_checked" ? "Not checked" : missing > 0 ? `${missing} not recording · ${ok} OK` : ok > 0 ? `All ${ok} recording` : "Unknown"}
+                    </Td>
+                    <Td className={cx(diskBad ? "text-crit" : "text-muted")}>
+                      {!disk || disk.status === "unknown" ? "–" : `${DISK_WORDS[disk.status] ?? disk.status}${disk.free_percent !== null ? ` · ${Math.round(disk.free_percent)}% free` : ""}`}
+                    </Td>
+                    <Td className="whitespace-nowrap text-[11.5px] text-muted">{h?.checked_at ? formatRelative(h.checked_at) : "–"}</Td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </Table>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 export function DashboardPage({ eventTick }: { eventTick: number }) {
   const go = useApp((s) => s.go);
   const can = useApp((s) => s.can);
   const status = useApp((s) => s.status);
   const { data, error, loading, reload } = usePolling(() => api.dashboard(), 5000);
+  const [showRecorders, setShowRecorders] = useState(false);
+  // Cameras recording on their NVR / DVR (from the regular recording check).
+  const canRec = can("live.view") || can("playback.view");
+  const recHealth = usePolling(() => (canRec ? api.recordingHealth().catch(() => null) : Promise.resolve(null)), 180_000, [canRec]);
 
   // Online / offline changes are pushed by the backend: refresh the counts at once.
   useStatusChanges(() => void reload());
@@ -447,8 +520,30 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
               sub={ev ? `${ev.unacknowledged} unacknowledged, ${ev.unacknowledged_critical} critical` : "You cannot view events"}
               tone={ev && ev.unacknowledged_critical > 0 ? "crit" : undefined}
             />
-            <Kpi icon={<Cctv size={22} />} label="Active streams" value={data.live_streams} sub={`${data.viewers}/${data.max_viewers} viewers · ${formatBitrate(data.total_bitrate_kbps)}`} />
-            <Kpi icon={<CircleDot size={22} />} label="Recording now" value={data.recordings_active} sub="cameras, on this computer" />
+            <Kpi
+              icon={<Cctv size={22} />}
+              label="Cameras online"
+              value={`${data.channels.online} / ${data.channels.total}`}
+              sub={data.channels.offline > 0 ? `${data.channels.offline} offline` : "all online"}
+              tone={data.channels.offline > 0 ? "warn" : undefined}
+            />
+            <Kpi
+              icon={<CircleDot size={22} />}
+              label="Recording to NVR / DVR"
+              value={recHealth.data && recHealth.data.enabled ? `${recHealth.data.summary.channels_ok} / ${recHealth.data.summary.channels_ok + recHealth.data.summary.channels_missing + recHealth.data.summary.channels_unknown}` : "–"}
+              sub={
+                !recHealth.data
+                  ? "Checking…"
+                  : !recHealth.data.enabled
+                    ? "Recording check is off (Settings)"
+                    : recHealth.data.summary.channels_missing > 0
+                      ? `${recHealth.data.summary.channels_missing} not recording${recHealth.data.summary.channels_unknown > 0 ? `, ${recHealth.data.summary.channels_unknown} not checked yet` : ""}`
+                      : recHealth.data.summary.channels_unknown > 0
+                        ? `${recHealth.data.summary.channels_unknown} not checked yet`
+                        : "all recording"
+              }
+              tone={recHealth.data && recHealth.data.summary.channels_missing > 0 ? "crit" : undefined}
+            />
             <Kpi icon={<Timer size={22} />} label="Running for" value={formatDuration(h.uptime_secs)} sub="since CUL VMS last started" />
           </div>
         </div>
@@ -457,8 +552,14 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
           {/* overview */}
           <section className="rounded-xl border border-line bg-surface p-4" aria-label="System overview">
             <h2 className="mb-3 text-[17px] font-semibold">System overview</h2>
-            <div className="flex items-center gap-3 rounded-xl bg-c-low p-3">
-              <span aria-hidden className={cx("flex h-10 w-10 items-center justify-center rounded-full", healthy ? "bg-ok text-[#05271a]" : "bg-crit text-[#2b0609]")}>
+            <button
+              type="button"
+              disabled={!can("devices.view")}
+              onClick={() => setShowRecorders(true)}
+              title="Show every NVR / DVR"
+              className="flex w-full items-center gap-3 rounded-xl bg-c-low p-3 text-left enabled:hover:bg-c"
+            >
+              <span aria-hidden className={cx("flex h-10 w-10 shrink-0 items-center justify-center rounded-full", healthy ? "bg-ok text-[#05271a]" : "bg-crit text-[#2b0609]")}>
                 {healthy ? <Check size={20} /> : <TriangleAlert size={20} />}
               </span>
               <div className="min-w-0">
@@ -468,7 +569,14 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
                   {unreachable.length > 0 && ` · ${unreachable.length} storage location(s) not reachable`}
                 </div>
               </div>
-            </div>
+              {can("devices.view") && (
+                <span className="ml-auto flex shrink-0 items-center gap-0.5 text-[12px] text-muted">
+                  NVR / DVR
+                  <ChevronRight size={18} aria-hidden />
+                </span>
+              )}
+            </button>
+            {showRecorders && <RecorderHealthModal onClose={() => setShowRecorders(false)} />}
             <div className="mt-2.5 grid grid-cols-[repeat(3,minmax(0,1fr))] gap-2">
               <div className="rounded-xl bg-c-low p-2.5">
                 <div className="tabular text-xl font-semibold">{data.channels.total}</div>

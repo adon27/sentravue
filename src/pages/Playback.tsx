@@ -3,7 +3,7 @@
 // player, and a timeline of the searched period. The player module
 // (modules/playback) is unchanged; one camera plays at a time.
 
-import { Camera, ChevronLeft, ChevronRight, Download, FastForward, Pause, Play, PlaySquare, RefreshCw, Rewind, Search as SearchIcon, Scissors, Square, X } from "lucide-react";
+import { Camera, ChevronLeft, ChevronRight, Download, FastForward, Pause, Play, PlaySquare, RefreshCw, Rewind, Search as SearchIcon, Scissors, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, type DeviceRecordings, type Recording } from "../services/api";
 import { formatDateTime, formatDuration, safeFileName } from "../services/format";
@@ -56,6 +56,10 @@ export interface SplitMarks {
 }
 
 /** Next marks after a click at `t` in Split mode: first click sets the start, the second the end (in either order), a third starts again. Exported for tests. */
+/** Windows further apart than this from the selected one are re-aligned. */
+const SYNC_TOLERANCE_MS = 2500;
+const SYNC_CHECK_MS = 4000;
+
 export function splitClick(m: SplitMarks, t: number): SplitMarks {
   if (m.from === null || m.to !== null) return { from: t, to: null };
   return t >= m.from ? { from: m.from, to: t } : { from: t, to: m.from };
@@ -474,7 +478,36 @@ export function PlaybackPage() {
     if (grid) tileRefs.current.forEach((h) => h.stop());
     else recorder.current?.stop();
   };
+  /** Freezes every window on its current picture, at the same moment. */
+  const pauseAll = () => {
+    if (grid) tileRefs.current.forEach((h) => h.pause());
+    else recorder.current?.pause();
+  };
   const anyPlaying = grid ? Object.values(tileStates).some((s) => s === "playing" || s === "opening") : recState === "playing" || recState === "opening";
+  const anyPaused = grid ? Object.values(tileStates).some((s) => s === "paused") : recState === "paused";
+
+  // Multi-camera playback follows one timeline: the selected window's. A
+  // window that drifts (recorders stream at slightly different rates, or one
+  // reconnected) is put back to the same moment.
+  const tilePos = useRef(new Map<number, number>());
+  const recPosRef = useRef<number | null>(null);
+  recPosRef.current = recPos;
+  useEffect(() => {
+    if (!grid) return;
+    const timer = window.setInterval(() => {
+      const at = recPosRef.current;
+      if (at === null) return;
+      for (const g of gridGroups) {
+        if (g.channelId === activeId || tileStates[g.channelId] !== "playing") continue;
+        const pos = tilePos.current.get(g.channelId);
+        const span = g.spans.find((sp) => at >= sp.start && at < sp.end);
+        if (pos === undefined || !span || Math.abs(pos - at) < SYNC_TOLERANCE_MS) continue;
+        tilePos.current.delete(g.channelId);
+        tileRefs.current.get(g.channelId)?.play(at, recSpeed);
+      }
+    }, SYNC_CHECK_MS);
+    return () => window.clearInterval(timer);
+  }, [grid, gridGroups, activeId, tileStates, recSpeed]);
 
   // Instant playback: play from the requested time as soon as the recordings are listed.
   useEffect(() => {
@@ -556,7 +589,8 @@ export function PlaybackPage() {
 
   const togglePlay = () => {
     if (nvr) {
-      if (anyPlaying) stopAll();
+      if (anyPlaying) pauseAll();
+      else if (anyPaused && recPos !== null) pick(recPos);
       else {
         const first = grid ? Math.min(...gridGroups.flatMap((g) => g.spans.map((s) => s.start))) : activeDevice?.spans[0]?.start;
         if (first !== undefined && Number.isFinite(first)) pick(recPos ?? first);
@@ -582,6 +616,12 @@ export function PlaybackPage() {
     else pick(target);
   };
   const step = (dir: 1 | -1) => {
+    if (nvr) {
+      // First press pauses; then each press shows the next / previous picture.
+      if (anyPlaying) pauseAll();
+      else (grid && activeId !== null ? tileRefs.current.get(activeId) : recorder.current)?.step(dir);
+      return;
+    }
     if (!v || !current) return;
     v.pause();
     void player.current?.seek(Math.max(0, v.currentTime + dir / fps));
@@ -641,8 +681,8 @@ export function PlaybackPage() {
     : recordings.data
       ? `${total} recording(s) ${isSingleDay(range) ? "on this day" : "in this period"}`
       : "";
-  const unavailable = "Not available for recorder playback yet";
-  const recPlaying = recState === "playing" || recState === "opening";
+  const recPlaying = anyPlaying;
+  const recCanStep = anyPlaying || anyPaused;
   const fallbackList = (channels.data ?? []).filter((c) => !fallbackFilter || `${c.name} ${c.device_name}`.toLowerCase().includes(fallbackFilter.toLowerCase()));
 
   return (
@@ -885,6 +925,8 @@ export function PlaybackPage() {
                             if (g.channelId === activeId) setRecState(st);
                           }}
                           onPosition={(ms) => {
+                            if (ms === null) tilePos.current.delete(g.channelId);
+                            else tilePos.current.set(g.channelId, ms);
                             if (g.channelId === activeId) setRecPos(ms);
                           }}
                         />
@@ -977,15 +1019,15 @@ export function PlaybackPage() {
 
         <div className="border-t border-line bg-surface">
           <div className="flex flex-wrap items-center gap-1 px-3 pt-2" role="toolbar" aria-label="Playback controls">
-            <IconButton label={nvr ? `Previous frame: ${unavailable}` : "Previous frame (,)"} size="md" disabled={nvr || !current} onClick={() => step(-1)}>
+            <IconButton label="Previous frame (,)" size="md" disabled={nvr ? !recCanStep : !current} onClick={() => step(-1)}>
               <ChevronLeft size={18} />
             </IconButton>
             <IconButton label="Back 10 seconds (Shift+Left)" size="md" disabled={nvr ? recPos === null : !current} onClick={() => jump(-10)}>
               <Rewind size={17} />
             </IconButton>
             {nvr ? (
-              <IconButton label={recPlaying ? "Stop (Space)" : "Play (Space)"} size="md" className="!h-10 !w-10 !bg-accent-strong !text-accent-fg hover:!bg-accent-hover" disabled={!activeDevice || activeDevice.spans.length === 0} onClick={togglePlay}>
-                {recPlaying ? <Square size={16} /> : <Play size={18} />}
+              <IconButton label={recPlaying ? "Pause (Space)" : "Play (Space)"} size="md" className="!h-10 !w-10 !bg-accent-strong !text-accent-fg hover:!bg-accent-hover" disabled={!activeDevice || activeDevice.spans.length === 0} onClick={togglePlay}>
+                {recPlaying ? <Pause size={18} /> : <Play size={18} />}
               </IconButton>
             ) : (
               <IconButton label={playing ? "Pause (Space)" : "Play (Space)"} size="md" className="!h-10 !w-10 !bg-accent-strong !text-accent-fg hover:!bg-accent-hover" disabled={list.length === 0} onClick={togglePlay}>
@@ -995,7 +1037,7 @@ export function PlaybackPage() {
             <IconButton label="Forward 10 seconds (Shift+Right)" size="md" disabled={nvr ? recPos === null : !current} onClick={() => jump(10)}>
               <FastForward size={17} />
             </IconButton>
-            <IconButton label={nvr ? `Next frame: ${unavailable}` : "Next frame (.)"} size="md" disabled={nvr || !current} onClick={() => step(1)}>
+            <IconButton label="Next frame (.)" size="md" disabled={nvr ? !recCanStep : !current} onClick={() => step(1)}>
               <ChevronRight size={18} />
             </IconButton>
             <span className="tabular mx-2 font-mono text-[13px]">{playhead !== null ? CLOCK.format(new Date(playhead)) : "--:--:--"}</span>
@@ -1035,8 +1077,8 @@ export function PlaybackPage() {
             {nvr && recState !== "idle" && (
               <span className="ml-2">
                 <Status
-                  status={recState === "playing" ? "live" : recState === "opening" ? "connecting" : recState === "ended" ? "stopped" : "error"}
-                  label={recState === "playing" ? "Playing from recorder" : recState === "opening" ? "Opening" : recState === "ended" ? "Ended" : "Error"}
+                  status={recState === "playing" ? "live" : recState === "opening" ? "connecting" : recState === "paused" ? "idle" : recState === "ended" ? "stopped" : "error"}
+                  label={recState === "playing" ? "Playing from recorder" : recState === "opening" ? "Opening" : recState === "paused" ? "Paused: use the frame buttons to step" : recState === "ended" ? "Ended" : "Error"}
                 />
               </span>
             )}
@@ -1071,7 +1113,7 @@ export function PlaybackPage() {
             )}
             {can("export.video") && !split && (
               <>
-                <Button variant="tonal" icon={<Camera size={15} />} disabled={nvr ? recState !== "playing" : !current} onClick={() => void snapshot()}>
+                <Button variant="tonal" icon={<Camera size={15} />} disabled={nvr ? recState !== "playing" && recState !== "paused" : !current} onClick={() => void snapshot()}>
                   Snapshot
                 </Button>
                 {nvr && (

@@ -56,7 +56,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Home", () => {
-  it("shows backend figures, with the streams count right after its label", async () => {
+  it("shows backend figures, with the cameras online right after its label", async () => {
     invoke.mockImplementation((cmd: string) => (cmd === "dashboard" ? Promise.resolve(dashboard) : new Promise(() => undefined)));
     await act(async () => {
       render(<DashboardPage eventTick={0} />);
@@ -65,7 +65,7 @@ describe("Home", () => {
     expect(screen.getByText("Camera channels")).toBeTruthy();
     expect(screen.getByText("172")).toBeTruthy();
     expect(screen.getByText("164 online · 8 offline")).toBeTruthy();
-    expect(screen.getByText("Active streams").nextElementSibling?.textContent).toBe("14");
+    expect(screen.getByText("Cameras online").nextElementSibling?.textContent).toBe("164 / 172");
     expect(screen.getByText("Events, last 24 hours").nextElementSibling?.textContent).toBe("27");
     // Database OK and every storage location reachable.
     expect(screen.getByText("System healthy")).toBeTruthy();
