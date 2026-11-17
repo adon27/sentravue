@@ -137,6 +137,23 @@ pub async fn check(core: &Core, device: &Device) -> Outcome {
         if device.status == "auth_failed" {
             return Outcome { status: "auth_failed", detail: device.status_detail.clone(), skew: None };
         }
+        // A recorder added as "Generic RTSP" never reads its cameras and
+        // looks "online" with 0 channels (.52 and .63 on 17 Nov 2026). Say so,
+        // when the device answers as Dahua or Hikvision (asked without a login).
+        if device.driver == "rtsp" && device.channel_count == 0 {
+            if let Some(vendor @ ("dahua" | "hikvision")) =
+                drivers::detect_driver(&device.host, device.http_port as u16, device.use_https).await
+            {
+                let name = if vendor == "dahua" { "Dahua" } else { "Hikvision" };
+                return Outcome {
+                    status: "online",
+                    detail: format!(
+                        "this is a {name} recorder: set Integration to {name} (RTSP port 554) and enter its password to read its cameras"
+                    ),
+                    skew: None,
+                };
+            }
+        }
         Outcome::online(None)
     } else {
         Outcome { status: "offline", detail: "no response on the service port".into(), skew: None }
@@ -491,6 +508,20 @@ mod tests {
         assert_eq!(pass(&core, &mut states).await.unwrap(), 1);
         assert!(hits.load(std::sync::atomic::Ordering::SeqCst) > before, "the retry reached the device");
         assert_eq!(pass(&core, &mut states).await.unwrap(), 0, "paused again for another period");
+    }
+
+    #[tokio::test]
+    async fn generic_rtsp_device_that_is_a_dahua_recorder_says_so() {
+        let (core, _dir) = core().await;
+        // One port answers like a Dahua recorder: RTSP open and the CGI challenging.
+        let port = testserver::start(vec![], Some("Login to 9Z0000SIMA00005")).await;
+        let mut input = dahua(port);
+        input.driver = "rtsp".into();
+        input.rtsp_port = port as i64;
+        let d = repo::create_device(&core.db, input).await.unwrap();
+        let o = check(&core, &repo::get_device(&core.db, d.id).await.unwrap()).await;
+        assert_eq!(o.status, "online");
+        assert!(o.detail.contains("set Integration to Dahua"), "{}", o.detail);
     }
 
     #[tokio::test]
