@@ -600,6 +600,12 @@ export function DevicesPage() {
                                   {d.status_detail}
                                 </div>
                               )}
+                              {/* "Online" with no cameras is not usable: say why (owner, 17 Nov). */}
+                              {b === "online" && d.channel_count === 0 && (
+                                <div className="truncate text-[11px] text-warn" title={d.status_detail || undefined}>
+                                  {d.status_detail || "no cameras read yet: check Integration and password"}
+                                </div>
+                              )}
                             </td>
                             {show("location") && (
                               <td className="hidden max-w-[180px] truncate px-3 text-muted min-[1600px]:table-cell" title={place}>
