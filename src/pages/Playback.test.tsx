@@ -104,7 +104,11 @@ describe("Playback", () => {
 
   it("validates the period before searching", async () => {
     await renderPage();
-    fireEvent.change(screen.getByLabelText("End date and time"), { target: { value: "2000-01-01T00:00:00" } });
+    fireEvent.click(screen.getByRole("button", { name: /^End:/ }));
+    const picker = screen.getByRole("dialog", { name: "End picker" });
+    // The first day shown in the month grid is before today.
+    fireEvent.click(within(picker).getAllByRole("gridcell")[0]);
+    fireEvent.click(within(picker).getByRole("button", { name: "OK" }));
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
     expect(screen.getByText("The end must be after the start.")).toBeTruthy();
   });
@@ -159,21 +163,23 @@ describe("Playback", () => {
     expect(invoke).toHaveBeenCalledWith("cancel_device_export", expect.objectContaining({ id: 1 }));
   });
 
-  it("marks the days that have recordings and searches a day when it is clicked", async () => {
+  it("opens a date picker from Start that marks the days with recordings and sets the date", async () => {
     await renderPage();
+    // No calendar takes space until a date field is opened.
+    expect(screen.queryByRole("gridcell", { name: /has recordings/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Start:/ }));
+    const picker = screen.getByRole("dialog", { name: "Start picker" });
     // The recorder fixture reports recordings on the first day of each lookup.
-    const marked = await screen.findAllByRole("gridcell", { name: /has recordings/ }, { timeout: 3000 });
+    const marked = await within(picker).findAllByRole("gridcell", { name: /has recordings/ }, { timeout: 3000 });
     expect(marked.length).toBeGreaterThan(0);
-    const day = marked[0];
-    const before = invoke.mock.calls.filter((c) => c[0] === "search_device_recordings").length;
     // The month was asked in pieces of at most 7 days.
     const monthCalls = invoke.mock.calls.filter((c) => c[0] === "search_device_recordings" && String((c[1] as { from: string }).from).endsWith("-01T00:00:00"));
     expect(monthCalls.length).toBeGreaterThan(0);
-    await act(async () => {
-      fireEvent.click(day);
-    });
-    expect(invoke.mock.calls.filter((c) => c[0] === "search_device_recordings").length).toBeGreaterThan(before);
-    expect(screen.getByText("2 recorded period(s) on the recorder on this day")).toBeTruthy();
+    fireEvent.click(marked[0]);
+    fireEvent.change(within(picker).getByLabelText("Start time"), { target: { value: "07:30:00" } });
+    fireEvent.click(within(picker).getByRole("button", { name: "OK" }));
+    expect(screen.queryByRole("dialog", { name: "Start picker" })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Start:/ }).textContent).toMatch(/07:30:00/);
   });
 });
 
@@ -267,5 +273,15 @@ describe("Instant playback from Live View", () => {
     expect(opened[0].channel_id).toBe(100);
     expect(opened[0].start).toMatch(/T09:00:00$/);
     expect(useApp.getState().focusTime).toBeNull();
+  });
+});
+
+describe("date picker helpers", () => {
+  it("changes the day keeping the time, and the time keeping the day", async () => {
+    const { withDay, withTime } = await import("./playback/DateTimePicker");
+    const v = new Date(2026, 10, 16, 7, 30, 15).getTime();
+    expect(new Date(withDay(v, new Date(2026, 10, 3).getTime())).toString()).toBe(new Date(2026, 10, 3, 7, 30, 15).toString());
+    expect(new Date(withTime(v, "23:05:09")).toString()).toBe(new Date(2026, 10, 16, 23, 5, 9).toString());
+    expect(withTime(v, "bad")).toBe(v);
   });
 });

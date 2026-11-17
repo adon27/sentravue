@@ -16,7 +16,7 @@ import { Badge, Button, cx, EmptyState, Field, IconButton, Notice, SearchField, 
 import { fromLocalInput, groupByCamera, isSingleDay, presetRange, RECORD_TYPES, ticks, toLocalInput, validRange, type Preset, type Range } from "./playback/search";
 import { RecorderPlayer, type RecorderPlayerHandle, type RecorderState } from "./playback/RecorderPlayer";
 import { announceQueued, ExportClipDialog, ExportsPanel } from "./playback/Exports";
-import { RecordingCalendar } from "./playback/RecordingCalendar";
+import { DateTimePicker } from "./playback/DateTimePicker";
 import { addMonths, chunks, daysWith, monthStart } from "./playback/calendar";
 
 const SPEEDS = [0.25, 0.5, 1, 2, 4, 8, 16];
@@ -394,13 +394,6 @@ export function PlaybackPage() {
     // markKey covers source, cameras and month.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [markKey]);
-  const pickDay = (day: number) => {
-    const d = new Date(day);
-    const r = { from: day, to: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime() };
-    setFromText(toLocalInput(r.from));
-    setToText(toLocalInput(r.to));
-    runSearch([...picked].filter((id) => recordable.has(id)), r, type, source);
-  };
 
   // ---- player (unchanged behaviour) ----
   const video = useRef<HTMLVideoElement>(null);
@@ -647,22 +640,11 @@ export function PlaybackPage() {
           </IconButton>
         </div>
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 px-3 pb-2">
-          <RecordingCalendar
-            month={calMonth}
-            onMonth={setCalMonth}
-            marked={marks.days}
-            selected={query ? daysWith([{ start: query.range.from, end: query.range.to }], query.range.from, query.range.to) : new Set()}
-            loading={marks.loading}
-            note={marks.note}
-            onPick={pickDay}
-          />
-          <div className="grid grid-cols-[minmax(0,1fr)] gap-2">
-            <Field label="Start date and time">
-              <input type="datetime-local" step={1} value={fromText} onChange={(e) => setFromText(e.target.value)} className="h-8 w-full rounded-[10px] border border-line-strong bg-c-lowest px-2 text-[11.5px] text-fg [color-scheme:dark]" />
-            </Field>
-            <Field label="End date and time">
-              <input type="datetime-local" step={1} value={toText} onChange={(e) => setToText(e.target.value)} className="h-8 w-full rounded-[10px] border border-line-strong bg-c-lowest px-2 text-[11.5px] text-fg [color-scheme:dark]" />
-            </Field>
+          {/* The calendar opens from each date field (owner, 17 Nov), leaving the
+              panel's space to the camera list. Days with recordings are marked. */}
+          <div className="grid grid-cols-2 gap-2">
+            <DateTimePicker label="Start" value={fromText} onChange={setFromText} month={calMonth} onMonth={setCalMonth} marked={marks.days} loading={marks.loading} note={marks.note} />
+            <DateTimePicker label="End" value={toText} onChange={setToText} month={calMonth} onMonth={setCalMonth} marked={marks.days} loading={marks.loading} note={marks.note} />
           </div>
           <div className="flex flex-wrap gap-1" role="group" aria-label="Quick periods">
             {(
