@@ -174,7 +174,7 @@ async fn dummy_hash() -> &'static str {
         .await
 }
 
-async fn role_permissions(db: &Db, role_id: i64) -> AppResult<HashSet<String>> {
+pub(crate) async fn role_permissions(db: &Db, role_id: i64) -> AppResult<HashSet<String>> {
     let rows: Vec<String> = sqlx::query_scalar("SELECT permission FROM role_permissions WHERE role_id = ?")
         .bind(role_id)
         .fetch_all(db)

@@ -194,6 +194,28 @@ recorder has been tested, and several modules are missing.
   the recorders" instead of offering "Add a device". A recorder named after
   its IP shows the IP once.
 
+### Security
+
+- The shared data folder `%ProgramData%\CUL VMS` is limited to the new
+  local Windows group **CUL VMS Operators** (plus Administrators and
+  SYSTEM). The installer creates the group, adds the installing account,
+  and applies the permissions on every install and upgrade, including when
+  the folder already exists. Other Windows accounts can no longer read the
+  recorder passwords or change CUL VMS users. A Windows account outside
+  the group sees a message telling the administrator what to run.
+- A non-Administrator holding `users.manage` can grant only permissions
+  and cameras it holds itself, and cannot assign, edit or remove the
+  Administrator role or more powerful accounts.
+- Restoring a backup requires the Administrator role. Its password
+  re-entry counts towards the account lockout. Automatic sign-ins are
+  cleared after a restore.
+- A stored device password is only sent to that device's own address:
+  testing or moving a device to another address needs the password again,
+  and a camera whose stream address names another host is refused.
+- RTSP authentication is Digest only (vendored retina built without Basic
+  support), so a host impersonating a camera cannot obtain the password in
+  plain text.
+
 ### Known issues and limitations
 
 - Downgrading is not supported: once a newer build has upgraded the

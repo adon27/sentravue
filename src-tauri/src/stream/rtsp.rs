@@ -206,3 +206,62 @@ pub async fn run(
         sink.on_frame(Frame::new(frame.data(), pts_us, key), lost);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct Discard;
+    impl Sink for Discard {
+        fn on_config(&mut self, _: Arc<VideoConfig>) {}
+        fn on_frame(&mut self, _: Frame, _: u16) {}
+    }
+
+    // Audit lead stream:rtsp-basic-auth-accepted-plaintext-password: a host
+    // answering at a camera's address that asks for Basic must not receive
+    // the password (vendored retina builds http-auth Digest-only).
+    #[tokio::test]
+    async fn basic_challenge_gets_no_password() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut seen = String::new();
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 8192];
+                for _ in 0..3 {
+                    let n = match tokio::time::timeout(Duration::from_secs(3), sock.read(&mut buf)).await {
+                        Ok(Ok(n)) if n > 0 => n,
+                        _ => break,
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let cseq = req
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("cseq:"))
+                        .map(|l| l[5..].trim().to_string())
+                        .unwrap_or_else(|| "1".into());
+                    seen.push_str(&req);
+                    let reply = format!(
+                        "RTSP/1.0 401 Unauthorized\r\nCSeq: {cseq}\r\nWWW-Authenticate: Basic realm=\"cam\"\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    if sock.write_all(reply.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            seen
+        });
+        let source = StreamSource {
+            url: format!("rtsp://127.0.0.1:{port}/live"),
+            username: "admin".into(),
+            password: "dummy-pw".into(),
+            transport: RtspTransport::Tcp,
+            scale: None,
+        };
+        let r = run(&source, Arc::new(SessionGroup::default()), Instant::now(), &mut Discard, || {}).await;
+        assert!(r.is_err(), "a Basic-only camera is refused");
+        let seen = server.await.unwrap();
+        assert!(seen.contains("DESCRIBE"), "{seen}");
+        assert!(!seen.to_ascii_lowercase().contains("authorization:"), "no credentials sent:\n{seen}");
+    }
+}

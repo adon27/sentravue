@@ -281,6 +281,13 @@ fn file_name(p: &Path) -> String {
 /// restored database does not know.
 pub async fn report_restore(core: &Arc<Core>, outcome: StartRestore) {
     let actor = Actor::system();
+    // A snapshot can bring back automatic sign-ins that were revoked after
+    // it was taken; after a restore everyone signs in with a password once.
+    if let StartRestore::Applied { .. } = &outcome {
+        if let Err(e) = sqlx::query("DELETE FROM auto_login").execute(&core.db).await {
+            tracing::warn!(error = %e, "clearing automatic sign-ins after the restore failed");
+        }
+    }
     let (action, outcome_kind, severity, message, details, scan) = match outcome {
         StartRestore::None => return,
         StartRestore::Applied { request, kept } => (

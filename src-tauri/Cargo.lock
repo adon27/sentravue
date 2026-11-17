@@ -1866,7 +1866,6 @@ version = "0.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "150fa4a9462ef926824cf4519c84ed652ca8f4fbae34cb8af045b5cbcaf98822"
 dependencies = [
- "base64 0.22.1",
  "digest 0.10.7",
  "hex",
  "md-5 0.10.6",

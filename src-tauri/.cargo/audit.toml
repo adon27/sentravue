@@ -13,8 +13,10 @@ ignore = [
     # Mitigation in CUL VMS: backup verification/restore (the only place a
     # file from elsewhere is opened) refuses any backup with a -wal, -shm or
     # -journal companion (src/db.rs, tested). The live database lives in the
-    # user's own data folder; planting files there already requires that
-    # user's privileges.
+    # shared "%ProgramData%/CUL VMS" folder, writable only by SYSTEM,
+    # Administrators and the CUL VMS Operators group (installer-hooks.nsh);
+    # planting a -wal there already requires that group's write access,
+    # which also allows editing the database directly.
     # REMOVE when sqlx permits libsqlite3-sys >= 0.39.
     "RUSTSEC-2026-0459",
 ]

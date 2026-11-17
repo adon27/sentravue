@@ -14,8 +14,65 @@ use crate::devices::onvif::discovery::Cidr;
 use crate::error::{AppError, AppResult};
 use crate::security::audit::{AuditRecord, ChainStatus};
 use crate::security::permissions::{self, PermissionInfo};
+use crate::security::session::Session;
 use crate::security::users::{self, Role, RoleInput, User, UserInput};
 use crate::settings;
+
+// ---- grant limits ----------------------------------------------------------
+//
+// users.manage can be given to a custom role (for example a help desk).
+// Such a user must not be able to grant more than they hold themselves:
+// otherwise they could make themselves Administrator (audit lead
+// users-manage-grants-administrator). Only an Administrator may assign,
+// edit or remove the Administrator role or accounts holding more authority
+// than the caller. Administrators are unaffected.
+
+/// Refuses unless every permission and camera of `role_id` is also held by
+/// the caller.
+async fn ensure_can_grant_role(core: &Core, s: &Session, role_id: i64) -> AppResult<()> {
+    if s.is_admin {
+        return Ok(());
+    }
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM roles WHERE id = ?").bind(role_id).fetch_optional(&core.db).await?;
+    let name = name.ok_or_else(|| AppError::NotFound("role".into()))?;
+    if name == permissions::ROLE_ADMIN {
+        return Err(AppError::Forbidden("only an administrator can assign or change the Administrator role".into()));
+    }
+    for p in users::role_permissions(&core.db, role_id).await? {
+        if !s.has(&p) {
+            return Err(AppError::Forbidden(format!("cannot grant permission '{p}' that you do not hold")));
+        }
+    }
+    if !s.all_channels() {
+        let mine = users::accessible_channel_ids(&core.db, s.role_id).await?;
+        let theirs = users::accessible_channel_ids(&core.db, role_id).await?;
+        if !theirs.is_subset(&mine) {
+            return Err(AppError::Forbidden("cannot grant cameras outside your own access".into()));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses role contents (permissions and camera scope) the caller does not hold.
+async fn ensure_can_grant_input(core: &Core, s: &Session, input: &RoleInput) -> AppResult<()> {
+    if s.is_admin {
+        return Ok(());
+    }
+    if let Some(p) = input.permissions.iter().find(|p| !s.has(p)) {
+        return Err(AppError::Forbidden(format!("cannot grant permission '{p}' that you do not hold")));
+    }
+    if !s.all_channels() {
+        if !input.group_ids.is_empty() {
+            return Err(AppError::Forbidden("cannot grant camera groups without access to all cameras".into()));
+        }
+        let mine = users::accessible_channel_ids(&core.db, s.role_id).await?;
+        if input.channel_ids.iter().any(|c| !mine.contains(c)) {
+            return Err(AppError::Forbidden("cannot grant cameras outside your own access".into()));
+        }
+    }
+    Ok(())
+}
 
 // ---- users -----------------------------------------------------------------
 
@@ -28,6 +85,7 @@ pub async fn list_users(core: &Core, token: &str) -> AppResult<Vec<User>> {
 pub async fn create_user(core: &Core, token: &str, input: UserInput) -> AppResult<User> {
     let s = session(core, token)?;
     permit(core, &s, permissions::USERS_MANAGE).await?;
+    ensure_can_grant_role(core, &s, input.role_id).await?;
     let user = users::create_user(&core.db, &input).await?;
     audit_ok(
         core,
@@ -44,6 +102,10 @@ pub async fn update_user(core: &Core, token: &str, id: i64, input: UserInput) ->
     let s = session(core, token)?;
     permit(core, &s, permissions::USERS_MANAGE).await?;
     let before = users::get_user(&core.db, id).await?;
+    // The account as it is now and the role it is given must both be
+    // within the caller's own authority.
+    ensure_can_grant_role(core, &s, before.role_id).await?;
+    ensure_can_grant_role(core, &s, input.role_id).await?;
     let user = users::update_user(&core.db, id, &input).await?;
     let password_reset = input.password.as_deref().map(|p| !p.is_empty()).unwrap_or(false);
     // Role, activation or password changes invalidate existing sessions of
@@ -84,6 +146,7 @@ pub async fn update_user(core: &Core, token: &str, id: i64, input: UserInput) ->
 pub async fn delete_user(core: &Core, token: &str, id: i64) -> AppResult<()> {
     let s = session(core, token)?;
     permit(core, &s, permissions::USERS_MANAGE).await?;
+    ensure_can_grant_role(core, &s, users::get_user(&core.db, id).await?.role_id).await?;
     let user = users::delete_user(&core.db, id, s.user_id).await?;
     core.sessions.remove_user(id);
     audit_ok(core, &s, "user.delete", format!("user:{id}"), json!({ "username": user.username })).await;
@@ -106,6 +169,7 @@ pub fn list_permissions(core: &Core, token: &str) -> AppResult<&'static [Permiss
 pub async fn create_role(core: &Core, token: &str, input: RoleInput) -> AppResult<i64> {
     let s = session(core, token)?;
     permit(core, &s, permissions::USERS_MANAGE).await?;
+    ensure_can_grant_input(core, &s, &input).await?;
     let id = users::create_role(&core.db, &input).await?;
     audit_ok(
         core,
@@ -121,6 +185,8 @@ pub async fn create_role(core: &Core, token: &str, input: RoleInput) -> AppResul
 pub async fn update_role(core: &Core, token: &str, id: i64, input: RoleInput) -> AppResult<()> {
     let s = session(core, token)?;
     permit(core, &s, permissions::USERS_MANAGE).await?;
+    ensure_can_grant_role(core, &s, id).await?;
+    ensure_can_grant_input(core, &s, &input).await?;
     users::update_role(&core.db, id, &input).await?;
     core.sessions.remove_role(id);
     audit_ok(
@@ -142,6 +208,7 @@ pub async fn update_role(core: &Core, token: &str, id: i64, input: RoleInput) ->
 pub async fn delete_role(core: &Core, token: &str, id: i64) -> AppResult<()> {
     let s = session(core, token)?;
     permit(core, &s, permissions::USERS_MANAGE).await?;
+    ensure_can_grant_role(core, &s, id).await?;
     let name = users::delete_role(&core.db, id).await?;
     audit_ok(core, &s, "permission.role_delete", format!("role:{id}"), json!({ "name": name })).await;
     Ok(())
@@ -256,9 +323,16 @@ pub async fn create_backup(core: &Core, token: &str) -> AppResult<BackupFile> {
 pub async fn stage_restore(core: &Core, token: &str, name: &str, password: &str) -> AppResult<()> {
     let s = session(core, token)?;
     permit(core, &s, permissions::BACKUP_MANAGE).await?;
-    // Restoring replaces users, permissions and the audit trail, so the
-    // operator must re-enter their password.
-    if !users::verify_user_password(&core.db, s.user_id, password).await? {
+    // Restoring replaces users, roles, passwords and the audit trail with
+    // the snapshot's, so it is Administrator authority whatever role holds
+    // backup.manage (audit lead culvms/restore-reinstates-revoked-authority).
+    if !s.is_admin {
+        return Err(AppError::Forbidden("only an administrator can restore a backup".into()));
+    }
+    // The operator re-enters their password; wrong guesses count towards
+    // the account lockout like sign-in, unlock and password change
+    // (audit lead culvms/stage-restore-password-reentry-without-lockout).
+    if let Err(e) = users::confirm_password(&core.db, s.user_id, password).await {
         core.audit
             .record_best_effort(
                 &s.actor(),
@@ -268,7 +342,10 @@ pub async fn stage_restore(core: &Core, token: &str, name: &str, password: &str)
                 json!({ "reason": "password" }),
             )
             .await;
-        return Err(AppError::BadCredentials);
+        if matches!(e, AppError::Locked(_)) {
+            core.sessions.remove_user(s.user_id);
+        }
+        return Err(e);
     }
     if !valid_backup_name(name) {
         return Err(AppError::invalid("invalid backup name"));
@@ -545,5 +622,88 @@ mod tests {
         assert_eq!(authorised_cidrs(&f.core).await.unwrap().len(), 1);
         remove_network(&f.core, t, n.id).await.unwrap();
         assert!(authorised_cidrs(&f.core).await.unwrap().is_empty());
+    }
+
+    fn user_input(name: &str, role_id: i64, password: Option<&str>) -> UserInput {
+        UserInput {
+            username: name.into(),
+            display_name: name.into(),
+            role_id,
+            password: password.map(Into::into),
+            is_active: true,
+            must_change_password: false,
+        }
+    }
+
+    fn role_input(name: &str, perms: &[&str]) -> RoleInput {
+        RoleInput {
+            name: name.into(),
+            description: String::new(),
+            permissions: perms.iter().map(|p| p.to_string()).collect(),
+            channel_ids: vec![],
+            group_ids: vec![],
+        }
+    }
+
+    // Audit lead users-manage-grants-administrator.
+    #[tokio::test]
+    async fn users_manage_cannot_grant_more_than_it_holds() {
+        let f = fixture().await;
+        let help = f.user_with("helpdesk", &[p::USERS_MANAGE], &[]).await;
+        let t = &help.token;
+        let admin_role = list_roles(&f.core, &f.admin.token)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name == p::ROLE_ADMIN)
+            .unwrap()
+            .id;
+        let own_role = users::get_user(&f.core.db, help.user_id).await.unwrap().role_id;
+
+        // Cannot make itself (or anyone) Administrator.
+        let r = update_user(&f.core, t, help.user_id, user_input("helpdesk", admin_role, None)).await;
+        assert!(matches!(r, Err(AppError::Forbidden(_))), "{r:?}");
+        let r = create_user(&f.core, t, user_input("mole", admin_role, Some(USER_PW))).await;
+        assert!(matches!(r, Err(AppError::Forbidden(_))), "{r:?}");
+        // Cannot reset an Administrator's password or delete them.
+        let r =
+            update_user(&f.core, t, f.admin.user_id, user_input("admin", admin_role, Some("new-password-77"))).await;
+        assert!(matches!(r, Err(AppError::Forbidden(_))), "{r:?}");
+        assert!(matches!(delete_user(&f.core, t, f.admin.user_id).await, Err(AppError::Forbidden(_))));
+        // Cannot create or widen a role with permissions it lacks.
+        let r = create_role(&f.core, t, role_input("wide", &[p::SETTINGS_MANAGE])).await;
+        assert!(matches!(r, Err(AppError::Forbidden(_))), "{r:?}");
+        let r =
+            update_role(&f.core, t, own_role, role_input("role-helpdesk", &[p::USERS_MANAGE, p::BACKUP_MANAGE])).await;
+        assert!(matches!(r, Err(AppError::Forbidden(_))), "{r:?}");
+        assert!(users::get_user(&f.core.db, help.user_id).await.unwrap().role_id == own_role);
+
+        // Within its own authority it still works.
+        let narrow = create_role(&f.core, t, role_input("desk", &[p::USERS_MANAGE])).await.unwrap();
+        create_user(&f.core, t, user_input("desk2", narrow, Some(USER_PW))).await.unwrap();
+        // And an Administrator is unaffected.
+        update_user(&f.core, &f.admin.token, help.user_id, user_input("helpdesk", admin_role, None)).await.unwrap();
+    }
+
+    // Audit leads culvms/restore-reinstates-revoked-authority and
+    // culvms/stage-restore-password-reentry-without-lockout.
+    #[tokio::test]
+    async fn restore_needs_an_administrator_and_wrong_passwords_lock_the_account() {
+        let f = fixture().await;
+        let backup_only = f.user_with("backups", &[p::BACKUP_MANAGE], &[]).await;
+        let r = stage_restore(&f.core, &backup_only.token, "culvms-x.db", USER_PW).await;
+        assert!(matches!(r, Err(AppError::Forbidden(_))), "{r:?}");
+        let mut last = Ok(());
+        for _ in 0..5 {
+            last = stage_restore(&f.core, &f.admin.token, "culvms-x.db", "wrong-password").await;
+        }
+        assert!(matches!(last, Err(AppError::Locked(_))), "the fifth wrong password locks the account: {last:?}");
+        let locked: Option<String> = sqlx::query_scalar("SELECT locked_until FROM users WHERE id = ?")
+            .bind(f.admin.user_id)
+            .fetch_one(&f.core.db)
+            .await
+            .unwrap();
+        assert!(locked.is_some());
+        assert!(!f.core.sessions.may_stream(&f.admin.token), "the locked-out session is ended");
     }
 }

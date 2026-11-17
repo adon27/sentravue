@@ -575,7 +575,7 @@ pub(crate) mod tests {
         pool.close().await;
 
         let db = open(&path).await.unwrap();
-        let backups = files_starting(&data.join("backups"), "pre-migration-0004-to-0005-");
+        let backups = files_starting(&data.join("backups"), "pre-migration-0004-to-");
         assert_eq!(backups.len(), 1, "one safety copy before the upgrade");
         sqlx::query("SELECT group_id FROM channels").fetch_all(&db).await.unwrap();
         assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM devices").fetch_one(&db).await.unwrap(), 1);

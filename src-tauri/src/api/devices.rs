@@ -182,6 +182,14 @@ pub async fn update_device(core: &Core, token: &str, id: i64, input: DeviceInput
     let s = session(core, token)?;
     permit(core, &s, p::DEVICES_MANAGE).await?;
     let password_changed = input.password.is_some();
+    // Moving a device to another address must not carry its stored
+    // password there: require it to be entered again.
+    let before = repo::get_device(&core.db, id).await?;
+    if !password_changed && before.has_password && !crate::devices::model::same_host(&before.host, &input.host) {
+        return Err(AppError::invalid(
+            "enter the device's password again when changing its address; the stored password is only sent to the original address",
+        ));
+    }
     let d = repo::update_device(&core.db, id, input).await?;
     // Connection details may have changed: drop cached clients and
     // reconnect running streams with the new settings.
@@ -449,7 +457,17 @@ async fn request_credentials(core: &Core, req: &TestRequest) -> AppResult<Device
     }
     let password = match (&req.password, req.device_id) {
         (Some(pw), _) => pw.clone(),
-        (None, Some(id)) => repo::credentials(&core.db, id).await?.password,
+        (None, Some(id)) => {
+            // The stored password is only tested against the device's own
+            // address; a different address needs the password typed in.
+            let stored = repo::credentials(&core.db, id).await?;
+            if !crate::devices::model::same_host(&stored.host, &host) {
+                return Err(AppError::invalid(
+                    "enter the device's password to test a different address; the stored password is only sent to the device's own address",
+                ));
+            }
+            stored.password
+        }
         (None, None) => String::new(),
     };
     Ok(DeviceCredentials {
@@ -1092,5 +1110,57 @@ pub(crate) mod tests {
         )
         .await
         .is_err());
+    }
+
+    // Audit lead devices:stored-credential-not-bound-to-destination-host.
+    #[tokio::test]
+    async fn stored_password_is_never_sent_to_another_host() {
+        let f = fixture().await;
+        let t = &f.admin.token;
+        let d = create_device(&f.core, t, input("NVR", "192.0.2.10", "rtsp")).await.unwrap();
+        let req = |host: &str| TestRequest {
+            device_id: Some(d.id),
+            driver: "onvif".into(),
+            host: host.into(),
+            http_port: 80,
+            rtsp_port: 554,
+            use_https: false,
+            username: "admin".into(),
+            password: None,
+        };
+        assert!(matches!(test_connection(&f.core, t, req("198.51.100.7")).await, Err(AppError::Invalid(_))));
+        // Moving the device needs the password again.
+        let mut moved = input("NVR", "198.51.100.7", "rtsp");
+        moved.password = None;
+        assert!(matches!(update_device(&f.core, t, d.id, moved).await, Err(AppError::Invalid(_))));
+        let mut same = input("NVR renamed", "192.0.2.10", "rtsp");
+        same.password = None;
+        update_device(&f.core, t, d.id, same).await.unwrap();
+        // A camera whose stream address names another host gets no password.
+        let ch = repo::create_channel(
+            &f.core.db,
+            d.id,
+            crate::devices::model::ChannelInput {
+                channel_number: 1,
+                name: "Gate".into(),
+                enabled: true,
+                main_stream_url: "rtsp://198.51.100.7/live".into(),
+                sub_stream_url: String::new(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let key = crate::stream::types::StreamKey {
+            channel_id: ch.id,
+            profile: crate::stream::types::StreamProfile::Main,
+            playback: 0,
+        };
+        assert!(matches!(crate::app::resolve_stream(&f.core.db, key).await, Err(AppError::Invalid(_))));
+        assert!(crate::devices::model::same_host("192.0.2.10", "192.0.2.10"));
+        assert!(crate::devices::model::same_host("[::1]", "0:0::1"));
+        assert!(crate::devices::model::same_host("NVR1.local", "nvr1.local"));
+        assert!(!crate::devices::model::same_host("192.0.2.10", "192.0.2.100"));
+        assert!(crate::devices::model::url_host_is("rtsp://192.0.2.10:554/x", "192.0.2.10"));
     }
 }

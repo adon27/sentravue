@@ -183,6 +183,20 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    // The shared folder admits only the operators group: tell any other
+    // Windows account plainly what to ask for, instead of an I/O error.
+    if shared {
+        let probe = paths.data_dir.join(format!(".access-{}", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&probe) {
+            Ok(_) => {
+                let _ = std::fs::remove_file(&probe);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(app::access_denied_message(&paths.data_dir).into());
+            }
+            Err(_) => {}
+        }
+    }
     paths.ensure()?;
     // Before anything touches the database: one engine per data
     // folder, across Windows sessions.

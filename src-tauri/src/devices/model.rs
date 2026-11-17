@@ -233,6 +233,24 @@ pub fn validate_stream_url(field: &str, raw: &str) -> AppResult<String> {
     Ok(url.to_string())
 }
 
+/// True when `a` and `b` name the same host (case-insensitive names; IP
+/// addresses compared as addresses, so `::1` and `[0:0::1]` match). A stored
+/// device password is only ever sent to the device's own host (audit lead
+/// devices:stored-credential-not-bound-to-destination-host).
+pub fn same_host(a: &str, b: &str) -> bool {
+    let norm = |h: &str| h.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    let (a, b) = (norm(a), norm(b));
+    match (a.parse::<std::net::IpAddr>(), b.parse::<std::net::IpAddr>()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => !a.is_empty() && a == b,
+    }
+}
+
+/// True when the URL's host is `host` (see [`same_host`]).
+pub fn url_host_is(url: &str, host: &str) -> bool {
+    url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| same_host(h, host))).unwrap_or(false)
+}
+
 impl DeviceInput {
     pub fn validate(&mut self) -> AppResult<()> {
         self.name = self.name.trim().to_string();

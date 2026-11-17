@@ -23,9 +23,16 @@ playback.
 - `src/client/mod.rs`: `PlayOptions::scale(f32)`; when set, `play()` sends
   `Scale: <value>` with the `PLAY` request. Nothing changes when it is not
   set, so live video behaves exactly as with the published crate.
+- `Cargo.toml`: the `http-auth` dependency is built with
+  `default-features = false, features = ["digest-scheme"]`, so the client
+  answers only Digest challenges. A camera or any host answering at its
+  address that asks for `Basic` gets no credentials (the session fails with
+  an authentication error) instead of the password in plain text. Dahua
+  and Hikvision recorders use Digest for RTSP. This matches the HTTP side
+  of CUL VMS, which never sends Basic (`src/devices/onvif/digest.rs`).
 
 ## Keeping it current
 
-When updating retina, re-apply the three marked edits, or drop this copy
+When updating retina, re-apply the marked edits (including the Digest-only `http-auth` features in `Cargo.toml`; `src-tauri/src/stream/rtsp.rs` test `basic_challenge_gets_no_password` checks it), or drop this copy
 and the `[patch.crates-io]` entry in `src-tauri/Cargo.toml` if upstream adds
 an equivalent option.

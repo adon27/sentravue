@@ -13,8 +13,21 @@ implemented" in the README are not covered.
    for one user, uninstall it first.
    Either way, all Windows accounts share one data folder,
    `%ProgramData%\CUL VMS` (devices, users, recordings index, logs,
-   backups). The installer creates it with restricted permissions (see
+   backups). It holds the recorder passwords, so only members of the local
+   Windows group **CUL VMS Operators** (plus Administrators and SYSTEM) may
+   use it. The installer (choose *anyone*, which runs with administrator
+   rights) creates the group, adds the account that ran the installer, and
+   sets the folder's permissions on every install and upgrade (see
    SECURITY.md).
+   To let another Windows account use CUL VMS on this PC, as an
+   administrator run:
+
+   ```
+   net localgroup "CUL VMS Operators" <account> /add
+   ```
+
+   That account must then sign out of Windows and back in. Until then
+   CUL VMS shows a message naming the group and this command.
 2. The installer adds a Start menu entry and an uninstaller. It carries
    Microsoft's WebView2 runtime installer and installs the runtime if it is
    missing (Windows 10); no internet access is needed. Windows 11 already

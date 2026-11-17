@@ -189,30 +189,56 @@ pub fn machine_data_dir() -> PathBuf {
     base.join("CUL VMS")
 }
 
-/// Access control for the shared data folder, applied when it is created:
-/// SYSTEM and Administrators full control, signed-in users read and write
-/// (needed to run CUL VMS), nobody else, and no inherited entries. Only the
-/// folder's owner may change this, so it is applied at creation (by the
-/// installer, or by the first run if the installer did not create it).
+/// Local Windows group whose members may use CUL VMS on this computer. The
+/// installer creates it and adds the installing account; an administrator
+/// adds further operators with
+/// `net localgroup "CUL VMS Operators" <account> /add`.
+pub const OPERATORS_GROUP: &str = "CUL VMS Operators";
+
+/// Access control for the shared data folder, applied when CUL VMS has to
+/// create it itself (normally the installer does): SYSTEM and
+/// Administrators full control, the account creating it and the operators
+/// group read and write, nobody else, no inherited entries. Other Windows
+/// accounts on the computer get no access, because the folder holds the
+/// recorder passwords (DPAPI machine scope) and the user database (SEC-03,
+/// audit lead culvms:programdata-acl-...).
 #[cfg(windows)]
 pub fn secure_shared_dir(dir: &Path) -> AppResult<()> {
+    let account = current_account().ok_or_else(|| AppError::internal("the signed-in Windows account is unknown"))?;
+    icacls(
+        dir,
+        &[
+            "/inheritance:r".into(),
+            "/grant:r".into(),
+            "*S-1-5-18:(OI)(CI)F".into(),     // SYSTEM
+            "*S-1-5-32-544:(OI)(CI)F".into(), // Administrators
+            format!("{account}:(OI)(CI)M"),   // the account creating it
+            "/Q".into(),
+        ],
+    )?;
+    // The group exists when the installer ran with administrator rights.
+    let _ = icacls(dir, &["/grant:r".into(), format!("{OPERATORS_GROUP}:(OI)(CI)M"), "/Q".into()]);
+    Ok(())
+}
+
+/// `DOMAIN\user` of the signed-in Windows account.
+#[cfg(windows)]
+fn current_account() -> Option<String> {
+    let user = std::env::var("USERNAME").ok().filter(|u| !u.is_empty())?;
+    Some(match std::env::var("USERDOMAIN").ok().filter(|d| !d.is_empty()) {
+        Some(domain) => format!("{domain}\\{user}"),
+        None => user,
+    })
+}
+
+#[cfg(windows)]
+fn icacls(dir: &Path, args: &[String]) -> AppResult<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     // Absolute path: never resolve icacls through PATH.
     let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    let icacls = PathBuf::from(system_root).join("System32").join("icacls.exe");
-    let output = std::process::Command::new(icacls)
-        .arg(dir)
-        .args([
-            "/inheritance:r",
-            "/grant:r",
-            "*S-1-5-18:(OI)(CI)F",     // SYSTEM
-            "*S-1-5-32-544:(OI)(CI)F", // Administrators
-            "*S-1-5-11:(OI)(CI)M",     // Authenticated Users: modify
-            "/Q",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()?;
+    let exe = PathBuf::from(system_root).join("System32").join("icacls.exe");
+    let output = std::process::Command::new(exe).arg(dir).args(args).creation_flags(CREATE_NO_WINDOW).output()?;
     if !output.status.success() {
         return Err(AppError::internal(format!(
             "could not set permissions on {}: {}",
@@ -221,6 +247,19 @@ pub fn secure_shared_dir(dir: &Path) -> AppResult<()> {
         )));
     }
     Ok(())
+}
+
+/// The message shown when this Windows account may not use the shared data
+/// folder (it is not in the operators group).
+pub fn access_denied_message(dir: &Path) -> String {
+    format!(
+        "This Windows account is not allowed to use CUL VMS on this computer.\n\n\
+         The data folder {} is limited to the local group \"{OPERATORS_GROUP}\". \
+         Ask an administrator to run:\n\n  net localgroup \"{OPERATORS_GROUP}\" {} /add\n\n\
+         then sign out of Windows and back in.",
+        dir.display(),
+        std::env::var("USERNAME").unwrap_or_else(|_| "<account>".into())
+    )
 }
 
 #[cfg(not(windows))]
@@ -377,6 +416,15 @@ pub async fn resolve_stream(db: &Db, key: StreamKey) -> AppResult<StreamSource> 
     };
     if url.is_empty() {
         return Err(AppError::invalid("no stream address is configured for this channel"));
+    }
+    // The device's password goes only to the device's own host, whatever a
+    // channel's stream address says (edited, imported or restored).
+    if !crate::devices::model::url_host_is(&url, &device.host) {
+        return Err(AppError::invalid(format!(
+            "the stream address of this camera points to a different host than its recorder ({}); \
+             the recorder's password is not sent there. Correct the camera's stream address.",
+            device.host
+        )));
     }
     let creds = repo::credentials(db, device.id).await?;
     Ok(StreamSource {
@@ -960,13 +1008,18 @@ mod tests {
         let out = std::process::Command::new("icacls").arg(&dir).output().unwrap();
         let acl = String::from_utf8_lossy(&out.stdout);
         assert!(!acl.contains("(I)"), "no inherited entries remain:\n{acl}");
-        // Three explicit entries: SYSTEM, Administrators, Authenticated Users.
-        assert_eq!(acl.matches("(OI)(CI)").count(), 3, "{acl}");
+        // SYSTEM, Administrators and this account, plus the operators group
+        // when it exists on this computer; never Authenticated Users or Users.
+        let group = acl.contains(OPERATORS_GROUP) as usize;
+        assert_eq!(acl.matches("(OI)(CI)").count(), 3 + group, "{acl}");
+        assert!(!acl.contains("Authenticated Users") && !acl.contains("BUILTIN\\Users"), "{acl}");
+        let user = std::env::var("USERNAME").unwrap();
+        assert!(acl.to_lowercase().contains(&user.to_lowercase()), "the creating account has access:\n{acl}");
         // A subfolder created afterwards inherits exactly those entries.
         let sub = dir.join("logs");
         std::fs::create_dir(&sub).unwrap();
         let out = std::process::Command::new("icacls").arg(&sub).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout).matches("(I)").count(), 3);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).matches("(I)").count(), 3 + group);
     }
 
     #[tokio::test]

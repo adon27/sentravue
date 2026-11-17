@@ -6,7 +6,7 @@ management and CCTV surveillance application for Windows.
 Developed by **ADON DOMINIC** (creator, lead developer and maintainer).
 Licensed under the [Apache License 2.0](LICENSE).
 
-> **Status: release candidate 0.1.0 RC1, for the on-site live test.**
+> **Status: release candidate 0.1.0 RC2, for the on-site live test.**
 > The following are implemented and covered by automated tests against
 > camera and recorder simulators:
 >
@@ -79,7 +79,8 @@ the changelog for each version.
 
 | Version | Type | Installer | SHA-256 |
 |---|---|---|---|
-| [0.1.0 RC1](https://github.com/adon27/CUL-VMS/releases/tag/v0.1.0-rc.1) | Pre-release, for the on-site live test | `CUL.VMS_0.1.0_x64-setup.exe` (213.47 MiB) | `5045C9F7F57088C80180977B89275AAC90192AC25EC36A28626F6865F388730D` |
+| [0.1.0 RC2](https://github.com/adon27/CUL-VMS/releases/tag/v0.1.0-rc.2) | Pre-release, for the on-site live test; security fixes | `CUL.VMS_0.1.0_x64-setup.exe` (213.47 MiB) | `44E266B9304FDD1D5A4180B4C87A08561907BB2996772566F9E2CE41F20EB160` |
+| [0.1.0 RC1](https://github.com/adon27/CUL-VMS/releases/tag/v0.1.0-rc.1) | Superseded by RC2 | `CUL.VMS_0.1.0_x64-setup.exe` | `5045C9F7F57088C80180977B89275AAC90192AC25EC36A28626F6865F388730D` |
 
 Check the file before running it:
 
@@ -88,7 +89,9 @@ Get-FileHash -Algorithm SHA256 .\CUL.VMS_0.1.0_x64-setup.exe
 ```
 
 Run the installer and choose **Anyone who uses this computer**; Windows asks
-for administrator approval. The WebView2 runtime is included, so no internet
+for administrator approval. Only members of the local Windows group
+**CUL VMS Operators** can then use CUL VMS on that PC; the installer adds
+the account that ran it (see docs/ADMIN-GUIDE.md to add others). The WebView2 runtime is included, so no internet
 connection is needed. Do not install an older build over a newer one: the
 newer build upgrades the database, and older builds then refuse to start.
 Before testing on site, read
@@ -149,7 +152,7 @@ Classification used throughout the documentation:
 | Multi-monitor video walls | Not implemented (single window, full screen) |
 | Dahua / Hikvision SDK integration | Not implemented (licensing; see docs/DECISIONS.md D8) |
 | Application auto-update | Not implemented |
-| Installer | [v0.1.0-rc.1](https://github.com/adon27/CUL-VMS/releases/tag/v0.1.0-rc.1) published; installed and smoke-tested on a test PC (docs/PROGRESS.md) |
+| Installer | [v0.1.0-rc.2](https://github.com/adon27/CUL-VMS/releases/tag/v0.1.0-rc.2) published; installed and smoke-tested on a test PC (docs/PROGRESS.md) |
 | Reliability (autostart, crash restart, WebView2 recovery, data-folder lock) | Implemented, verified on an installed build |
 
 ## Contributing
