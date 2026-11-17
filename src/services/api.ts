@@ -603,7 +603,7 @@ export interface RecordingHealthReport {
     device_name: string;
     driver: string;
     device_status: string;
-    state: "ok" | "problem" | "unknown" | "not_checked";
+    state: "ok" | "problem" | "unknown" | "pending" | "not_checked";
     detail: string;
     checked_at: string | null;
     clock_skew_known: boolean;

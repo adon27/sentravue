@@ -233,6 +233,31 @@ interface Problem {
   lastEnd: string | null;
 }
 
+/**
+ * The "Recording to NVR / DVR" figure. Right after a start the check goes
+ * through the recorders one by one; until each has had its turn the card says
+ * "Checking…" rather than showing a low count. Exported for tests.
+ */
+export function recordingKpi(r: RecordingHealthReport | null): { value: string; sub: string; tone?: "crit"; checking: boolean } {
+  if (!r) return { value: "–", sub: "Checking…", checking: true };
+  if (!r.enabled) return { value: "–", sub: "Recording check is off (Settings)", checking: false };
+  const s = r.summary;
+  const total = s.channels_ok + s.channels_missing + s.channels_unknown;
+  // Cameras of recorders not reached yet in this run (not: recorder did not answer).
+  const pending = r.devices.filter((d) => d.state === "pending").reduce((n, d) => n + d.channels.length, 0);
+  const missing = s.channels_missing > 0 ? `${s.channels_missing} not recording` : "";
+  if (pending > 0 && s.channels_missing === 0)
+    return { value: "Checking…", sub: `${total - pending} of ${total} cameras checked so far, all recording`, checking: true };
+  const unknown = s.channels_unknown - pending;
+  const parts = [missing, unknown > 0 ? `${unknown} could not be checked` : "", pending > 0 ? `${pending} still to check` : ""].filter(Boolean);
+  return {
+    value: `${s.channels_ok} / ${total}`,
+    sub: parts.length ? parts.join(", ") : "all recording",
+    tone: s.channels_missing > 0 ? "crit" : undefined,
+    checking: pending > 0,
+  };
+}
+
 /** Problems worth an operator's attention, cameras first. Exported for tests. */
 export function recordingProblems(r: RecordingHealthReport): Problem[] {
   const out: Problem[] = [];
@@ -377,7 +402,7 @@ function RecorderHealthModal({ onClose }: { onClose: () => void }) {
                     </Td>
                     <Td className="tabular text-right">{d.channel_count}</Td>
                     <Td className={cx("tabular", missing > 0 ? "text-crit" : ok > 0 ? "text-ok" : "text-muted")}>
-                      {!h || h.state === "not_checked" ? "Not checked" : missing > 0 ? `${missing} not recording · ${ok} OK` : ok > 0 ? `All ${ok} recording` : "Unknown"}
+                      {!h || h.state === "not_checked" ? "Not checked" : h.state === "pending" ? "Checking…" : missing > 0 ? `${missing} not recording · ${ok} OK` : ok > 0 ? `All ${ok} recording` : "Unknown"}
                     </Td>
                     <Td className={cx(diskBad ? "text-crit" : "text-muted")}>
                       {!disk || disk.status === "unknown" ? "–" : `${DISK_WORDS[disk.status] ?? disk.status}${disk.free_percent !== null ? ` · ${Math.round(disk.free_percent)}% free` : ""}`}
@@ -402,7 +427,12 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
   const [showRecorders, setShowRecorders] = useState(false);
   // Cameras recording on their NVR / DVR (from the regular recording check).
   const canRec = can("live.view") || can("playback.view");
-  const recHealth = usePolling(() => (canRec ? api.recordingHealth().catch(() => null) : Promise.resolve(null)), 180_000, [canRec]);
+  // Every 30 s while the check is still going through the recorders after a start, then every 3 min.
+  const [recPending, setRecPending] = useState(true);
+  const recHealth = usePolling(() => (canRec ? api.recordingHealth().catch(() => null) : Promise.resolve(null)), recPending ? 30_000 : 180_000, [canRec, recPending]);
+  useEffect(() => {
+    if (recHealth.data) setRecPending(recordingKpi(recHealth.data).checking);
+  }, [recHealth.data]);
 
   // Online / offline changes are pushed by the backend: refresh the counts at once.
   useStatusChanges(() => void reload());
@@ -526,23 +556,7 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
               sub={data.channels.offline > 0 ? `${data.channels.offline} offline` : "all online"}
               tone={data.channels.offline > 0 ? "warn" : undefined}
             />
-            <Kpi
-              icon={<CircleDot size={22} />}
-              label="Recording to NVR / DVR"
-              value={recHealth.data && recHealth.data.enabled ? `${recHealth.data.summary.channels_ok} / ${recHealth.data.summary.channels_ok + recHealth.data.summary.channels_missing + recHealth.data.summary.channels_unknown}` : "–"}
-              sub={
-                !recHealth.data
-                  ? "Checking…"
-                  : !recHealth.data.enabled
-                    ? "Recording check is off (Settings)"
-                    : recHealth.data.summary.channels_missing > 0
-                      ? `${recHealth.data.summary.channels_missing} not recording${recHealth.data.summary.channels_unknown > 0 ? `, ${recHealth.data.summary.channels_unknown} not checked yet` : ""}`
-                      : recHealth.data.summary.channels_unknown > 0
-                        ? `${recHealth.data.summary.channels_unknown} not checked yet`
-                        : "all recording"
-              }
-              tone={recHealth.data && recHealth.data.summary.channels_missing > 0 ? "crit" : undefined}
-            />
+            <Kpi icon={<CircleDot size={22} />} label="Recording to NVR / DVR" {...recordingKpi(recHealth.data ?? null)} />
             <Kpi icon={<Timer size={22} />} label="Running for" value={formatDuration(h.uptime_secs)} sub="since CUL VMS last started" />
           </div>
         </div>

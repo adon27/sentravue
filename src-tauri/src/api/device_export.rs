@@ -710,6 +710,12 @@ const PART_MIN_SECS: i64 = 10 * 60;
 const PART_LEN_SECS: i64 = 5 * 60;
 const MAX_PARTS: i64 = 4;
 const PART_OVERLAP_SECS: i64 = 15;
+/// A part with no video this long after it starts is put back in the queue:
+/// the recorder serves fewer playbacks at once than were opened (seen on a
+/// busy NVR, .52), so the copy continues with fewer parts at a time.
+const PART_FIRST_FRAME: Duration = Duration::from_secs(45);
+/// Error text of a part that got no connection in time (requeued, not failed).
+const PART_BUSY: &str = "recorder busy";
 
 /// Parts for a clip of `secs` seconds (1: copied in one go).
 fn part_count(secs: i64) -> usize {
@@ -804,10 +810,15 @@ async fn copy_part(
     let file = tokio::fs::File::create(&path).await.map_err(|e| format!("cannot write a temporary file: {e}"))?;
     let mut out = tokio::io::BufWriter::new(file);
     let mut part = Part { path: path.clone(), config: None, first_key: None, first_pts: 0, frames: 0, gaps: GapTracker::default() };
+    let first_frame_by = Instant::now() + PART_FIRST_FRAME;
     let result: Result<(), String> = async {
         loop {
+            let waiting_first = part.frames == 0;
             let packet = tokio::select! {
                 _ = cancel.wait_for(|c| *c) => return Err("cancelled".to_string()),
+                _ = tokio::time::sleep_until(first_frame_by.into()), if waiting_first => {
+                    return Err(PART_BUSY.to_string())
+                }
                 _ = tokio::time::sleep_until(deadline.into()) => {
                     return Err("the recorder did not deliver the clip in time".to_string())
                 }
@@ -885,9 +896,19 @@ async fn pull_parts(
         (0..n).map(|_| Arc::new(std::sync::atomic::AtomicI64::new(0))).collect();
     let temp = |i: usize| path.with_extension(format!("part{i}.tmp"));
     let mut tasks = tokio::task::JoinSet::new();
-    for (i, (s, e)) in ranges.iter().copied().enumerate() {
+    let mut queue: std::collections::VecDeque<usize> = (0..n).collect();
+    // Parts running at once; lowered when the recorder leaves one waiting.
+    let mut limit = n;
+    let mut busy_retries = 0u32;
+    let spawn = |tasks: &mut tokio::task::JoinSet<(usize, Result<Part, String>)>, i: usize| {
+        let (s, e) = ranges[i];
         let (core, c, d, tmp, channel_id) = (core.clone(), cancel.clone(), done[i].clone(), temp(i), job.channel_id);
+        d.store(0, Ordering::Relaxed);
         tasks.spawn(async move { (i, copy_part(core, channel_id, profile, (s, e, scale), skew, tmp, c, d).await) });
+    };
+    while tasks.len() < limit {
+        let Some(i) = queue.pop_front() else { break };
+        spawn(&mut tasks, i);
     }
     let mut parts: Vec<Option<Part>> = (0..n).map(|_| None).collect();
     let mut failure: Option<String> = None;
@@ -896,7 +917,30 @@ async fn pull_parts(
         tokio::select! {
             r = tasks.join_next() => match r {
                 None => break,
-                Some(Ok((i, Ok(p)))) => parts[i] = Some(p),
+                Some(Ok((i, Ok(p)))) => {
+                    parts[i] = Some(p);
+                    while failure.is_none() && tasks.len() < limit {
+                        let Some(j) = queue.pop_front() else { break };
+                        spawn(&mut tasks, j);
+                    }
+                }
+                Some(Ok((i, Err(e)))) if e == PART_BUSY && failure.is_none() => {
+                    // The recorder did not serve this part: run it later, with
+                    // one part fewer at a time. Alone and still no video: fail.
+                    busy_retries += 1;
+                    if (tasks.is_empty() && limit == 1) || busy_retries > 2 * n as u32 {
+                        failure = Some("the recorder did not start sending the clip".into());
+                        tasks.abort_all();
+                    } else {
+                        limit = limit.saturating_sub(1).max(1);
+                        queue.push_back(i);
+                        tracing::info!(job = id, part = i, limit, "recorder left a part waiting; continuing with fewer parts at once");
+                        while tasks.len() < limit {
+                            let Some(j) = queue.pop_front() else { break };
+                            spawn(&mut tasks, j);
+                        }
+                    }
+                }
                 Some(Ok((_, Err(e)))) => {
                     if failure.is_none() {
                         failure = Some(e);

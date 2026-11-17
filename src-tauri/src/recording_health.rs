@@ -693,7 +693,8 @@ pub struct DeviceHealth {
     /// The supervisor's status of the device ("online", "offline"...).
     pub device_status: String,
     /// "ok", "problem" (a channel not recording or a disk problem),
-    /// "unknown" (checked, but some answers are missing), "not_checked".
+    /// "unknown" (checked, but some answers are missing), "pending" (not reached
+    /// yet since CUL VMS started), "not_checked" (skipped: offline, password refused).
     pub state: &'static str,
     pub detail: String,
     pub checked_at: Option<String>,
@@ -761,8 +762,11 @@ pub async fn report(core: &Core, scope: Option<&HashSet<i64>>) -> AppResult<Heal
         let unknown = channels.iter().filter(|c| c.recording == Recording::Unknown).count();
         let disk_problem = disk.as_ref().is_some_and(|r| r.status.problem().is_some());
         let skipped = skip_reason(&d, entry);
-        let state = if checked_at.is_none() || skipped.is_some() {
+        let state = if skipped.is_some() {
             "not_checked"
+        } else if checked_at.is_none() {
+            // Not reached yet in this run (just after a start).
+            "pending"
         } else if missing > 0 || disk_problem {
             "problem"
         } else if unknown > 0 || disk.as_ref().is_none_or(|r| r.status == DiskStatus::Unknown) {
