@@ -146,8 +146,10 @@ pub async fn check(core: &Core, device: &Device) -> Outcome {
         // A device that offers only Basic login gets the signed-in check
         // every BASIC_SIGNED_IN_EVERY; in between, a connection to its HTTP
         // port (no credentials) shows whether it is still there.
+        // Only while it is online: any other state gets the full check, so a
+        // recorder that recovers is confirmed with a real sign-in.
         if drivers::http::offers_only_basic(&creds)
-            && device.status != "auth_failed"
+            && device.status == "online"
             && !signed_in_check_due(device.id, Instant::now())
         {
             return if probe_reachable(&device.host, device.http_port as u16).await {
@@ -514,6 +516,13 @@ mod tests {
         let signed_in = hits.load(std::sync::atomic::Ordering::SeqCst);
         assert!(signed_in >= 2, "challenge and Basic request");
 
+        // Not online yet (stored status): always the full, signed-in check.
+        check(&core, &d).await;
+        let before = signed_in;
+        let signed_in = hits.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(signed_in > before, "signed in again while not online");
+
+        repo::set_device_status(&core.db, d.id, "online", "").await.unwrap();
         let d = repo::get_device(&core.db, d.id).await.unwrap();
         for _ in 0..3 {
             assert_eq!(check(&core, &d).await.status, "online");

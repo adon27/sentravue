@@ -516,6 +516,7 @@ async fn call(fx: &Fx, cmd: &str, t: &str) -> AppResult<()> {
                 start: "2026-11-16T08:00:00".into(),
                 end: "2026-11-16T08:05:00".into(),
                 speed: None,
+                path: None,
             },
         )
         .await),
