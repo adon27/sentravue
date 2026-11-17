@@ -213,7 +213,10 @@ pub async fn detect_driver(host: &str, http_port: u16, use_https: bool) -> Optio
             .join(" ")
     };
     let dahua = get("/cgi-bin/magicBox.cgi?action=getDeviceType").await?;
-    if dahua.status() == reqwest::StatusCode::UNAUTHORIZED && challenge(&dahua).contains("login to") {
+    // "Device_CGI": very old Dahua HCVR firmware (Basic login; .63 on 17 Nov 2026).
+    if dahua.status() == reqwest::StatusCode::UNAUTHORIZED
+        && (challenge(&dahua).contains("login to") || challenge(&dahua).contains("device_cgi"))
+    {
         return Some("dahua");
     }
     if let Some(r) = get("/ISAPI/System/deviceInfo").await {

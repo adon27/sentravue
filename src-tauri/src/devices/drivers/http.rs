@@ -85,14 +85,22 @@ impl DeviceHttp {
         };
         let mut resp = send(None).await.map_err(soap::map_reqwest)?;
         if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-            let challenge = resp
+            let offered: Vec<String> = resp
                 .headers()
                 .get_all("www-authenticate")
                 .iter()
-                .filter_map(|v| v.to_str().ok())
-                .find_map(Challenge::parse)
-                .ok_or(AppError::DeviceAuth)?;
-            let header = challenge.authorization(&self.username, &self.password, method.as_str(), path);
+                .filter_map(|v| v.to_str().ok().map(String::from))
+                .collect();
+            let header = match offered.iter().find_map(|h| Challenge::parse(h)) {
+                Some(challenge) => challenge.authorization(&self.username, &self.password, method.as_str(), path),
+                // Very old Dahua firmware (HCVR, .63 on 17 Nov 2026) offers only
+                // Basic (realm "Device_CGI"). Used only when no Digest is offered.
+                None if offered.iter().any(|h| is_basic(h)) => {
+                    tracing::warn!(host = %self.base, "device accepts only Basic login (password sent base64-encoded, not hashed)");
+                    basic_authorization(&self.username, &self.password)
+                }
+                None => return Err(AppError::DeviceAuth),
+            };
             resp = send(Some(header)).await.map_err(soap::map_reqwest)?;
             if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
                 return Err(AppError::DeviceAuth);
@@ -137,6 +145,17 @@ impl DeviceHttp {
             .to_string();
         Ok(ByteStream { status: resp.status().as_u16(), content_type, resp })
     }
+}
+
+/// True for a `WWW-Authenticate: Basic ...` challenge.
+fn is_basic(header: &str) -> bool {
+    header.trim_start().get(..5).is_some_and(|s| s.eq_ignore_ascii_case("basic"))
+}
+
+/// `Authorization: Basic base64(user:password)` (RFC 7617).
+fn basic_authorization(username: &str, password: &str) -> String {
+    use base64::Engine;
+    format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}")))
 }
 
 /// The body of a long-lived response, read chunk by chunk.
@@ -239,14 +258,24 @@ pub mod testserver {
                     let line = format!("{} {}", parts.next().unwrap_or(""), parts.next().unwrap_or(""));
                     let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
                     recorder.lock().unwrap().push(format!("{line}\n{body}"));
+                    // A realm "basic:<name>" imitates old firmware that offers only
+                    // Basic and accepts "admin:pw".
+                    let basic_realm = realm.and_then(|r| r.strip_prefix("basic:"));
                     let authed = realm != Some("reject")
-                        && text.lines().any(|l| l.to_ascii_lowercase().starts_with("authorization: digest"));
+                        && match basic_realm {
+                            Some(_) => {
+                                text.lines().any(|l| l.eq_ignore_ascii_case("authorization: basic YWRtaW46cHc="))
+                            }
+                            None => text.lines().any(|l| l.to_ascii_lowercase().starts_with("authorization: digest")),
+                        };
                     let (status, body, extra) = if let Some(realm) = realm.filter(|_| !authed) {
-                        (
-                            401,
-                            String::new(),
-                            format!("WWW-Authenticate: Digest realm=\"{realm}\", qop=\"auth\", nonce=\"abc123\"\r\n"),
-                        )
+                        let challenge = match basic_realm {
+                            Some(r) => format!("WWW-Authenticate: Basic realm=\"{r}\"\r\n"),
+                            None => format!(
+                                "WWW-Authenticate: Digest realm=\"{realm}\", qop=\"auth\", nonce=\"abc123\"\r\n"
+                            ),
+                        };
+                        (401, String::new(), challenge)
                     } else if let Some((s, b)) = routes.get(&path).or_else(|| {
                         // A key ending in '*' matches any path with that prefix.
                         routes

@@ -1355,6 +1355,39 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn old_dahua_firmware_with_basic_login_works() {
+        use crate::devices::drivers::{self, http::testserver};
+        // As .63 (HCVR, 17 Nov 2026): only "Basic realm=Device_CGI" is offered.
+        let port = testserver::start(
+            vec![
+                ("/cgi-bin/magicBox.cgi?action=getDeviceType", 200, "type=HCVR\r\n"),
+                ("/cgi-bin/global.cgi?action=getCurrentTime", 200, "result=2026-11-17 14:20:00\r\n"),
+            ],
+            Some("basic:Device_CGI"),
+        )
+        .await;
+        let creds = |pw: &str| DeviceCredentials {
+            device_id: 0,
+            driver: "dahua".into(),
+            host: "127.0.0.1".into(),
+            http_port: port,
+            rtsp_port: 554,
+            use_https: false,
+            username: "admin".into(),
+            password: pw.into(),
+            rtsp_transport: "tcp".into(),
+        };
+        assert!(
+            drivers::verify_login(&creds("pw"), MATCH_TIMEOUT).await.unwrap(),
+            "right password accepted over Basic"
+        );
+        assert!(!drivers::verify_login(&creds("wrong"), MATCH_TIMEOUT).await.unwrap(), "wrong password is a rejection");
+        assert!(drivers::check(&creds("pw")).await.unwrap().is_some(), "health check reads the clock");
+        // Detected as Dahua even though the realm is not "Login to ...".
+        assert_eq!(drivers::detect_driver("127.0.0.1", port, false).await, Some("dahua"));
+    }
+
+    #[tokio::test]
     async fn device_type_is_found_without_logging_in() {
         use crate::devices::drivers::{self, http::testserver};
         // Dahua: the CGI challenges with "Login to <serial>".
