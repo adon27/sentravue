@@ -801,7 +801,11 @@ export function PlaybackPage() {
       if (anyPlaying) pauseAll();
       else if (anyPaused && recPos !== null) pick(recPos);
       else {
-        const first = grid ? Math.min(...gridGroups.flatMap((g) => g.spans.map((s) => s.start))) : activeDevice?.spans[0]?.start;
+        const earliest = grid ? Math.min(...gridGroups.flatMap((g) => g.spans.map((s) => s.start))) : activeDevice?.spans[0]?.start;
+        // A recorder file can begin before the searched period (one long
+        // file across midnight, seen on .228): start at the period, not at
+        // the file's start the day before.
+        const first = earliest === undefined ? undefined : Math.max(earliest, range.from);
         if (first !== undefined && Number.isFinite(first)) pick(recPos ?? first);
       }
       return;
@@ -1432,7 +1436,7 @@ export function PlaybackPage() {
                       if (!activeDevice) return;
                       // Around the playhead: 1 minute before to 4 minutes after.
                       if (recPos !== null) return openClipDialog(recPos - 60_000, recPos + 4 * 60_000);
-                      const from = activeDevice.spans[0]?.start ?? range.from;
+                      const from = Math.max(activeDevice.spans[0]?.start ?? range.from, range.from);
                       const span = activeDevice.spans.find((sp) => from < sp.end);
                       openClipDialog(from, Math.min(from + 5 * 60_000, span?.end ?? from + 5 * 60_000));
                     }}
