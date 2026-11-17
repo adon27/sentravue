@@ -186,6 +186,16 @@ pub fn rotate(dir: &Path, keep: usize) -> AppResult<Vec<String>> {
     Ok(removed)
 }
 
+/// True once per day from the hour named by the setting ("02:00") on: a
+/// backup missed because the computer was off, asleep or restarting during
+/// that hour is taken later the same day. `last_run` comes from the newest
+/// automatic backup, so a restart does not take a second one.
+pub fn backup_due(setting: &str, now: chrono::NaiveDateTime, last_run: Option<chrono::NaiveDate>) -> bool {
+    let Some(hour) = setting.strip_suffix(":00").and_then(|h| h.parse::<u32>().ok()) else { return false };
+    use chrono::Timelike;
+    now.hour() >= hour && last_run != Some(now.date())
+}
+
 /// One check of the daily schedule. Returns the result when a backup was
 /// due and attempted.
 pub async fn tick(
@@ -194,7 +204,7 @@ pub async fn tick(
     last_run: &mut Option<chrono::NaiveDate>,
 ) -> Option<AppResult<BackupFile>> {
     let setting = settings::get(&core.db, settings::BACKUP_DAILY_AT).await.unwrap_or_else(|_| "off".into());
-    if !crate::api::timesync::is_daily_due(&setting, now, *last_run) {
+    if !backup_due(&setting, now, *last_run) {
         return None;
     }
     *last_run = Some(now.date());
@@ -714,6 +724,9 @@ mod tests {
         db::verify_backup(&paths.backup_dir.join(&auto[1])).await.unwrap();
         assert_eq!(audit(&core, "backup.rotate").await.len(), 2);
         assert_eq!(last_automatic_date(&paths.backup_dir), Some(t("2026-11-19 00:00").date()));
+        // The computer was off at 02:00 on the 20th: taken when it is back.
+        assert!(tick(&core, t("2026-11-20 14:10"), &mut last).await.unwrap().is_ok(), "missed hour caught up");
+        assert!(tick(&core, t("2026-11-20 15:00"), &mut last).await.is_none(), "still once a day");
 
         settings::set(&core.db, settings::BACKUP_DAILY_AT, "off").await.unwrap();
         let mut none = None;

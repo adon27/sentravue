@@ -69,7 +69,13 @@ pub struct DeviceRecordings {
     /// False when the skew could not be measured and 0 was assumed.
     pub skew_known: bool,
     pub spans: Vec<DeviceSpan>,
+    /// The recorder's result limit was reached: later footage may be missing.
+    pub truncated: bool,
 }
+
+/// Files one recorder search returns at most (the drivers' page size times
+/// their page count); reaching it means the result was cut off.
+const RECORDER_SEARCH_LIMIT: usize = 5000;
 
 struct Target {
     creds: repo::DeviceCredentials,
@@ -112,24 +118,87 @@ pub async fn search_device_recordings(
         return Err(AppError::invalid(format!("search a range of up to {MAX_SEARCH_DAYS} days")));
     }
     let t = target(core, channel_id).await?;
-    // Measure the skew now (it drifts); fall back to the last reading.
-    let measured = drivers::check(&t.creds).await.ok().flatten();
-    if let Some(skew) = measured {
-        repo::set_device_clock(&core.db, t.creds.device_id, Some(skew)).await?;
+    // A recorder that rejected the password is not signed in to again from
+    // here (each search is a login; recorders lock the account after a few).
+    if repo::get_device(&core.db, t.creds.device_id).await?.status == "auth_failed" {
+        return Err(AppError::Device(
+            "the recorder rejected the user name or password; correct it in Devices before searching".into(),
+        ));
     }
-    let skew_opt = measured.or(t.stored_skew);
+    // One search at a time per recorder: picking 30 cameras of one recorder
+    // must not open 30 logins and finders at once (recorders allow a few).
+    let _turn = search_turn(t.creds.device_id).acquire_owned().await;
+    // Measure the skew (it drifts), at most once a minute per recorder;
+    // otherwise use the last reading.
+    let measured = if skew_due(t.creds.device_id) {
+        let m = drivers::check(&t.creds).await.ok().flatten();
+        if let Some(skew) = m {
+            repo::set_device_clock(&core.db, t.creds.device_id, Some(skew)).await?;
+        }
+        m
+    } else {
+        None
+    };
+    let stored = repo::get_device(&core.db, t.creds.device_id).await?.clock_skew_secs;
+    let skew_opt = measured.or(stored).or(t.stored_skew);
     let skew = skew_opt.unwrap_or(0);
     let shift = chrono::Duration::seconds(skew);
-    let spans = drivers::search_recordings(&t.creds, t.number, from + shift, to + shift).await?;
+    let mut spans = drivers::search_recordings(&t.creds, t.number, from + shift, to + shift).await?;
+    let mut truncated = spans.len() >= RECORDER_SEARCH_LIMIT;
+    // The recorder stopped at its limit (newest footage cut off): a week of
+    // motion-split recording can exceed it. Search again day by day.
+    if truncated && to - from > chrono::Duration::days(1) {
+        spans.clear();
+        truncated = false;
+        let mut day_start = from;
+        while day_start < to {
+            let day_end = (day_start + chrono::Duration::days(1)).min(to);
+            let day = drivers::search_recordings(&t.creds, t.number, day_start + shift, day_end + shift).await?;
+            truncated |= day.len() >= RECORDER_SEARCH_LIMIT;
+            spans.extend(day);
+            day_start = day_end;
+        }
+        // A file across midnight is found by both days.
+        spans.sort_by_key(|s| (s.start, s.end));
+        spans.dedup_by(|a, b| a.start == b.start && a.end == b.end && a.kind == b.kind);
+    }
     Ok(DeviceRecordings {
         channel_id,
         clock_skew_secs: skew,
         skew_known: skew_opt.is_some(),
+        truncated,
         spans: spans
             .into_iter()
             .map(|r| DeviceSpan { start: fmt(r.start - shift), end: fmt(r.end - shift), kind: r.kind })
             .collect(),
     })
+}
+
+/// The per-recorder search queue (one search at a time).
+fn search_turn(device_id: i64) -> std::sync::Arc<tokio::sync::Semaphore> {
+    static TURNS: std::sync::Mutex<Option<std::collections::HashMap<i64, std::sync::Arc<tokio::sync::Semaphore>>>> =
+        std::sync::Mutex::new(None);
+    TURNS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Default::default)
+        .entry(device_id)
+        .or_insert_with(|| std::sync::Arc::new(tokio::sync::Semaphore::new(1)))
+        .clone()
+}
+
+/// True (and noted) when the recorder's clock was not measured in the last
+/// minute; a batch of searches on one recorder measures it once.
+fn skew_due(device_id: i64) -> bool {
+    static MEASURED: std::sync::Mutex<Option<std::collections::HashMap<i64, std::time::Instant>>> =
+        std::sync::Mutex::new(None);
+    let mut map = MEASURED.lock().unwrap_or_else(|e| e.into_inner());
+    let map = map.get_or_insert_with(Default::default);
+    if map.get(&device_id).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) {
+        return false;
+    }
+    map.insert(device_id, std::time::Instant::now());
+    true
 }
 
 #[derive(Debug, Clone, Deserialize)]

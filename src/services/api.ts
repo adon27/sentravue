@@ -353,6 +353,8 @@ export interface DeviceRecordings {
   clock_skew_secs: number;
   skew_known: boolean;
   spans: DeviceSpan[];
+  /** The recorder's result limit was reached: later footage may be missing. */
+  truncated?: boolean;
 }
 
 export interface DevicePlaybackTicket {

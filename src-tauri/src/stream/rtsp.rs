@@ -134,11 +134,14 @@ async fn with_timeout<T>(
 
 /// Connects and forwards frames to `sink` until the stream ends or fails.
 /// `pts_base` anchors timestamps so that they keep increasing across
-/// reconnections. `on_playing` is called once the first frame arrives.
+/// reconnections. For a recorder playback, `media_offset` (the footage
+/// already played) is used instead, so a resumed playback's timestamps carry
+/// on in media time. `on_playing` is called once the first frame arrives.
 pub async fn run(
     source: &StreamSource,
     group: Arc<SessionGroup>,
     pts_base: Instant,
+    media_offset: Option<Duration>,
     sink: &mut dyn Sink,
     mut on_playing: impl FnMut() + Send,
 ) -> Result<(), RtspError> {
@@ -197,7 +200,7 @@ pub async fn run(
     let playing = with_timeout("starting playback", session.play(play)).await?;
     let mut demuxed = playing.demuxed().map_err(map_error)?;
 
-    let base_us = pts_base.elapsed().as_micros() as i64;
+    let base_us = media_offset.unwrap_or_else(|| pts_base.elapsed()).as_micros() as i64;
     let mut have_config = false;
     let mut announced = false;
 
@@ -305,7 +308,7 @@ mod tests {
             no_rate_control: false,
             dvrip: None,
         };
-        let r = run(&source, Arc::new(SessionGroup::default()), Instant::now(), &mut Discard, || {}).await;
+        let r = run(&source, Arc::new(SessionGroup::default()), Instant::now(), None, &mut Discard, || {}).await;
         assert!(r.is_err(), "a Basic-only camera is refused");
         let seen = server.await.unwrap();
         assert!(seen.contains("DESCRIBE"), "{seen}");

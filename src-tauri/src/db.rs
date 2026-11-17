@@ -25,6 +25,10 @@ fn options(path: &Path) -> SqliteConnectOptions {
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
         .busy_timeout(Duration::from_secs(10))
+        // After a burst of writes (retention, restore) the write-ahead log
+        // is cut back to this size at the next checkpoint, instead of
+        // staying at its largest until the application closes.
+        .pragma("journal_size_limit", "67108864")
 }
 
 /// A migration this build knows.

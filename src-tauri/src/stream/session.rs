@@ -325,8 +325,22 @@ async fn connect_once(
         return r;
     }
 
-    let r = rtsp::run(source, shared.group.clone(), shared.epoch, &mut sink, playing(session, shared, permit, live_at))
-        .await;
+    // A recorder playback that reconnects resumes from the footage already
+    // played: its timestamps carry on from there (media time), so the clock
+    // and timeline do not jump by the outage (1x) or fall behind (8x).
+    let media_offset = session
+        .key
+        .is_playback()
+        .then(|| shared.playbacks.get(session.key.playback).map(|e| e.played).unwrap_or_default() + RESUME_STEP);
+    let r = rtsp::run(
+        source,
+        shared.group.clone(),
+        shared.epoch,
+        media_offset,
+        &mut sink,
+        playing(session, shared, permit, live_at),
+    )
+    .await;
     *rtsp_timeouts = match (&r, live_at.is_some()) {
         (Err(RtspError::Timeout(_)), false) => *rtsp_timeouts + 1,
         _ => 0,
@@ -400,6 +414,10 @@ async fn worker_restarting(session: Arc<StreamSession>, shared: Arc<EngineShared
         tokio::time::sleep(PANIC_RESTART_DELAY.saturating_mul(panics.min(12))).await;
     }
 }
+
+/// Gap left after the last played picture when a playback resumes, so its
+/// timestamps keep increasing.
+const RESUME_STEP: Duration = Duration::from_millis(40);
 
 const PANIC_RESTART_DELAY: Duration = if cfg!(test) { Duration::from_millis(10) } else { Duration::from_secs(5) };
 

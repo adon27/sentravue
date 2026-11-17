@@ -33,8 +33,16 @@ export function usePolling<T>(loader: () => Promise<T>, intervalMs: number, deps
     setLoading(true);
     void reload();
     if (intervalMs <= 0) return;
+    // One timed refresh at a time: a request slower than the interval would
+    // otherwise start another each tick, every result would arrive "stale"
+    // and be dropped, and the data would freeze while requests pile up.
+    let inFlight = false;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void reload();
+      if (inFlight || document.visibilityState !== "visible") return;
+      inFlight = true;
+      void reload().finally(() => {
+        inFlight = false;
+      });
     }, intervalMs);
     return () => {
       generation.current++;

@@ -64,6 +64,21 @@ const DEFAULT_WORKING: Working = { rows: 2, cols: 2, tiles: [null, null, null, n
 
 /** Grids above this many tiles ask first (8×8 is the largest preset). */
 const BIG_GRID = 64;
+/** The running tour: what was on screen before, to put back when it stops. */
+type TouringState = { id: string; startedAt: number; scheduled: boolean; before: Working };
+/** The running tour and the hand-stopped scheduled tours, kept while Live View is not shown. */
+let keptTour: TouringState | null = null;
+const keptStoppedByHand = new Set<string>();
+/** Whose they are: another user signing in starts clean. */
+let keptFor: number | null = null;
+function keptTourFor(userId: number | null): TouringState | null {
+  if (keptFor !== userId) {
+    keptFor = userId;
+    keptTour = null;
+    keptStoppedByHand.clear();
+  }
+  return keptTour;
+}
 /** How long a camera stays on main after sub-stream time-outs (no 404) before sub is tried again. */
 const GUESSED_NO_SUB_MS = 10 * 60_000;
 
@@ -298,7 +313,12 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   const [tours, setTours] = useState<Tour[]>([]);
   const [tourChoice, setTourChoice] = useState<string>("");
   /** The running tour: what was on screen before, to put back when it stops. */
-  const [touring, setTouring] = useState<{ id: string; startedAt: number; scheduled: boolean; before: Working } | null>(null);
+  // Kept outside the page, so a tour carries on (and a stopped scheduled tour
+  // stays stopped) while the guard looks at another page and comes back.
+  const [touring, setTouring] = useState<TouringState | null>(() => keptTourFor(useApp.getState().session?.user_id ?? null));
+  useEffect(() => {
+    keptTour = touring;
+  }, [touring]);
   const touringRef = useRef(touring);
   touringRef.current = touring;
   const toursRef = useRef(tours);
@@ -307,7 +327,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
    * Scheduled tours the operator stopped (or took the grid from) during
    * their current run. The schedule skips them until that run ends.
    */
-  const stoppedByHand = useRef(new Set<string>());
+  const stoppedByHand = useRef(keptStoppedByHand);
   useEffect(() => {
     if (!restored) return;
     loadTours()

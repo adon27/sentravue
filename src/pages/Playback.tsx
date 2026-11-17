@@ -79,6 +79,10 @@ export interface SplitMarks {
 /** Windows further apart than this from the selected one are re-aligned. */
 const SYNC_TOLERANCE_MS = 2500;
 const SYNC_CHECK_MS = 4000;
+/** About how long a recorder takes to open a playback (wall time). */
+const SYNC_OPEN_LEAD_MS = 2000;
+/** One window is put back at most this often. */
+const SYNC_MIN_GAP_MS = 30_000;
 
 /** Next marks after a click at `t` in Mark clip mode: first click sets the start, the second the end (in either order), a third starts again. Exported for tests. */
 export function splitClick(m: SplitMarks, t: number): SplitMarks {
@@ -434,6 +438,7 @@ export function PlaybackPage() {
           spans,
           error: r && "error" in r ? r.error : null,
           skewKnown: ok?.skew_known ?? true,
+          truncated: ok?.truncated ?? false,
           skew: ok?.clock_skew_secs ?? 0,
         };
       }),
@@ -676,17 +681,28 @@ export function PlaybackPage() {
   syncRef.current = { recPos, gridGroups, activeId, tileStates, recSpeed };
   useEffect(() => {
     if (!grid) return;
+    // When each window was last put back, so a recorder that is slow to
+    // open is not reopened again and again (each time is a new connection).
+    const lastSync = new Map<number, number>();
     const timer = window.setInterval(() => {
       const { recPos: at, gridGroups, activeId, tileStates, recSpeed } = syncRef.current;
       // Only while the selected window itself is playing.
       if (at === null || activeId === null || tileStates[activeId] !== "playing") return;
+      const speed = Math.max(1, recSpeed);
+      const now = Date.now();
       for (const g of gridGroups) {
         if (g.channelId === activeId || tileStates[g.channelId] !== "playing") continue;
         const pos = tilePos.current.get(g.channelId);
-        const span = g.spans.find((sp) => at >= sp.start && at < sp.end);
-        if (pos === undefined || !span || Math.abs(pos - at) < SYNC_TOLERANCE_MS) continue;
+        // Footage moves faster at higher speeds, so allow more drift.
+        if (pos === undefined || Math.abs(pos - at) < SYNC_TOLERANCE_MS * speed) continue;
+        if (now - (lastSync.get(g.channelId) ?? 0) < SYNC_MIN_GAP_MS) continue;
+        // Aim where the selected window will be once the recorder has opened
+        // the new playback, or the window arrives late and is moved again.
+        const target = at + SYNC_OPEN_LEAD_MS * recSpeed;
+        if (!g.spans.some((sp) => target >= sp.start && target < sp.end)) continue;
+        lastSync.set(g.channelId, now);
         tilePos.current.delete(g.channelId);
-        tileRefs.current.get(g.channelId)?.play(at, recSpeed);
+        tileRefs.current.get(g.channelId)?.play(target, recSpeed);
       }
     }, SYNC_CHECK_MS);
     return () => window.clearInterval(timer);
@@ -1053,6 +1069,11 @@ export function PlaybackPage() {
           {nvr && activeDevice && !activeDevice.error && !activeDevice.skewKnown && (
             <Badge tone="warn" title="The recorder's clock offset is not known yet, so times may be off by the recorder's drift.">
               Recorder clock not checked
+            </Badge>
+          )}
+          {nvr && activeDevice && activeDevice.truncated && (
+            <Badge tone="warn" title="The recorder returned as many files as it allows in one search, so later footage may be missing. Search a shorter period.">
+              Results cut off
             </Badge>
           )}
           {nvr && activeDevice && activeDevice.skewKnown && Math.abs(activeDevice.skew) >= 30 && (

@@ -147,6 +147,8 @@ export function idleLimitSeconds(settings: Record<string, string>, signInSeconds
 
 /** How often the backend is told the user is still there while video is watched. */
 const KEEP_ALIVE_MS = 60_000;
+/** Least time between refreshes caused by pushed events. */
+const PUSH_REFRESH_MS = 2_000;
 
 // ---- small pieces ------------------------------------------------------------
 
@@ -619,12 +621,24 @@ export function Shell({ locked }: { locked: boolean }) {
     const refresh = () => api.eventCounts().then((c) => !disposed && setCounts(c)).catch(() => undefined);
     refreshCounts.current = refresh;
     void refresh();
+    // During an alarm storm (a recorder flapping, many cameras at once) the
+    // counts and the open page refresh at most every 2 s, not per event.
+    let pending: number | undefined;
+    let lastPush = 0;
+    const pushRefresh = () => {
+      if (pending !== undefined) return;
+      pending = window.setTimeout(() => {
+        pending = undefined;
+        lastPush = Date.now();
+        void refresh();
+        setEventTick((n) => n + 1);
+      }, Math.max(0, lastPush + PUSH_REFRESH_MS - Date.now()));
+    };
     const unlisten = listen<VmsEvent>("vms://event", (ev) => {
       // Counted for the lock screen ("N critical alerts while locked").
       if (ev.payload.severity === "critical" && useApp.getState().phase === "locked") useApp.setState((s) => ({ alertsWhileLocked: s.alertsWhileLocked + 1 }));
       if (!acceptingPushes()) return;
-      void refresh();
-      setEventTick((n) => n + 1);
+      pushRefresh();
       const e = ev.payload;
       if (e.severity === "critical") {
         // Critical alerts stay until dismissed (FE-10); the Events page keeps the record.
@@ -638,6 +652,7 @@ export function Shell({ locked }: { locked: boolean }) {
     return () => {
       disposed = true;
       window.clearInterval(timer);
+      window.clearTimeout(pending);
       void unlisten.then((f) => f());
     };
   }, [canEvents, toast]);
