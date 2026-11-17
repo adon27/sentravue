@@ -130,6 +130,9 @@ pub struct StreamSource {
     pub scale: Option<f32>,
     /// Ask for no real-time pacing (`Rate-Control: no`, Dahua downloads).
     pub no_rate_control: bool,
+    /// Live video of a Dahua-driver device: where the same channel can be
+    /// reached over the private protocol (TCP 37777) when RTSP refuses it.
+    pub dvrip: Option<super::dvrip::DvripTarget>,
 }
 
 impl std::fmt::Debug for StreamSource {
@@ -141,6 +144,7 @@ impl std::fmt::Debug for StreamSource {
             .field("transport", &self.transport)
             .field("scale", &self.scale)
             .field("no_rate_control", &self.no_rate_control)
+            .field("dvrip", &self.dvrip)
             .finish()
     }
 }
@@ -394,6 +398,7 @@ mod tests {
             transport: RtspTransport::Tcp,
             scale: None,
             no_rate_control: false,
+            dvrip: None,
         };
         assert!(!format!("{s:?}").contains("topsecret"));
     }

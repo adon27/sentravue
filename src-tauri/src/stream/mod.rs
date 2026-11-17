@@ -5,6 +5,7 @@
 //! or any manufacturer integration: stream locations are supplied through a
 //! resolver callback.
 
+pub mod dvrip;
 pub mod hub;
 pub mod manager;
 pub mod rtsp;

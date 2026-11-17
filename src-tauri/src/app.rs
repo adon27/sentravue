@@ -18,6 +18,7 @@ use crate::security::audit::Audit;
 use crate::security::session::SessionManager;
 use crate::security::users;
 use crate::settings;
+use crate::stream::dvrip::DvripTarget;
 use crate::stream::manager::{EngineConfig, StreamManager};
 use crate::stream::session::{EngineEvent, Resolver};
 use crate::stream::types::{RtspTransport, SessionState, StreamKey, StreamProfile, StreamSource};
@@ -395,6 +396,7 @@ pub async fn resolve_playback(
         // Only sent when not normal speed: some recorders reject Scale.
         scale: (entry.scale != 1.0).then_some(entry.scale),
         no_rate_control: entry.download && device.driver == "dahua",
+        dvrip: None,
     })
 }
 
@@ -409,6 +411,8 @@ pub async fn resolve_stream(db: &Db, key: StreamKey) -> AppResult<StreamSource> 
     if !device.enabled {
         return Err(AppError::invalid("device is disabled"));
     }
+    // Sub stream asked for but none configured: the main stream is shown.
+    let sub = key.profile == StreamProfile::Sub && !channel.sub_stream_url.is_empty();
     let url = match key.profile {
         StreamProfile::Main => channel.main_stream_url,
         // A channel without a sub stream is shown from its main stream.
@@ -435,6 +439,14 @@ pub async fn resolve_stream(db: &Db, key: StreamKey) -> AppResult<StreamSource> 
         transport: if creds.rtsp_transport == "udp" { RtspTransport::Udp } else { RtspTransport::Tcp },
         scale: None,
         no_rate_control: false,
+        // Same host and credentials as RTSP; used only when RTSP refuses the
+        // channel (see `stream::session`).
+        dvrip: (device.driver == "dahua" && channel.channel_number > 0).then(|| DvripTarget {
+            host: device.host.clone(),
+            port: crate::stream::dvrip::DEFAULT_PORT,
+            channel: channel.channel_number as u32,
+            sub,
+        }),
     })
 }
 
@@ -706,8 +718,10 @@ async fn stream_event_task(core: Arc<Core>) {
             // The first connection after start is not reported as a recovery,
             // but it does end a video loss still open from before the restart.
             let now = crate::db::now();
-            if let Err(e) =
-                core.events.close_open(device_id, Some(key.channel_id), &[kind::VIDEO_LOSS, kind::STREAM_ERROR], &now).await
+            if let Err(e) = core
+                .events
+                .close_open(device_id, Some(key.channel_id), &[kind::VIDEO_LOSS, kind::STREAM_ERROR], &now)
+                .await
             {
                 tracing::warn!(error = %e, "could not close an earlier video loss");
             }
