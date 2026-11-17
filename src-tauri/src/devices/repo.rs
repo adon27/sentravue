@@ -290,12 +290,30 @@ pub async fn set_device_clock(db: &Db, id: i64, skew_secs: Option<i64>) -> AppRe
     Ok(())
 }
 
+/// How stale a stored "last seen" of an online device may get before a
+/// health check refreshes it.
+const LAST_SEEN_REFRESH: chrono::TimeDelta = chrono::TimeDelta::seconds(120);
+
 pub async fn set_device_status(db: &Db, id: i64, status: &str, detail: &str) -> AppResult<Option<String>> {
-    let prev: Option<String> =
-        sqlx::query_scalar("SELECT status FROM devices WHERE id = ?").bind(id).fetch_optional(db).await?;
-    let Some(prev) = prev else {
+    let prev: Option<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT status, status_detail, last_seen_at FROM devices WHERE id = ?")
+            .bind(id)
+            .fetch_optional(db)
+            .await?;
+    let Some((prev, prev_detail, last_seen)) = prev else {
         return Ok(None);
     };
+    // Nothing new to store: same state, and (when online) seen recently.
+    // Each health pass used to rewrite every device's row; under disk load
+    // (installer builds on the same PC, 17 Nov 2026) those writes queued
+    // behind each other for seconds.
+    let seen_recently = last_seen
+        .as_deref()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .is_some_and(|t| (chrono::Utc::now() - t.with_timezone(&chrono::Utc)) < LAST_SEEN_REFRESH);
+    if prev == status && prev_detail == detail && (status != "online" || seen_recently) {
+        return Ok(None);
+    }
     let seen = if status == "online" { Some(now()) } else { None };
     sqlx::query(
         "UPDATE devices SET status = ?, status_detail = ?, last_seen_at = COALESCE(?, last_seen_at) WHERE id = ?",
@@ -902,6 +920,40 @@ mod tests {
         let creds = credentials(&db, d.id).await.unwrap();
         assert_eq!(creds.password, "cam-secret-123");
         assert!(!format!("{creds:?}").contains("cam-secret-123"));
+    }
+
+    #[tokio::test]
+    async fn unchanged_status_is_not_rewritten_every_check() {
+        let db = db().await;
+        let d = create_device(&db, device("NVR 02", "192.0.2.11")).await.unwrap();
+        let seen = |db: Db| async move {
+            sqlx::query_scalar::<_, Option<String>>("SELECT last_seen_at FROM devices WHERE id = ?")
+                .bind(d.id)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        };
+        set_device_status(&db, d.id, "online", "").await.unwrap();
+        let first = seen(db.clone()).await.expect("seen");
+        assert_eq!(set_device_status(&db, d.id, "online", "").await.unwrap(), None);
+        assert_eq!(seen(db.clone()).await.as_deref(), Some(first.as_str()));
+
+        // A stale "last seen" is refreshed; a new detail or status is written.
+        sqlx::query("UPDATE devices SET last_seen_at = '2026-01-01T00:00:00.000Z' WHERE id = ?")
+            .bind(d.id)
+            .execute(&db)
+            .await
+            .unwrap();
+        set_device_status(&db, d.id, "online", "").await.unwrap();
+        assert_ne!(seen(db.clone()).await.as_deref(), Some("2026-01-01T00:00:00.000Z"));
+        set_device_status(&db, d.id, "online", "clock 40 s off").await.unwrap();
+        let detail: String = sqlx::query_scalar("SELECT status_detail FROM devices WHERE id = ?")
+            .bind(d.id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(detail, "clock 40 s off");
+        assert_eq!(set_device_status(&db, d.id, "offline", "x").await.unwrap().as_deref(), Some("online"));
     }
 
     async fn scope_of(db: &Db, id: i64) -> String {

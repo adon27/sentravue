@@ -5,6 +5,8 @@
 //! retries. Responses are size-limited, and URLs never carry credentials,
 //! so transport errors can be shown and logged.
 
+use std::collections::BTreeSet;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::devices::model::url_host;
@@ -17,6 +19,27 @@ pub struct DeviceHttp {
     base: String,
     username: String,
     password: String,
+}
+
+/// Devices (by base URL) seen offering only Basic login. Kept for the life
+/// of the process: the warning is logged once per device, and the
+/// supervisor signs in to them less often (`supervisor::check`).
+static BASIC_ONLY: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn base_url(creds: &DeviceCredentials) -> String {
+    let scheme = if creds.use_https { "https" } else { "http" };
+    format!("{scheme}://{}:{}", url_host(&creds.host), creds.http_port)
+}
+
+/// True once this device has been seen offering only Basic login (its
+/// password then crosses the network base64-encoded, not hashed).
+pub fn offers_only_basic(creds: &DeviceCredentials) -> bool {
+    BASIC_ONLY.lock().unwrap_or_else(|e| e.into_inner()).contains(&base_url(creds))
+}
+
+/// Records a Basic-only device; true the first time.
+fn note_basic_only(base: &str) -> bool {
+    BASIC_ONLY.lock().unwrap_or_else(|e| e.into_inner()).insert(base.to_string())
 }
 
 /// A response body together with its HTTP status.
@@ -33,10 +56,9 @@ impl Reply {
 
 impl DeviceHttp {
     pub fn new(creds: &DeviceCredentials, timeout: Duration) -> AppResult<DeviceHttp> {
-        let scheme = if creds.use_https { "https" } else { "http" };
         Ok(DeviceHttp {
             http: soap::http_client(creds.use_https, timeout)?,
-            base: format!("{scheme}://{}:{}", url_host(&creds.host), creds.http_port),
+            base: base_url(creds),
             username: creds.username.clone(),
             password: creds.password.clone(),
         })
@@ -96,7 +118,13 @@ impl DeviceHttp {
                 // Very old Dahua firmware (HCVR, .63 on 17 Nov 2026) offers only
                 // Basic (realm "Device_CGI"). Used only when no Digest is offered.
                 None if offered.iter().any(|h| is_basic(h)) => {
-                    tracing::warn!(host = %self.base, "device accepts only Basic login (password sent base64-encoded, not hashed)");
+                    if note_basic_only(&self.base) {
+                        tracing::warn!(
+                            host = %self.base,
+                            "device accepts only Basic login (password sent base64-encoded, not hashed); \
+                             its health check signs in every 15 minutes only"
+                        );
+                    }
                     basic_authorization(&self.username, &self.password)
                 }
                 None => return Err(AppError::DeviceAuth),

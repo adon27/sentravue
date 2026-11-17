@@ -218,6 +218,14 @@ impl Depacketizer {
         if let Some(ref p) = self.pending.front() {
             panic!("push with data already pending: {p:?}");
         }
+        // CUL VMS: Hikvision DS-7A08HQHI-K1 DVRs (.227/.228, 17 Nov 2026) send
+        // RTP packets whose payload is shorter than a NAL header. They carry
+        // no video; skipping them keeps the stream instead of ending the
+        // session with "Short NAL" every few seconds.
+        if payload_len < 2 {
+            log::debug!("skipping RTP packet with a {payload_len}-byte payload");
+            return Ok(());
+        }
 
         let mut r = Ok(());
         // A stream joined mid-NAL has no earlier packet to count the loss from.
@@ -372,7 +380,14 @@ impl Depacketizer {
                         ));
                     }
                     if nal_len < 2 {
-                        return Err("Short NAL".into());
+                        // CUL VMS: an aggregated unit too short for a NAL
+                        // header carries nothing; skip it (see above).
+                        payload.advance(usize::from(nal_len));
+                        pos += u64::from(nal_len);
+                        if payload.is_empty() {
+                            break;
+                        }
+                        continue;
                     }
                     let nal_hdr_bytes = payload.peek_array::<2>();
                     let nal_hdr = nal::Header::try_from(nal_hdr_bytes).map_err(|e| e.0)?;
@@ -1550,6 +1565,43 @@ mod tests {
         };
         assert_eq_hex!(frame.data(), b"\x00\x00\x00\x12\x28\x01fu start, fu end");
         assert!(d.seen_inconsistent_fu_nal_hdr);
+    }
+    /// CUL VMS: packets too short for a NAL header (Hikvision DVRs) are
+    /// skipped instead of ending the stream with "Short NAL".
+    #[test]
+    fn short_packets_are_skipped() {
+        init_logging();
+        let mut buf = MarkBuf::new(65536);
+        let mut d = super::Depacketizer::new(90_000, None).unwrap();
+        let timestamp = crate::Timestamp {
+            timestamp: 0,
+            clock_rate: NonZeroU32::new(90_000).unwrap(),
+            start: 0,
+        };
+        let mut push = |seq: u16, mark: bool, payload: &[u8]| {
+            let pkt = ReceivedPacketBuilder {
+                ctx: PacketContext::dummy(),
+                stream_id: 0,
+                timestamp,
+                ssrc: 0,
+                sequence_number: seq,
+                loss: 0,
+                mark,
+                payload_type: 0,
+            }
+            .build(payload.to_vec())
+            .unwrap();
+            push_via_buf(&mut d, crate::rtp::PacketMeta::from_received(&pkt), pkt.payload(), &mut buf)
+        };
+        push(0, false, b"\x01").expect("a 1-byte payload is skipped");
+        push(1, false, b"").expect("an empty payload is skipped");
+        // Aggregation packet: a 1-byte unit, then a real NAL.
+        push(2, true, b"\x60\x01\x00\x01\xff\x00\x07\x02\x01slice").expect("short aggregated unit is skipped");
+        let frame = match d.pull() {
+            Some(Ok(CodecItem::VideoFrame(frame))) => frame,
+            other => panic!("{other:?}"),
+        };
+        assert_eq_hex!(frame.data(), b"\x00\x00\x00\x07\x02\x01slice");
     }
     /// Tests that a stream joined mid-NAL drops the partial access unit.
     #[test]

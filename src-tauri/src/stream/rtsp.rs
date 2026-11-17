@@ -54,22 +54,48 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A live stream that delivers nothing for this long is considered lost.
 pub const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn map_error(e: retina::Error) -> RtspError {
-    if e.status_code() == Some(401) {
-        return RtspError::Auth;
+/// What an RTSP failure means, from the response status when there is one.
+/// The error text is only consulted for words, never digits: it contains
+/// the connection's addresses, ports and a timestamp, where "401" or "404"
+/// turn up by chance (a 404 was reported as rejected credentials when the
+/// local port or the time's fraction of a second contained "401").
+#[derive(Debug, PartialEq, Eq)]
+enum Failure {
+    Auth,
+    NotFound,
+    Other,
+}
+
+fn classify(status: Option<u16>, text: &str) -> Failure {
+    match status {
+        Some(401) => Failure::Auth,
+        Some(404) => Failure::NotFound,
+        Some(_) => Failure::Other,
+        None => {
+            let lower = text.to_ascii_lowercase();
+            if lower.contains("unauthorized") {
+                Failure::Auth
+            } else if lower.contains("not found") {
+                Failure::NotFound
+            } else {
+                Failure::Other
+            }
+        }
     }
+}
+
+fn map_error(e: retina::Error) -> RtspError {
     // The library's messages include connection context but never the
     // password (its Credentials type redacts it).
     let text = e.to_string();
-    let lower = text.to_ascii_lowercase();
-    if lower.contains("unauthorized") || lower.contains("401") {
-        RtspError::Auth
-    } else if lower.contains("404") || lower.contains("not found") {
-        RtspError::Connection("no video from this camera: on a recorder, the camera is disconnected from it or this stream is turned off (404)".into())
-    } else {
-        // Keep the first line only; details go to the debug log.
-        tracing::debug!(error = %text, "rtsp error detail");
-        RtspError::Connection(text.lines().next().unwrap_or("connection failed").to_string())
+    match classify(e.status_code(), &text) {
+        Failure::Auth => RtspError::Auth,
+        Failure::NotFound => RtspError::Connection("no video from this camera: on a recorder, the camera is disconnected from it or this stream is turned off (404)".into()),
+        Failure::Other => {
+            // Keep the first line only; details go to the debug log.
+            tracing::debug!(error = %text, "rtsp error detail");
+            RtspError::Connection(text.lines().next().unwrap_or("connection failed").to_string())
+        }
     }
 }
 
@@ -219,6 +245,22 @@ mod tests {
     impl Sink for Discard {
         fn on_config(&mut self, _: Arc<VideoConfig>) {}
         fn on_frame(&mut self, _: Frame, _: u16) {}
+    }
+
+    /// Seen on 17 Nov: 404s on NVR .52 reported as rejected credentials
+    /// because "401" appeared in the connection context of the error text.
+    #[test]
+    fn digits_in_addresses_and_times_do_not_decide_the_failure() {
+        let ctx = "404 response to DESCRIBE CSeq=2: Not Found\n\nconn: 192.0.2.9:54012(me)->192.0.2.52:554@2026-11-17T09:11:53.401";
+        assert_eq!(classify(Some(404), ctx), Failure::NotFound);
+        assert_eq!(classify(Some(401), "401 response: Unauthorized"), Failure::Auth);
+        assert_eq!(classify(Some(500), "500 response, conn 10.0.0.1:40123(me)"), Failure::Other);
+        assert_eq!(
+            classify(None, "Unable to connect: 10.0.0.1:54013(me)->10.0.0.2:554 at 12:04:04.401"),
+            Failure::Other
+        );
+        assert_eq!(classify(None, "server said Unauthorized"), Failure::Auth);
+        assert_eq!(classify(None, "stream Not Found"), Failure::NotFound);
     }
 
     // Audit lead stream:rtsp-basic-auth-accepted-plaintext-password: a host
