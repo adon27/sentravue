@@ -229,7 +229,7 @@ export function OrganiseCameras({ groups, canManage, onGroupsChanged }: { groups
                     </Td>
                     <Td>{own ? own : <span className="text-faint">{inherited ? `Not placed (recorder: ${inherited})` : "Not placed"}</span>}</Td>
                     <Td>
-                      <Status status={c.enabled ? c.status : "idle"} />
+                      <Status status={c.enabled ? (c.no_camera ? "no_camera" : c.status) : "idle"} />
                     </Td>
                     {canManage && (
                       <Td>

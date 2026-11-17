@@ -159,6 +159,8 @@ async fn read_device(core: &Core, d: &Device) -> AppResult<(SyncResult, &'static
                 }
                 let inputs = drivers::channel_inputs(&creds, &report.channels);
                 let r = repo::sync_channels(&core.db, d.id, inputs).await?;
+                // Optional: a time-out here does not fail the import.
+                let _ = read_camera_presence(core, d.id).await;
                 return Ok((r, if d.driver == "dahua" { "Dahua HTTP API" } else { "Hikvision ISAPI" }));
             }
             Err(AppError::DeviceAuth) => return Err(AppError::DeviceAuth),
@@ -176,6 +178,104 @@ async fn read_device(core: &Core, d: &Device) -> AppResult<(SyncResult, &'static
         return Ok((read_onvif(core, d.id).await?, "ONVIF"));
     }
     Err(AppError::Unsupported("generic RTSP devices cannot be probed; add their channels manually".into()))
+}
+
+/// Why a channel's "no camera" mark was cleared, for the event log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unmarked {
+    /// The recorder reports a camera (or stopped listing the channel).
+    CameraReported,
+    /// The recorder no longer answers the camera-state request, or refused
+    /// it: without its word, the channel is dialled as before.
+    NoAnswer,
+    /// The device settings changed; the marks are read again.
+    SettingsChanged,
+}
+
+/// Reads which channels have a camera behind them (Dahua `getCameraState`,
+/// one read-only request) and stores the marks. Never asks a recorder that
+/// refused the request before (until its settings change); a refusal, or a
+/// recorder that no longer offers the call, clears the device's marks so a
+/// mark never outlives the answer that set it. A time-out keeps them.
+pub async fn read_camera_presence(core: &Core, device_id: i64) -> AppResult<()> {
+    if core.camera_state_refused.lock().map(|s| s.contains(&device_id)).unwrap_or(true) {
+        return Ok(());
+    }
+    let d = repo::get_device(&core.db, device_id).await?;
+    let creds = repo::credentials(&core.db, device_id).await?;
+    let (states, why) = match crate::devices::drivers::empty_slots(&creds).await {
+        Ok(Some(states)) => (states, Unmarked::CameraReported),
+        Ok(None) => (Default::default(), Unmarked::NoAnswer),
+        Err(AppError::DeviceAuth) => {
+            tracing::warn!(device_id, "camera state refused; not asked again until the device settings change");
+            if let Ok(mut s) = core.camera_state_refused.lock() {
+                s.insert(device_id);
+            }
+            (Default::default(), Unmarked::NoAnswer)
+        }
+        Err(e) => {
+            tracing::debug!(device_id, error = %e, "camera state not read; marks kept");
+            return Err(e);
+        }
+    };
+    store_camera_presence(core, device_id, &d.name, &states, why).await?;
+    Ok(())
+}
+
+/// Called when a device's settings change: forgets a refusal and clears the
+/// marks, which the next import or health pass reads again with the new
+/// settings.
+pub async fn reset_camera_presence(core: &Core, device_id: i64, device_name: &str) -> AppResult<()> {
+    if let Ok(mut s) = core.camera_state_refused.lock() {
+        s.remove(&device_id);
+    }
+    store_camera_presence(core, device_id, device_name, &Default::default(), Unmarked::SettingsChanged).await?;
+    Ok(())
+}
+
+/// Stores which channels have no camera behind them (from the recorder's
+/// own camera state) and logs each change once, so an operator sees why a
+/// channel stopped being dialled, or started again. Channels are never
+/// deleted or switched off here.
+pub async fn store_camera_presence(
+    core: &Core,
+    device_id: i64,
+    device_name: &str,
+    states: &std::collections::BTreeMap<i64, bool>,
+    why_unmarked: Unmarked,
+) -> AppResult<Vec<repo::NoCameraChange>> {
+    let changes = repo::set_no_camera(&core.db, device_id, states).await?;
+    let describe = |list: Vec<&repo::NoCameraChange>| {
+        list.iter().map(|c| format!("{} ({})", c.channel_number, c.name)).collect::<Vec<_>>().join(", ")
+    };
+    let back = match why_unmarked {
+        Unmarked::CameraReported => "the recorder reports a camera again on channel(s) {}",
+        Unmarked::NoAnswer => "the recorder no longer says which channels are empty; channel(s) {} are dialled again",
+        Unmarked::SettingsChanged => "settings changed; channel(s) {} are dialled again until the recorder is read",
+    };
+    let (empty, cleared): (Vec<_>, Vec<_>) = changes.iter().partition(|c| c.no_camera);
+    for (list, message) in [
+        (empty, "the recorder reports no camera on channel(s) {}; they are kept but not dialled in Live View"),
+        (cleared, back),
+    ] {
+        if list.is_empty() {
+            continue;
+        }
+        let numbers: Vec<i64> = list.iter().map(|c| c.channel_number).collect();
+        tracing::info!(device_id, channels = ?numbers, no_camera = list[0].no_camera, "camera presence changed");
+        core.events
+            .record_logged(crate::events::NewEvent {
+                kind: crate::events::kind::DEVICE_EVENT,
+                severity: "info",
+                source: "system",
+                device_id: Some(device_id),
+                channel_id: None,
+                message: format!("{device_name}: {}", message.replace("{}", &describe(list))),
+                details: json!({ "action": "camera_presence", "channels": numbers }),
+            })
+            .await;
+    }
+    Ok(changes)
 }
 
 async fn read_onvif(core: &Core, device_id: i64) -> AppResult<SyncResult> {
@@ -220,6 +320,7 @@ pub async fn update_device(core: &Core, token: &str, id: i64, input: DeviceInput
         ));
     }
     let d = repo::update_device(&core.db, id, input).await?;
+    reset_camera_presence(core, id, &d.name).await?;
     // Connection details may have changed: drop cached clients and
     // reconnect running streams with the new settings.
     core.forget_onvif(id);
@@ -1223,6 +1324,181 @@ pub(crate) mod tests {
         // Probing again refreshes without duplicating.
         let r = probe_device(&f.core, t, d.id).await.unwrap();
         assert_eq!((r.added, r.updated), (0, 3));
+    }
+
+    /// Waits for the import that adding a device starts, so later steps do
+    /// not race it.
+    async fn imported(f: &Fixture, device_id: i64) -> Vec<crate::devices::model::Channel> {
+        for _ in 0..200 {
+            if !repo::list_channels(&f.core.db, Some(device_id)).await.unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // The import holds this lock from reading to storing the marks.
+        drop(f.core.import_lock.lock().await);
+        repo::list_channels(&f.core.db, Some(device_id)).await.unwrap()
+    }
+
+    fn with_camera_state(state: &'static str) -> Vec<(&'static str, u16, &'static str)> {
+        let mut routes = DAHUA_ROUTES.to_vec();
+        routes.push((crate::devices::drivers::dahua::CAMERA_STATE_PATH, 200, state));
+        routes
+    }
+
+    /// NVR .52 on 17 Nov 2026: titles for channels 13-16 but no camera
+    /// behind them; CUL VMS listed and dialled them, SmartPSS did not.
+    #[tokio::test]
+    async fn empty_recorder_slots_are_imported_marked_and_not_dialled() {
+        let f = fixture().await;
+        let t = &f.admin.token;
+        let port = crate::devices::drivers::http::testserver::start(
+            with_camera_state(
+                "states[0].channel=0\r\nstates[0].connectionState=Connected\r\n\
+                 states[1].channel=1\r\nstates[1].connectionState=Unconnect\r\n\
+                 states[2].channel=2\r\nstates[2].connectionState=Empty\r\n",
+            ),
+            Some("Login to BA01"),
+        )
+        .await;
+        let mut nvr = input("NVR .52", "127.0.0.1", "dahua");
+        nvr.http_port = port as i64;
+        let d = create_device(&f.core, t, nvr).await.unwrap();
+        imported(&f, d.id).await;
+        import_from_device(&f.core, d.id).await.unwrap();
+        let chans = repo::list_channels(&f.core.db, Some(d.id)).await.unwrap();
+
+        // Kept, named, enabled; only the empty slot is marked. An offline
+        // camera ("Unconnect") is not an empty slot.
+        assert_eq!(chans.len(), 3);
+        assert_eq!(chans.iter().map(|c| c.no_camera).collect::<Vec<_>>(), [false, false, true]);
+        assert!(chans.iter().all(|c| c.enabled));
+        assert_eq!(chans[2].name, "CB Auditorium");
+
+        // Live View does not dial it, and says why.
+        let err = crate::api::live::open_stream(&f.core, t, chans[2].id, crate::stream::types::StreamProfile::Sub)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no camera"), "{err}");
+        assert!(crate::api::live::open_stream(&f.core, t, chans[0].id, crate::stream::types::StreamProfile::Sub)
+            .await
+            .is_ok());
+        let tree = crate::api::live::camera_tree(&f.core, t).await.unwrap();
+        let slot = tree.channels.iter().find(|c| c.id == chans[2].id).unwrap();
+        assert_eq!((slot.status.as_str(), slot.no_camera), ("no_camera", true));
+
+        // Logged once, by name, even though the recorder was read twice.
+        let events = f.core.events.list(&Default::default(), None).await.unwrap();
+        let marks: Vec<_> = events.iter().filter(|e| e.message.contains("no camera on channel")).collect();
+        assert_eq!(marks.len(), 1, "{marks:?}");
+        assert!(marks[0].message.contains("3 (CB Auditorium)"), "{}", marks[0].message);
+    }
+
+    /// Channels imported before this existed (or before the camera left)
+    /// are marked by the health pass, and unmarked when a camera is back.
+    #[tokio::test]
+    async fn health_pass_marks_existing_empty_slots_and_clears_the_mark() {
+        let f = fixture().await;
+        let t = &f.admin.token;
+        // A recorder (or firmware) without getCameraState: nothing marked.
+        let port = crate::devices::drivers::http::testserver::start(DAHUA_ROUTES.to_vec(), Some("Login to BA01")).await;
+        let mut nvr = input("NVR .52", "127.0.0.1", "dahua");
+        nvr.http_port = port as i64;
+        let d = create_device(&f.core, t, nvr).await.unwrap();
+        assert!(imported(&f, d.id).await.iter().all(|c| !c.no_camera));
+        let device = repo::get_device(&f.core.db, d.id).await.unwrap();
+        crate::supervisor::refresh_camera_presence(&f.core, &device).await.unwrap();
+        assert!(repo::list_channels(&f.core.db, Some(d.id)).await.unwrap().iter().all(|c| !c.no_camera));
+
+        let move_to = |port: u16| {
+            let db = f.core.db.clone();
+            async move {
+                sqlx::query("UPDATE devices SET http_port = ? WHERE id = ?")
+                    .bind(port as i64)
+                    .bind(d.id)
+                    .execute(&db)
+                    .await
+                    .unwrap();
+            }
+        };
+        // Channel 2's camera moves to another recorder.
+        let port = crate::devices::drivers::http::testserver::start(
+            with_camera_state(
+                "states[0].channel=0\r\nstates[0].connectionState=Connected\r\n\
+                 states[1].channel=1\r\nstates[1].connectionState=Empty\r\n",
+            ),
+            Some("Login to BA01"),
+        )
+        .await;
+        move_to(port).await;
+        crate::supervisor::refresh_camera_presence(&f.core, &device).await.unwrap();
+        let chans = repo::list_channels(&f.core.db, Some(d.id)).await.unwrap();
+        assert_eq!(
+            chans.iter().map(|c| c.no_camera).collect::<Vec<_>>(),
+            [false, true, false],
+            "ch 3 not listed: not marked"
+        );
+        let marks = || async {
+            repo::list_channels(&f.core.db, Some(d.id)).await.unwrap().iter().map(|c| c.no_camera).collect::<Vec<_>>()
+        };
+        let empty_ch2 = "states[0].channel=1\r\nstates[0].connectionState=Empty\r\n";
+        let core = &f.core;
+        let events_with = |text: &'static str| async move {
+            let events = core.events.list(&Default::default(), None).await.unwrap();
+            events.iter().filter(|e| e.message.contains(text)).count()
+        };
+
+        // A camera is connected again: the mark clears by itself.
+        let port = crate::devices::drivers::http::testserver::start(
+            with_camera_state("states[0].channel=1\r\nstates[0].connectionState=Connected\r\n"),
+            Some("Login to BA01"),
+        )
+        .await;
+        move_to(port).await;
+        crate::supervisor::refresh_camera_presence(&f.core, &device).await.unwrap();
+        assert_eq!(marks().await, [false, false, false]);
+        assert_eq!(events_with("a camera again on channel(s) 2 (MB Director Office)").await, 1);
+
+        // The recorder stops offering the call (firmware update): without its
+        // word the mark does not stay for ever.
+        let port =
+            crate::devices::drivers::http::testserver::start(with_camera_state(empty_ch2), Some("Login to BA01")).await;
+        move_to(port).await;
+        crate::supervisor::refresh_camera_presence(&f.core, &device).await.unwrap();
+        assert_eq!(marks().await, [false, true, false]);
+        let port = crate::devices::drivers::http::testserver::start(DAHUA_ROUTES.to_vec(), Some("Login to BA01")).await;
+        move_to(port).await;
+        crate::supervisor::refresh_camera_presence(&f.core, &device).await.unwrap();
+        assert_eq!(marks().await, [false, false, false]);
+        assert_eq!(events_with("no longer says which channels are empty").await, 1);
+
+        // Refused (e.g. an account without that right): marks cleared, and
+        // neither the health pass nor a "Re-read channels" asks again.
+        let port =
+            crate::devices::drivers::http::testserver::start(with_camera_state(empty_ch2), Some("Login to BA01")).await;
+        move_to(port).await;
+        crate::supervisor::refresh_camera_presence(&f.core, &device).await.unwrap();
+        assert_eq!(marks().await, [false, true, false]);
+        let (port, _, log) = crate::devices::drivers::http::testserver::start_recorded(
+            with_camera_state("Error\r\nErrorID=0, Detail=Invalid Authority!\r\n"),
+            Some("Login to BA01"),
+        )
+        .await;
+        move_to(port).await;
+        crate::supervisor::refresh_camera_presence(&f.core, &device).await.unwrap();
+        assert_eq!(marks().await, [false, false, false]);
+        assert!(f.core.camera_state_refused.lock().unwrap().contains(&d.id));
+        let asked = || log.lock().unwrap().iter().filter(|r| r.contains("getCameraState")).count();
+        let after_refusal = asked();
+        crate::supervisor::refresh_camera_presence(&f.core, &device).await.unwrap();
+        probe_device(&f.core, t, d.id).await.unwrap();
+        assert_eq!(asked(), after_refusal, "a refused recorder is not asked again");
+
+        // New settings: the refusal is forgotten, to be tried once more.
+        let mut changed = input("NVR .52 (MBA)", "127.0.0.1", "dahua");
+        changed.http_port = port as i64;
+        update_device(&f.core, t, d.id, changed).await.unwrap();
+        assert!(!f.core.camera_state_refused.lock().unwrap().contains(&d.id));
     }
 
     #[tokio::test]

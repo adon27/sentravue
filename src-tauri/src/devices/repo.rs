@@ -477,6 +477,51 @@ pub struct SyncResult {
     pub updated: u32,
 }
 
+/// One channel whose "no camera" mark changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoCameraChange {
+    pub channel_id: i64,
+    pub channel_number: i64,
+    pub name: String,
+    pub no_camera: bool,
+}
+
+/// Stores the recorder's "no camera behind this channel" per channel
+/// number. Channels not in `states` are unmarked (an empty map clears every
+/// mark of the device), so a mark never outlives the answer that set it;
+/// nothing else changes
+/// (name, enabled state and place stay as the user left them). Returns the
+/// channels whose mark changed.
+pub async fn set_no_camera(
+    db: &Db,
+    device_id: i64,
+    states: &std::collections::BTreeMap<i64, bool>,
+) -> AppResult<Vec<NoCameraChange>> {
+    let mut changes = Vec::new();
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    let rows: Vec<(i64, i64, String, bool)> =
+        sqlx::query_as("SELECT id, channel_number, name, no_camera FROM channels WHERE device_id = ?")
+            .bind(device_id)
+            .fetch_all(&mut *tx)
+            .await?;
+    for (channel_id, channel_number, name, current) in rows {
+        let no_camera = states.get(&channel_number).copied().unwrap_or(false);
+        if no_camera == current {
+            continue;
+        }
+        sqlx::query("UPDATE channels SET no_camera = ?, updated_at = ? WHERE id = ?")
+            .bind(no_camera)
+            .bind(now())
+            .bind(channel_id)
+            .execute(&mut *tx)
+            .await?;
+        changes.push(NoCameraChange { channel_id, channel_number, name, no_camera });
+    }
+    tx.commit().await?;
+    changes.sort_by_key(|c| c.channel_number);
+    Ok(changes)
+}
+
 /// Registers channels reported by a device. Existing channels (matched by
 /// channel number) keep their user-given name and enabled state; only
 /// stream information is refreshed. Never creates duplicates.

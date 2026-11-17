@@ -31,6 +31,11 @@ describe("Status", () => {
     expect(statusTone("reconnecting")).toBe("warn");
     expect(statusTone("unknown")).toBe("neutral");
   });
+  it("shows an empty recorder slot as 'No camera', not as a fault", () => {
+    const { container } = render(<Status status="no_camera" />);
+    expect(screen.getByText("No camera")).toBeTruthy();
+    expect(container.querySelector("[data-tone=neutral]")).not.toBeNull();
+  });
 });
 
 describe("Field", () => {

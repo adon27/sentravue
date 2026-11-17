@@ -46,6 +46,10 @@ pub const AUTH_RETRY_AFTER: Duration = Duration::from_secs(35 * 60);
 /// How often an online device that still has no channels tries the channel
 /// import again.
 pub const CHANNEL_IMPORT_RETRY: Duration = Duration::from_secs(10 * 60);
+/// How often an online Dahua recorder is asked which channels have a
+/// camera behind them, so a slot that loses (or gets) its camera is marked
+/// without a manual "Re-read channels". One read-only request.
+pub const CAMERA_STATE_REFRESH: Duration = Duration::from_secs(15 * 60);
 
 /// What the supervisor remembers about one device between passes.
 #[derive(Debug, Clone, Default)]
@@ -61,6 +65,12 @@ pub struct DeviceState {
     /// Earliest time for the next automatic channel import of an online
     /// device that has none.
     import_retry_at: Option<Instant>,
+    /// Earliest time for the next read of which channels have a camera
+    /// (Dahua recorders with channels). `None`: read on the next online pass.
+    camera_state_at: Option<Instant>,
+    /// The device's `updated_at` when the camera state was last read: a
+    /// settings change (which clears the marks) makes it due at once.
+    camera_state_for: Option<String>,
 }
 
 /// Supervisor memory for all devices.
@@ -274,23 +284,42 @@ pub async fn pass(core: &Arc<Core>, states: &mut States) -> AppResult<usize> {
     let mut tasks = tokio::task::JoinSet::new();
     for d in due {
         let (core, limiter) = (core.clone(), limiter.clone());
+        let presence_due = camera_presence_due(&core, states.get(&d.id), &d, now);
         tasks.spawn(async move {
             let _permit = limiter.acquire_owned().await;
             let outcome = check(&core, &d).await;
             if let Err(e) = apply(&core, &d, &outcome).await {
                 tracing::error!(device_id = d.id, error = %e, "storing device status failed");
             }
-            (d, outcome)
+            // Only after a login that just worked, so it never adds to a
+            // refused one.
+            let presence = if presence_due && outcome.status == "online" {
+                Some(refresh_camera_presence(&core, &d).await)
+            } else {
+                None
+            };
+            (d, outcome, presence)
         });
     }
     while let Some(joined) = tasks.join_next().await {
-        let Ok((d, outcome)) = joined else { continue };
+        let Ok((d, outcome, presence)) = joined else { continue };
         let state = states.entry(d.id).or_default();
         let now = Instant::now();
         match outcome.status {
             "online" => {
-                let import_retry_at = state.import_retry_at;
-                *state = DeviceState { next_due: Some(now + interval), import_retry_at, ..Default::default() };
+                let (import_retry_at, mut camera_state_at, mut camera_state_for) =
+                    (state.import_retry_at, state.camera_state_at, state.camera_state_for.take());
+                if presence.is_some() {
+                    camera_state_at = Some(now + CAMERA_STATE_REFRESH);
+                    camera_state_for = Some(d.updated_at.clone());
+                }
+                *state = DeviceState {
+                    next_due: Some(now + interval),
+                    import_retry_at,
+                    camera_state_at,
+                    camera_state_for,
+                    ..Default::default()
+                };
                 retry_channel_import(core, &d, state, now);
                 correct_kind(core, &d).await;
             }
@@ -309,6 +338,33 @@ pub async fn pass(core: &Arc<Core>, states: &mut States) -> AppResult<usize> {
         }
     }
     Ok(checked)
+}
+
+/// True when a Dahua recorder that has channels should be asked which of
+/// them have a camera: on its first healthy check after start or after its
+/// settings changed, then every [`CAMERA_STATE_REFRESH`]; never once it
+/// refused the request (`Core::camera_state_refused`).
+fn camera_presence_due(core: &Core, state: Option<&DeviceState>, d: &Device, now: Instant) -> bool {
+    if d.driver != "dahua" || d.channel_count == 0 {
+        return false;
+    }
+    if core.camera_state_refused.lock().map(|s| s.contains(&d.id)).unwrap_or(true) {
+        return false;
+    }
+    match state {
+        Some(s) if s.camera_state_for.as_deref() != Some(d.updated_at.as_str()) => true,
+        Some(s) => s.camera_state_at.is_none_or(|t| t <= now),
+        None => true,
+    }
+}
+
+/// Reads which channels have a camera behind them and stores the marks
+/// ([`crate::api::devices::read_camera_presence`]), one read-only request,
+/// serialised with channel imports so an older reading never overwrites a
+/// newer one.
+pub async fn refresh_camera_presence(core: &Core, d: &Device) -> AppResult<()> {
+    let _serial = core.import_lock.lock().await;
+    crate::api::devices::read_camera_presence(core, d.id).await
 }
 
 /// An online device with no channels imports them again, at most every
@@ -459,6 +515,98 @@ mod tests {
         let before = hits.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(pass(&core, &mut states).await.unwrap(), 0);
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), before);
+    }
+
+    async fn with_channel(
+        core: &Core,
+        routes: Vec<(&'static str, u16, &'static str)>,
+    ) -> (Device, Arc<std::sync::Mutex<Vec<String>>>) {
+        let (port, _, log) = testserver::start_recorded(routes, Some("Login to X")).await;
+        let d = repo::create_device(&core.db, dahua(port)).await.unwrap();
+        repo::create_channel(
+            &core.db,
+            d.id,
+            crate::devices::model::ChannelInput {
+                channel_number: 1,
+                name: "MBA Director Office".into(),
+                enabled: true,
+                main_stream_url: "rtsp://127.0.0.1:554/cam/realmonitor?channel=1&subtype=0".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        (d, log)
+    }
+
+    fn camera_state_requests(log: &std::sync::Mutex<Vec<String>>) -> usize {
+        log.lock().unwrap().iter().filter(|r| r.contains("getCameraState")).count()
+    }
+
+    #[tokio::test]
+    async fn empty_slot_is_marked_by_the_health_pass_then_read_only_every_refresh() {
+        let (core, _dir) = core().await;
+        let (d, log) = with_channel(
+            &core,
+            vec![
+                ("/cgi-bin/global.cgi?action=getCurrentTime", 200, "result=2026-11-17 12:00:00\r\n"),
+                (
+                    crate::devices::drivers::dahua::CAMERA_STATE_PATH,
+                    200,
+                    "states[0].channel=0\r\nstates[0].connectionState=Empty\r\n",
+                ),
+            ],
+        )
+        .await;
+        let mut states = States::new();
+        pass(&core, &mut states).await.unwrap();
+        assert!(
+            repo::get_channel(&core.db, repo::list_channels(&core.db, Some(d.id)).await.unwrap()[0].id)
+                .await
+                .unwrap()
+                .no_camera
+        );
+        // Digest: the challenge and the signed request.
+        let one_read = camera_state_requests(&log);
+        assert!((1..=2).contains(&one_read));
+
+        // Due again for health, but not for the camera state.
+        states.get_mut(&d.id).unwrap().next_due = Some(Instant::now());
+        pass(&core, &mut states).await.unwrap();
+        assert_eq!(camera_state_requests(&log), one_read);
+        // Once the refresh time has come, it is read again.
+        let s = states.get_mut(&d.id).unwrap();
+        s.next_due = Some(Instant::now());
+        s.camera_state_at = Some(Instant::now());
+        pass(&core, &mut states).await.unwrap();
+        assert_eq!(camera_state_requests(&log), 2 * one_read);
+    }
+
+    #[tokio::test]
+    async fn refused_camera_state_is_not_asked_again() {
+        let (core, _dir) = core().await;
+        let (d, log) = with_channel(
+            &core,
+            vec![
+                ("/cgi-bin/global.cgi?action=getCurrentTime", 200, "result=2026-11-17 12:00:00\r\n"),
+                (
+                    crate::devices::drivers::dahua::CAMERA_STATE_PATH,
+                    200,
+                    "Error\r\nErrorID=0, Detail=Invalid Authority!\r\n",
+                ),
+            ],
+        )
+        .await;
+        let mut states = States::new();
+        pass(&core, &mut states).await.unwrap();
+        let one_read = camera_state_requests(&log);
+        assert!((1..=2).contains(&one_read));
+        assert_eq!(repo::get_device(&core.db, d.id).await.unwrap().status, "online", "the device itself is fine");
+        let s = states.get_mut(&d.id).unwrap();
+        s.next_due = Some(Instant::now());
+        s.camera_state_at = Some(Instant::now());
+        pass(&core, &mut states).await.unwrap();
+        assert_eq!(camera_state_requests(&log), one_read, "one refusal, never repeated");
     }
 
     #[tokio::test]

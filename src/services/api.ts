@@ -192,6 +192,8 @@ export interface Channel {
   status: string;
   /** Place (group) of the camera itself; null = not placed (shown under its recorder's group). */
   group_id?: number | null;
+  /** The recorder reports no camera behind this channel (an empty slot that keeps its title). */
+  no_camera?: boolean;
 }
 
 export interface ChannelInput {
@@ -419,6 +421,8 @@ export interface TreeChannel {
   ptz_capable: boolean;
   has_sub_stream: boolean;
   group_id?: number | null;
+  /** Empty recorder slot; `status` is then "no_camera". */
+  no_camera?: boolean;
 }
 
 export interface CameraTree {

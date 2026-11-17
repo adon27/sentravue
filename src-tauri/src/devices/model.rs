@@ -102,6 +102,9 @@ pub struct Channel {
     pub status: String,
     /// The camera's own place, independent of its recorder's group.
     pub group_id: Option<i64>,
+    /// The recorder reports no camera behind this channel (an empty slot
+    /// that keeps its title). Set by imports and the health pass only.
+    pub no_camera: bool,
     pub created_at: String,
     pub updated_at: String,
 }

@@ -440,8 +440,11 @@ fn is_unanswered(e: &AppError) -> bool {
 
 async fn check_device(core: &Core, device: &Device, cfg: Config) -> AppResult<DeviceCheck> {
     let creds = repo::credentials(&core.db, device.id).await?;
-    let channels: Vec<Channel> =
-        repo::list_channels(&core.db, Some(device.id)).await?.into_iter().filter(|c| c.enabled).collect();
+    let channels: Vec<Channel> = repo::list_channels(&core.db, Some(device.id))
+        .await?
+        .into_iter()
+        .filter(|c| c.enabled && !c.no_camera)
+        .collect();
     let skew = device.clock_skew_secs.unwrap_or(0);
     let mut out = DeviceCheck {
         channels: Vec::with_capacity(channels.len()),
@@ -739,7 +742,7 @@ pub async fn report(core: &Core, scope: Option<&HashSet<i64>>) -> AppResult<Heal
         let entry = state.get(&d.id);
         let mut channels: Vec<ChannelHealth> = all_channels
             .iter()
-            .filter(|c| c.device_id == d.id && c.enabled && scope.is_none_or(|s| s.contains(&c.id)))
+            .filter(|c| c.device_id == d.id && c.enabled && !c.no_camera && scope.is_none_or(|s| s.contains(&c.id)))
             .map(|c| {
                 entry.and_then(|e| e.channels.get(&c.id)).cloned().unwrap_or_else(|| ChannelHealth {
                     channel_id: c.id,
