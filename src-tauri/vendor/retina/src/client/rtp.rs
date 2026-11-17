@@ -16,6 +16,10 @@ use crate::{
 
 use super::{SessionOptions, Timeline, UnknownRtcpSsrcPolicy};
 
+/// CUL VMS patch: within this many RTP packets of a TCP stream's start, one
+/// sequence-number restart is followed instead of failing the session.
+const EARLY_RESYNC_WITHIN: u64 = 4;
+
 /// Describes how Retina formed its initial expectation for the stream's `ssrc` or `seq`.
 #[derive(Copy, Clone, Debug)]
 enum InitialExpectation {
@@ -87,6 +91,9 @@ pub struct InorderParser {
     /// Whether a packet of another stream has been skipped, to warn about the
     /// first one only: a camera's audio comes fifty times a second.
     seen_other_stream: bool,
+
+    /// CUL VMS patch: one early sequence-number restart was followed.
+    early_resync_done: bool,
 }
 
 fn note_stale_live555_data_if_tcp(
@@ -133,6 +140,7 @@ impl InorderParser {
             unknown_rtcp_session,
             seen_unknown_rtcp_session: false,
             seen_other_stream: false,
+            early_resync_done: false,
         }
     }
 
@@ -206,7 +214,7 @@ impl InorderParser {
 
         let sequence_number = header.sequence_number();
         let ssrc = header.ssrc();
-        let loss =
+        let mut loss =
             sequence_number.wrapping_sub(self.seq.map(|s| s.next).unwrap_or(sequence_number));
         if matches!(self.ssrc, Some(s) if s.ssrc != ssrc) {
             note_stale_live555_data_if_tcp(tool, session_options, conn_ctx, stream_ctx, pkt_ctx);
@@ -227,6 +235,25 @@ impl InorderParser {
                 init: InitialExpectation::RtpPacket,
                 ssrc,
             });
+        }
+        // CUL VMS patch: Hikvision playback over TCP sends one packet
+        // numbered 1, then carries on from an unrelated sequence number
+        // (seen on site, .228, 18 Nov 2026). Over TCP nothing is reordered,
+        // so one such jump within the first few packets is taken as the
+        // sender restarting its count; any later jump is an error as before.
+        if loss > 0x80_00
+            && matches!(stream_ctx.0, StreamContextInner::Tcp { .. })
+            && self.seen_rtp_packets < EARLY_RESYNC_WITHIN
+            && !self.early_resync_done
+        {
+            log::info!(
+                "sequence number restarts at {} after {} RTP pkts (expected {:?}); following it",
+                sequence_number,
+                self.seen_rtp_packets,
+                self.seq
+            );
+            self.early_resync_done = true;
+            loss = 0;
         }
         if loss > 0x80_00 {
             if matches!(stream_ctx.0, StreamContextInner::Tcp { .. }) {
