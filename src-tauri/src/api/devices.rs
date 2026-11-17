@@ -668,11 +668,36 @@ pub async fn discover(core: &Core, token: &str) -> AppResult<DiscoveryResult> {
     permit(core, &s, p::DISCOVERY_RUN).await?;
     use crate::devices::vendor_discovery as vd;
     let wait = Duration::from_secs(4);
-    let (onvif, sadp, dhip) =
-        tokio::join!(discovery::ws_discover(None, wait), vd::sadp_discover(wait), vd::dhip_discover(wait));
+    // Multicast searches stay inside this computer's own network segment. The
+    // recorders are usually behind a router (here 192.0.2.0/24 from
+    // 198.51.100.0/24), so also scan the networks the site's devices are
+    // already on, plus any an administrator has authorised: one connection
+    // per port and one unauthenticated request per hit, never a login.
+    let nets = search_networks(core).await?;
+    let scan = async {
+        let mut tasks = tokio::task::JoinSet::new();
+        for net in nets.clone() {
+            let allowed = nets.clone();
+            tasks.spawn(async move {
+                discovery::scan_range(net, &allowed, discovery::SCAN_PORTS, Duration::from_millis(700)).await
+            });
+        }
+        let mut all = Vec::new();
+        while let Some(r) = tasks.join_next().await {
+            if let Ok(Ok(found)) = r {
+                all.extend(found);
+            }
+        }
+        Ok::<_, AppError>(vd::enrich(all).await)
+    };
+    let (onvif, sadp, dhip, scanned) =
+        tokio::join!(discovery::ws_discover(None, wait), vd::sadp_discover(wait), vd::dhip_discover(wait), scan);
     // One method failing (for example a blocked port) does not hide the others.
     let mut errors = Vec::new();
     let mut lists = Vec::new();
+    if let Ok(l) = scanned {
+        lists.push(l);
+    }
     for (method, r) in [("onvif", onvif), ("sadp", sadp), ("dahua", dhip)] {
         match r {
             Ok(l) => lists.push(l),
@@ -685,6 +710,29 @@ pub async fn discover(core: &Core, token: &str) -> AppResult<DiscoveryResult> {
     let found = vd::merge(lists);
     audit_ok(core, &s, "discovery.onvif", "", json!({ "found": found.len(), "errors": errors })).await;
     mark_registered(core, found).await
+}
+
+/// Networks Auto Search scans: the private /24 networks of devices already
+/// added (the site's own camera networks), plus administrator-authorised
+/// networks of up to 1024 addresses. At most 8 networks.
+async fn search_networks(core: &Core) -> AppResult<Vec<Cidr>> {
+    let mut nets: Vec<Cidr> = Vec::new();
+    for d in repo::list_devices(&core.db).await? {
+        let Ok(ip) = d.host.parse::<std::net::Ipv4Addr>() else { continue };
+        let o = ip.octets();
+        if let Ok(net) = Cidr::parse(&format!("{}.{}.{}.0/24", o[0], o[1], o[2])) {
+            if net.is_private() && !nets.contains(&net) {
+                nets.push(net);
+            }
+        }
+    }
+    for net in super::admin::authorised_cidrs(core).await? {
+        if net.size() <= 1024 && !nets.iter().any(|n| n.contains_cidr(&net)) {
+            nets.push(net);
+        }
+    }
+    nets.truncate(8);
+    Ok(nets)
 }
 
 /// Scans an address range. The range must lie inside a network that an
