@@ -29,6 +29,10 @@ export function withTime(value: number, hhmmss: string): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate(), Number(m[1]), Number(m[2]), Number(m[3] ?? 0)).getTime();
 }
 
+const CARD_W = 300;
+const CARD_H = 470;
+const MARGIN = 8;
+
 export function DateTimePicker({
   label,
   value,
@@ -53,14 +57,37 @@ export function DateTimePicker({
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<number>(NaN);
   const card = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLButtonElement>(null);
+  /** Where the card opens: always inside the window (the End field sits at the panel's right edge). */
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const ms = fromLocalInput(value);
+
+  const place = () => {
+    const r = field.current?.getBoundingClientRect();
+    if (!r) return;
+    const w = CARD_W;
+    const h = card.current?.offsetHeight ?? CARD_H;
+    const left = Math.max(MARGIN, Math.min(r.left, window.innerWidth - w - MARGIN));
+    const below = r.bottom + 6;
+    const top = below + h + MARGIN <= window.innerHeight ? below : Math.max(MARGIN, r.top - 6 - h);
+    setPos({ left, top });
+  };
 
   const show = () => {
     const start = Number.isFinite(ms) ? ms : Date.now();
     setDraft(start);
     onMonth(monthStart(start));
+    place();
     setOpen(true);
   };
+
+  // Once open, place again with the card's real height; follow window resizes.
+  useEffect(() => {
+    if (!open) return;
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -82,6 +109,7 @@ export function DateTimePicker({
     <div className="relative">
       <span className="mb-1 block text-xs font-medium text-muted">{label}</span>
       <button
+        ref={field}
         type="button"
         aria-label={`${label}: ${Number.isFinite(ms) ? FIELD.format(new Date(ms)) : "not set"}`}
         aria-haspopup="dialog"
@@ -100,7 +128,8 @@ export function DateTimePicker({
           ref={card}
           role="dialog"
           aria-label={`${label} picker`}
-          className="absolute left-0 top-full z-50 mt-1.5 w-[300px] rounded-[28px] border border-line bg-c-high p-3 shadow-2xl"
+          style={pos ? { left: pos.left, top: pos.top } : undefined}
+          className="fixed z-50 w-[300px] max-w-[calc(100vw-16px)] rounded-[28px] border border-line bg-c-high p-3 shadow-2xl"
         >
           <div className="px-3 pb-2 pt-1">
             <div className="text-[12px] font-medium text-muted">{label}</div>
