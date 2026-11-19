@@ -45,6 +45,24 @@ export function daysWith(spans: Array<{ start: number; end: number }>, from: num
   return out;
 }
 
+/**
+ * Days with recordings for camera and week, for weeks that are over (they
+ * cannot change), so the calendar does not ask the recorder again.
+ * Key: `${channelId}|${from}|${to}`. Lives for this session.
+ */
+export const pastDayMarks = new Map<string, string[]>();
+
+/** Forgets every remembered week (tests, and a recorder that was changed). */
+export function clearPastDayMarks() {
+  pastDayMarks.clear();
+}
+
+/** True when a search piece ends before today began (its answer cannot change). */
+export function isPastChunk(chunkTo: number, now = Date.now()): boolean {
+  const d = new Date(now);
+  return chunkTo <= new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
 /** Splits [from, to) into pieces of at most `days` days (recorders search 7 days at a time). */
 export function chunks(from: number, to: number, days = 7): Array<{ from: number; to: number }> {
   const out: Array<{ from: number; to: number }> = [];

@@ -285,6 +285,9 @@ pub async fn search(
 /// Sends a setting change and requires Dahua's plain `OK` reply.
 async fn cgi_set(http: &DeviceHttp, path: &str) -> AppResult<()> {
     let r = http.get(path).await?;
+    if refused_login(&r.body) {
+        return Err(AppError::DeviceAuth);
+    }
     if r.ok() && r.body.trim().eq_ignore_ascii_case("ok") {
         return Ok(());
     }
@@ -456,6 +459,136 @@ pub async fn storage(http: &DeviceHttp) -> AppResult<super::StorageStatus> {
         status.overwrite = parse_overwrite(&cfg);
     }
     Ok(status)
+}
+
+/// Dahua PTZ command for a pan/tilt/zoom request (each -1.0..1.0, positive
+/// is right, up and zoom in) and its speed 1..=8. `None` when all three are
+/// near zero. Pan and tilt both above 0.3 make a diagonal; otherwise the
+/// axis with the largest magnitude wins. Zoom is ignored when a diagonal is chosen.
+pub fn ptz_code(pan: f32, tilt: f32, zoom: f32) -> Option<(&'static str, u8)> {
+    const DEAD: f32 = 0.05;
+    let speed = |v: f32| (v.abs() * 8.0).ceil().clamp(1.0, 8.0) as u8;
+    let (ap, at, az) = (pan.abs(), tilt.abs(), zoom.abs());
+    if ap.max(at).max(az) < DEAD {
+        return None;
+    }
+    if ap > 0.3 && at > 0.3 {
+        let code = match (pan > 0.0, tilt > 0.0) {
+            (true, true) => "RightUp",
+            (true, false) => "RightDown",
+            (false, true) => "LeftUp",
+            (false, false) => "LeftDown",
+        };
+        return Some((code, speed(ap.max(at))));
+    }
+    if az >= ap && az >= at {
+        Some((if zoom > 0.0 { "ZoomTele" } else { "ZoomWide" }, speed(az)))
+    } else if ap >= at {
+        Some((if pan > 0.0 { "Right" } else { "Left" }, speed(ap)))
+    } else {
+        Some((if tilt > 0.0 { "Up" } else { "Down" }, speed(at)))
+    }
+}
+
+/// Whether the channel has a PTZ head: it reports pan or tilt **and** a
+/// movement range (`caps.PtzMotionRange.*`).
+///
+/// On site (19 Nov 2026), every channel behind a Dahua NVR reports
+/// `caps.Pan=true` and `caps.Tile=true`, because the reply describes the
+/// channel's PTZ protocol settings, not the camera. Some fixed cameras also
+/// claim presets, focus and tours. Only the two real PTZ heads (.125
+/// channels 7 and 16) reported a movement range; see
+/// `verification/reports/ptz-caps-*.txt`. Zoom alone does not count (the
+/// user, 19 Nov 2026: "Pan/tilt only"); an admin marks such a camera by hand.
+/// A device (or channel) that says the request is unsupported answers
+/// `Ok(false)`.
+pub async fn ptz_caps(http: &DeviceHttp, channel: i64) -> AppResult<bool> {
+    let path = format!("/cgi-bin/ptz.cgi?action=getCurrentProtocolCaps&channel={channel}");
+    let r = http.get(&path).await?;
+    if refused_login(&r.body) {
+        return Err(AppError::DeviceAuth);
+    }
+    if !r.ok() {
+        return match r.status {
+            400 | 404 | 405 | 501 => Ok(false),
+            s => Err(AppError::Device(format!("HTTP {s} from device: {}", reply_excerpt(&r.body)))),
+        };
+    }
+    let kv = parse_kv(&r.body);
+    let has = |key: &str| kv.get(key).is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let pan_or_tilt = has("caps.Pan") || has("caps.Tile") || has("caps.Tilt");
+    let has_range = kv.keys().any(|k| k.starts_with("caps.PtzMotionRange."));
+    Ok(pan_or_tilt && has_range)
+}
+
+/// Diagonal codes take arg1 = vertical speed and arg2 = horizontal speed;
+/// every other code takes arg1 = 0 and the speed in arg2.
+pub async fn ptz_start(http: &DeviceHttp, channel: i64, code: &str, speed: u8) -> AppResult<()> {
+    let vertical = if matches!(code, "LeftUp" | "RightUp" | "LeftDown" | "RightDown") { speed } else { 0 };
+    cgi_set(
+        http,
+        &format!("/cgi-bin/ptz.cgi?action=start&channel={channel}&code={code}&arg1={vertical}&arg2={speed}&arg3=0"),
+    )
+    .await
+}
+
+pub async fn ptz_stop(http: &DeviceHttp, channel: i64, code: &str) -> AppResult<()> {
+    cgi_set(http, &format!("/cgi-bin/ptz.cgi?action=stop&channel={channel}&code={code}&arg1=0&arg2=0&arg3=0")).await
+}
+
+/// Presets as `(number, name)`, by number.
+pub async fn ptz_presets(http: &DeviceHttp, channel: i64) -> AppResult<Vec<(u16, String)>> {
+    let kv = cgi(http, &format!("/cgi-bin/ptz.cgi?action=getPresets&channel={channel}")).await?;
+    let mut out: BTreeMap<u16, String> = BTreeMap::new();
+    for (k, v) in &kv {
+        let Some(rest) = k.strip_prefix("presets[") else { continue };
+        let Some((i, field)) = rest.split_once(']') else { continue };
+        if field != ".Index" {
+            continue;
+        }
+        let Ok(n) = v.parse::<u16>() else { continue };
+        let name = kv.get(&format!("presets[{i}].Name")).cloned().unwrap_or_default();
+        out.insert(n, name);
+    }
+    Ok(out.into_iter().collect())
+}
+
+async fn ptz_preset(http: &DeviceHttp, channel: i64, code: &str, n: u16) -> AppResult<()> {
+    cgi_set(http, &format!("/cgi-bin/ptz.cgi?action=start&channel={channel}&code={code}&arg1=0&arg2={n}&arg3=0")).await
+}
+
+pub async fn ptz_goto(http: &DeviceHttp, channel: i64, n: u16) -> AppResult<()> {
+    ptz_preset(http, channel, "GotoPreset", n).await
+}
+
+/// Saves the current position as preset `n`. ptz.cgi has no name argument.
+pub async fn ptz_set(http: &DeviceHttp, channel: i64, n: u16) -> AppResult<()> {
+    ptz_preset(http, channel, "SetPreset", n).await
+}
+
+pub async fn ptz_clear(http: &DeviceHttp, channel: i64, n: u16) -> AppResult<()> {
+    ptz_preset(http, channel, "ClearPreset", n).await
+}
+
+/// Current `(pan, tilt, zoom)`. Dahua spells the key `Postion`; `Position`
+/// is accepted too. `None` when the reply has no complete position.
+pub async fn ptz_position(http: &DeviceHttp, channel: i64) -> AppResult<Option<(f64, f64, f64)>> {
+    let kv = cgi(http, &format!("/cgi-bin/ptz.cgi?action=getStatus&channel={channel}")).await?;
+    let get = |i: usize| {
+        ["Postion", "Position"].iter().find_map(|name| kv.get(&format!("status.{name}[{i}]"))?.parse::<f64>().ok())
+    };
+    Ok(match (get(0), get(1), get(2)) {
+        (Some(p), Some(t), Some(z)) => Some((p, t, z)),
+        _ => None,
+    })
+}
+
+pub async fn ptz_move_absolute(http: &DeviceHttp, channel: i64, pan: f64, tilt: f64, zoom: f64) -> AppResult<()> {
+    cgi_set(
+        http,
+        &format!("/cgi-bin/ptz.cgi?action=moveAbsolutely&channel={channel}&arg1={pan}&arg2={tilt}&arg3={zoom}"),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -757,5 +890,160 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(identity(&http).await, Err(AppError::Unsupported(_))));
+    }
+
+    #[test]
+    fn ptz_code_maps_directions_and_speed() {
+        assert_eq!(ptz_code(0.0, 0.0, 0.0), None);
+        assert_eq!(ptz_code(0.01, -0.02, 0.0), None);
+        assert_eq!(ptz_code(0.1, 0.0, 0.0), Some(("Right", 1)));
+        assert_eq!(ptz_code(-0.5, 0.0, 0.0), Some(("Left", 4)));
+        assert_eq!(ptz_code(0.0, 1.0, 0.0), Some(("Up", 8)));
+        assert_eq!(ptz_code(0.0, -0.9, 0.0), Some(("Down", 8)));
+        assert_eq!(ptz_code(0.5, 0.5, 0.0), Some(("RightUp", 4)));
+        assert_eq!(ptz_code(-0.5, 0.6, 0.0), Some(("LeftUp", 5)));
+        assert_eq!(ptz_code(0.4, -0.4, 0.0), Some(("RightDown", 4)));
+        assert_eq!(ptz_code(-0.4, -0.4, 0.0), Some(("LeftDown", 4)));
+        // Only one axis above 0.3: not a diagonal.
+        assert_eq!(ptz_code(0.8, 0.2, 0.0), Some(("Right", 7)));
+        assert_eq!(ptz_code(0.0, 0.0, 0.5), Some(("ZoomTele", 4)));
+        assert_eq!(ptz_code(0.0, 0.0, -1.0), Some(("ZoomWide", 8)));
+    }
+
+    type PtzLog = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    async fn ptz_http(routes: Vec<(&'static str, u16, &'static str)>) -> (DeviceHttp, PtzLog) {
+        let (port, _, log) = testserver::start_recorded(routes, Some("Login to X")).await;
+        (DeviceHttp::new(&creds(port), std::time::Duration::from_secs(3)).unwrap(), log)
+    }
+
+    /// The movement range a real PTZ head reports (.125 channels 7 and 16).
+    const RANGE: &str = "caps.PtzMotionRange.HorizontalAngle[0]=0\r\ncaps.PtzMotionRange.HorizontalAngle[1]=360\r\n\
+                         caps.PtzMotionRange.VerticalAngle[0]=-15\r\ncaps.PtzMotionRange.VerticalAngle[1]=90\r\n";
+
+    /// Replies recorded on site, 19 Nov 2026 (shortened to the keys that
+    /// differ). A fixed camera behind an NVR answers with the NVR's PTZ
+    /// protocol defaults, pan and tilt included, but no movement range.
+    const SITE_PTZ: &str = "caps.Focus=true\r\ncaps.Name=DH-SD\r\ncaps.Pan=true\r\ncaps.PanSpeedMax=255\r\n\
+                            caps.Preset=true\r\ncaps.PtzMotionRange.HorizontalAngle[0]=0\r\n\
+                            caps.PtzMotionRange.HorizontalAngle[1]=360\r\ncaps.PtzMotionRange.VerticalAngle[0]=-15\r\n\
+                            caps.PtzMotionRange.VerticalAngle[1]=90\r\ncaps.Tile=true\r\ncaps.Zoom=true\r\n";
+    const SITE_FIXED_DEFAULTS: &str = "caps.Focus=false\r\ncaps.Name=DH-SD\r\ncaps.Pan=true\r\ncaps.PanSpeedMax=8\r\n\
+                                       caps.Preset=false\r\ncaps.Tile=true\r\ncaps.Zoom=true\r\n";
+    const SITE_FIXED_CLAIMS_PRESETS: &str = "caps.Focus=true\r\ncaps.Name=DH-SD\r\ncaps.Pan=true\r\n\
+                                             caps.PanSpeedMax=8\r\ncaps.Preset=true\r\ncaps.Tile=true\r\n\
+                                             caps.Tour=true\r\ncaps.Zoom=true\r\n";
+
+    #[tokio::test]
+    async fn caps_true_false_and_not_available() {
+        let p = "/cgi-bin/ptz.cgi?action=getCurrentProtocolCaps&channel=2";
+        let reply = |axes: &str, range: bool| format!("{axes}{}", if range { RANGE } else { "" });
+        let caps = |body: String| async move {
+            let body: &'static str = Box::leak(body.into_boxed_str());
+            let (http, _) = ptz_http(vec![(p, 200, body)]).await;
+            ptz_caps(&http, 2).await.unwrap()
+        };
+        let (http, log) = ptz_http(vec![(p, 200, SITE_PTZ)]).await;
+        assert!(ptz_caps(&http, 2).await.unwrap());
+        assert_eq!(log.lock().unwrap()[0], format!("GET {p}\n"));
+        // Pan or tilt (Dahua spells it Tile, newer firmware Tilt), with a movement range.
+        assert!(caps(reply("caps.Pan=false\r\ncaps.Tile=true\r\ncaps.Zoom=false\r\n", true)).await);
+        assert!(caps(reply("caps.Pan=true\r\ncaps.Tile=false\r\ncaps.Zoom=false\r\n", true)).await);
+        assert!(caps(reply("caps.Pan=false\r\ncaps.Tilt=true\r\ncaps.Zoom=false\r\n", true)).await);
+        // No movement range: a fixed camera behind an NVR, whatever else it claims.
+        assert!(!caps(reply("caps.Pan=true\r\ncaps.Tile=true\r\ncaps.Zoom=true\r\n", false)).await);
+        assert!(!caps(SITE_FIXED_DEFAULTS.to_string()).await);
+        assert!(!caps(SITE_FIXED_CLAIMS_PRESETS.to_string()).await);
+        // Zoom alone (a motorised lens) is not PTZ: the arrows would do nothing.
+        assert!(!caps(reply("caps.Pan=false\r\ncaps.Tile=false\r\ncaps.Zoom=true\r\n", true)).await);
+        assert!(!caps(reply("caps.Pan=false\r\ncaps.Tilt=false\r\ncaps.Zoom=false\r\n", true)).await);
+        let (http, _) = ptz_http(vec![(p, 200, "Error\r\nErrorID=0, Detail=Not supported\r\n")]).await;
+        assert!(!ptz_caps(&http, 2).await.unwrap());
+        for status in [400, 404, 501] {
+            let (http, _) = ptz_http(vec![(p, status, "Error")]).await;
+            assert!(!ptz_caps(&http, 2).await.unwrap(), "{status}");
+        }
+        let (http, _) = ptz_http(vec![(p, 500, "boom")]).await;
+        assert!(ptz_caps(&http, 2).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn start_and_stop_paths() {
+        let (http, log) = ptz_http(vec![("/cgi-bin/ptz.cgi*", 200, "OK\r\n")]).await;
+        ptz_start(&http, 3, "LeftUp", 5).await.unwrap();
+        ptz_start(&http, 3, "Right", 6).await.unwrap();
+        ptz_stop(&http, 3, "LeftUp").await.unwrap();
+        ptz_goto(&http, 3, 7).await.unwrap();
+        ptz_set(&http, 3, 8).await.unwrap();
+        ptz_clear(&http, 3, 9).await.unwrap();
+        let log = log.lock().unwrap().clone();
+        // Each request is logged twice: the digest challenge, then the signed retry.
+        let mut paths: Vec<&str> = log.iter().map(|l| l.lines().next().unwrap()).collect();
+        paths.dedup();
+        assert_eq!(
+            paths,
+            vec![
+                "GET /cgi-bin/ptz.cgi?action=start&channel=3&code=LeftUp&arg1=5&arg2=5&arg3=0",
+                "GET /cgi-bin/ptz.cgi?action=start&channel=3&code=Right&arg1=0&arg2=6&arg3=0",
+                "GET /cgi-bin/ptz.cgi?action=stop&channel=3&code=LeftUp&arg1=0&arg2=0&arg3=0",
+                "GET /cgi-bin/ptz.cgi?action=start&channel=3&code=GotoPreset&arg1=0&arg2=7&arg3=0",
+                "GET /cgi-bin/ptz.cgi?action=start&channel=3&code=SetPreset&arg1=0&arg2=8&arg3=0",
+                "GET /cgi-bin/ptz.cgi?action=start&channel=3&code=ClearPreset&arg1=0&arg2=9&arg3=0",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn presets_parse() {
+        let p = "/cgi-bin/ptz.cgi?action=getPresets&channel=1";
+        let body = "presets[0].Index=1\r\npresets[0].Name=Door\r\npresets[1].Index=12\r\npresets[1].Name=\r\npresets[2].Index=3\r\n";
+        let (http, log) = ptz_http(vec![(p, 200, body)]).await;
+        assert_eq!(
+            ptz_presets(&http, 1).await.unwrap(),
+            vec![(1, "Door".to_string()), (3, String::new()), (12, String::new())]
+        );
+        assert!(log.lock().unwrap()[0].starts_with(&format!("GET {p}")));
+        let (http, _) = ptz_http(vec![(p, 200, "")]).await;
+        assert!(ptz_presets(&http, 1).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn position_parses_postion_spelling() {
+        let p = "/cgi-bin/ptz.cgi?action=getStatus&channel=1";
+        let body = "status.Postion[0]=12.5\r\nstatus.Postion[1]=-3\r\nstatus.Postion[2]=1.0\r\n";
+        let (http, log) = ptz_http(vec![(p, 200, body)]).await;
+        assert_eq!(ptz_position(&http, 1).await.unwrap(), Some((12.5, -3.0, 1.0)));
+        assert!(log.lock().unwrap()[0].starts_with(&format!("GET {p}")));
+        let body = "status.Position[0]=1\r\nstatus.Position[1]=2\r\nstatus.Position[2]=3\r\n";
+        let (http, _) = ptz_http(vec![(p, 200, body)]).await;
+        assert_eq!(ptz_position(&http, 1).await.unwrap(), Some((1.0, 2.0, 3.0)));
+        let (http, _) = ptz_http(vec![(p, 200, "status.MoveStatus=Idle\r\n")]).await;
+        assert_eq!(ptz_position(&http, 1).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn move_absolute_path() {
+        let (http, log) = ptz_http(vec![("/cgi-bin/ptz.cgi*", 200, "OK\r\n")]).await;
+        ptz_move_absolute(&http, 2, 90.5, -10.0, 4.0).await.unwrap();
+        assert_eq!(
+            log.lock().unwrap()[0],
+            "GET /cgi-bin/ptz.cgi?action=moveAbsolutely&channel=2&arg1=90.5&arg2=-10&arg3=4\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn refused_login_is_device_auth() {
+        // Old firmware: HTTP 200 with an Invalid Authority body.
+        let body = "Error\r\nErrorID=0, Detail=Invalid Authority!\r\n";
+        let (http, _) = ptz_http(vec![("/cgi-bin/ptz.cgi*", 200, body)]).await;
+        assert!(matches!(ptz_start(&http, 1, "Up", 3).await, Err(AppError::DeviceAuth)));
+        assert!(matches!(ptz_caps(&http, 1).await, Err(AppError::DeviceAuth)));
+        assert!(matches!(ptz_presets(&http, 1).await, Err(AppError::DeviceAuth)));
+        assert!(matches!(ptz_position(&http, 1).await, Err(AppError::DeviceAuth)));
+        // Rejected password (401 after the digest challenge).
+        let (port, _, _) = testserver::start_recorded(vec![("/cgi-bin/ptz.cgi*", 200, "OK\r\n")], Some("reject")).await;
+        let http = DeviceHttp::new(&creds(port), std::time::Duration::from_secs(3)).unwrap();
+        assert!(matches!(ptz_start(&http, 1, "Up", 3).await, Err(AppError::DeviceAuth)));
+        assert!(matches!(ptz_caps(&http, 1).await, Err(AppError::DeviceAuth)));
     }
 }

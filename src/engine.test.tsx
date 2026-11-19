@@ -141,23 +141,29 @@ function makePlayer() {
 const frame = (w: number, h: number, pts: number) => ({ displayWidth: w, displayHeight: h, timestamp: pts, close: () => undefined });
 
 describe("worker player", () => {
+  // Decoded pictures are drawn when due (the pacer), on the next screen tick.
+  const show = (player: ReturnType<typeof makePlayer>["player"], f: unknown) => {
+    (player as unknown as { render: (f: unknown) => void }).render(f);
+    player.tick(performance.now() + 10_000);
+  };
+
   it("VID-11: draws at the tile's size, never above the picture's own size", () => {
     const { player, canvas, drawn } = makePlayer();
-    (player as unknown as { render: (f: unknown) => void }).render(frame(1920, 1080, 0));
+    show(player, frame(1920, 1080, 0));
     expect([canvas.width, canvas.height]).toEqual([1920, 1080]); // tile size not known yet
     player.setTarget(640, 480);
-    (player as unknown as { render: (f: unknown) => void }).render(frame(1920, 1080, 40_000));
+    show(player, frame(1920, 1080, 40_000));
     expect([canvas.width, canvas.height]).toEqual([640, 360]);
     expect(drawn.at(-1)).toEqual([0, 0, 640, 360]);
     player.setTarget(4000, 3000);
-    (player as unknown as { render: (f: unknown) => void }).render(frame(1920, 1080, 80_000));
+    show(player, frame(1920, 1080, 80_000));
     expect([canvas.width, canvas.height]).toEqual([1920, 1080]);
     player.close();
   });
 
   it("VID-04: reports the frame time of the picture shown, at most four times a second", () => {
     const { player, posted } = makePlayer();
-    const r = (player as unknown as { render: (f: unknown) => void }).render.bind(player);
+    const r = (f: unknown) => show(player, f);
     r(frame(640, 480, 1_000_000));
     r(frame(640, 480, 1_040_000)); // within 250 ms: not reported
     const frames = posted.filter((m) => m.type === "frame");
@@ -197,6 +203,24 @@ describe("VID-04 recorder playback position follows frame times", () => {
       h({ type: "frame", id: 1, pts: 25_000_000 }); // 20 s of recording later
     });
     expect(positions.at(-1)).toBe(start + 20_000);
+  });
+});
+
+// ---- D-04: a new camera starts stopped -----------------------------------------
+
+describe("D-04 switching camera does not keep the previous camera's playing state", () => {
+  it("reports idle and no position when it appears and when the camera changes", async () => {
+    invoke.mockImplementation(() => pending());
+    const states: string[] = [];
+    const positions: Array<number | null> = [];
+    const { rerender } = render(<RecorderPlayer channelId={1} profile="main" onState={(s) => states.push(s)} onPosition={(p) => positions.push(p)} />);
+    expect(states.at(-1)).toBe("idle");
+    expect(positions.at(-1)).toBeNull();
+    states.length = 0;
+    positions.length = 0;
+    rerender(<RecorderPlayer channelId={2} profile="main" onState={(s) => states.push(s)} onPosition={(p) => positions.push(p)} />);
+    expect(states.at(-1)).toBe("idle");
+    expect(positions.at(-1)).toBeNull();
   });
 });
 

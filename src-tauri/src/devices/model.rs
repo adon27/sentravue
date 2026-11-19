@@ -96,6 +96,9 @@ pub struct Channel {
     pub onvif_main_token: String,
     pub onvif_sub_token: String,
     pub ptz_capable: bool,
+    /// The user's own PTZ mark: `Some` overrides what detection finds,
+    /// `None` leaves the mark to detection.
+    pub ptz_manual: Option<bool>,
     pub codec: String,
     pub width: i64,
     pub height: i64,
@@ -125,6 +128,10 @@ pub struct ChannelInput {
     pub onvif_sub_token: String,
     #[serde(default)]
     pub ptz_capable: bool,
+    /// What a PTZ check found. `None`: not checked, so a sync keeps the
+    /// stored `ptz_capable` mark.
+    #[serde(default)]
+    pub ptz_detected: Option<bool>,
     #[serde(default)]
     pub codec: String,
     #[serde(default)]

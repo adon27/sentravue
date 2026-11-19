@@ -20,7 +20,9 @@ pub enum AppError {
     Conflict(String),
     #[error("authentication failed")]
     BadCredentials,
-    #[error("account locked until {0}")]
+    /// A locked account ("account locked until …") or a locked session
+    /// ("the session is locked"); the caller writes the whole message.
+    #[error("{0}")]
     Locked(String),
     /// The account must change its password before doing anything else.
     #[error("the password must be changed before continuing")]

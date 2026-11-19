@@ -236,7 +236,8 @@ pub mod testserver {
     }
 
     /// As [`start`], also counting requests. The realm `"reject"` refuses
-    /// every password.
+    /// every password. A route body starting `"@delay=<ms>;"` is sent that
+    /// many milliseconds late, without the prefix.
     pub async fn start_counted(
         routes: Vec<(&'static str, u16, &'static str)>,
         realm: Option<&'static str>,
@@ -325,6 +326,16 @@ pub mod testserver {
                         (*s, b.clone(), String::new())
                     } else {
                         (404, "Not Found".to_string(), String::new())
+                    };
+                    // A body starting "@delay=<ms>;" is answered that much later
+                    // (a slow device), without the prefix.
+                    let body = match body.strip_prefix("@delay=").and_then(|r| r.split_once(';')) {
+                        Some((ms, rest)) => {
+                            let ms = ms.parse::<u64>().unwrap_or(0);
+                            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                            rest.to_string()
+                        }
+                        None => body,
                     };
                     let resp = format!(
                         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}",

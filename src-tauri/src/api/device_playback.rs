@@ -110,6 +110,7 @@ pub async fn search_device_recordings(
     channel_id: i64,
     from: &str,
     to: &str,
+    background: bool,
 ) -> AppResult<DeviceRecordings> {
     let s = session(core, token)?;
     permit_channel(core, &s, p::PLAYBACK_VIEW, channel_id).await?;
@@ -123,7 +124,10 @@ pub async fn search_device_recordings(
     let key = format!("{device_id}@{}:{}", t.creds.host, t.creds.http_port);
     // One search at a time per recorder: picking 30 cameras of one recorder
     // must not open 30 logins and finders at once (recorders allow a few).
-    let _turn = search_turn(&key).acquire_owned().await;
+    // The operator's own search goes before background (calendar) ones.
+    let asked = std::time::Instant::now();
+    let _turn = search_turn(&key).acquire(background).await;
+    let waited = asked.elapsed();
     // Checked after waiting our turn, so searches queued behind one that was
     // refused stop too. A recorder that rejected the password is not signed
     // in to again from here (recorders lock the account after a few).
@@ -178,6 +182,16 @@ pub async fn search_device_recordings(
         spans.sort_by_key(|s| (s.start, s.end));
         spans.dedup_by(|a, b| a.start == b.start && a.end == b.end && a.kind == b.kind);
     }
+    // How long playback had to wait, and where: in our queue or at the recorder.
+    tracing::info!(
+        device_id,
+        channel_id,
+        background,
+        queued_ms = waited.as_millis() as u64,
+        recorder_ms = (asked.elapsed() - waited).as_millis() as u64,
+        files = spans.len(),
+        "recorder search"
+    );
     Ok(DeviceRecordings {
         channel_id,
         clock_skew_secs: skew,
@@ -214,16 +228,74 @@ fn noting_refusal<T>(key: &str, updated_at: &str, r: AppResult<T>) -> AppResult<
     r
 }
 
-/// The per-recorder search queue (one search at a time).
-fn search_turn(key: &str) -> std::sync::Arc<tokio::sync::Semaphore> {
-    static TURNS: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Semaphore>>>> =
+/// The per-recorder search queue: one search at a time, and a search the
+/// operator asked for (the timeline) goes before background ones (the
+/// calendar's day marks), which would otherwise hold it up for many seconds.
+pub(crate) struct SearchTurn {
+    sem: std::sync::Arc<tokio::sync::Semaphore>,
+    /// Operator searches waiting for (or about to take) the turn.
+    waiting: std::sync::atomic::AtomicUsize,
+    /// Wakes background searches once no operator search is waiting.
+    clear: tokio::sync::Notify,
+}
+
+impl SearchTurn {
+    fn new() -> Self {
+        SearchTurn {
+            sem: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            waiting: std::sync::atomic::AtomicUsize::new(0),
+            clear: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// Waits for this recorder's turn. Background searches let any waiting
+    /// operator search go first.
+    pub(crate) async fn acquire(&self, background: bool) -> tokio::sync::OwnedSemaphorePermit {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !background {
+            /// Counts this search as waiting until it has the turn, or is
+            /// abandoned (a dropped future must not hold background searches forever).
+            struct Waiting<'a>(&'a SearchTurn);
+            impl Drop for Waiting<'_> {
+                fn drop(&mut self) {
+                    if self.0.waiting.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                        self.0.clear.notify_waiters();
+                    }
+                }
+            }
+            self.waiting.fetch_add(1, SeqCst);
+            let counted = Waiting(self);
+            let permit = self.sem.clone().acquire_owned().await.expect("never closed");
+            drop(counted);
+            return permit;
+        }
+        loop {
+            let cleared = self.clear.notified();
+            tokio::pin!(cleared);
+            cleared.as_mut().enable();
+            if self.waiting.load(SeqCst) == 0 {
+                let permit = self.sem.clone().acquire_owned().await.expect("never closed");
+                if self.waiting.load(SeqCst) == 0 {
+                    return permit;
+                }
+                // An operator search arrived while this one waited: let it go first.
+                drop(permit);
+                continue;
+            }
+            cleared.await;
+        }
+    }
+}
+
+fn search_turn(key: &str) -> std::sync::Arc<SearchTurn> {
+    static TURNS: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<SearchTurn>>>> =
         std::sync::Mutex::new(None);
     TURNS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(Default::default)
         .entry(key.to_string())
-        .or_insert_with(|| std::sync::Arc::new(tokio::sync::Semaphore::new(1)))
+        .or_insert_with(|| std::sync::Arc::new(SearchTurn::new()))
         .clone()
 }
 
@@ -356,6 +428,55 @@ mod tests {
     const SLOW_CLOCK: &str = r#"<Time xmlns="http://www.hikvision.com/ver20/XMLSchema"><timeMode>manual</timeMode><localTime>2000-01-01T00:00:00+05:30</localTime><timeZone>CST-5:30:00</timeZone></Time>"#;
 
     #[tokio::test]
+    async fn operator_search_goes_before_queued_calendar_searches() {
+        use std::sync::{Arc, Mutex};
+        let turn = Arc::new(super::SearchTurn::new());
+        let order = Arc::new(Mutex::new(Vec::new()));
+        // A search is running.
+        let running = turn.acquire(false).await;
+        // Three calendar searches queue up, then the operator's.
+        let mut tasks = Vec::new();
+        for (name, background) in [("cal1", true), ("cal2", true), ("cal3", true), ("operator", false)] {
+            let (turn, order) = (turn.clone(), order.clone());
+            tasks.push(tokio::spawn(async move {
+                let _p = turn.acquire(background).await;
+                order.lock().unwrap().push(name);
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }));
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        drop(running);
+        for t in tasks {
+            t.await.unwrap();
+        }
+        let order = order.lock().unwrap().clone();
+        assert_eq!(order.first(), Some(&"operator"), "order was {order:?}");
+        assert_eq!(order.len(), 4, "every calendar search still runs");
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_operator_search_does_not_block_calendar_searches() {
+        let turn = std::sync::Arc::new(super::SearchTurn::new());
+        let running = turn.acquire(false).await;
+        // An operator search starts waiting, then is abandoned.
+        let abandoned = tokio::time::timeout(std::time::Duration::from_millis(30), turn.acquire(false)).await;
+        assert!(abandoned.is_err());
+        drop(running);
+        let cal = tokio::time::timeout(std::time::Duration::from_millis(500), turn.acquire(true)).await;
+        assert!(cal.is_ok(), "the calendar search must still get its turn");
+    }
+
+    #[tokio::test]
+    async fn one_search_at_a_time_per_recorder() {
+        let turn = std::sync::Arc::new(super::SearchTurn::new());
+        let first = turn.acquire(true).await;
+        let second = tokio::time::timeout(std::time::Duration::from_millis(50), turn.acquire(false)).await;
+        assert!(second.is_err(), "a second search must wait");
+        drop(first);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(500), turn.acquire(false)).await.is_ok());
+    }
+
+    #[tokio::test]
     async fn search_shifts_times_by_the_recorder_clock_skew() {
         let f = fixture().await;
         let result = r#"<CMSearchResult xmlns="http://www.hikvision.com/ver20/XMLSchema"><responseStatusStrg>OK</responseStatusStrg><matchList>
@@ -369,7 +490,7 @@ mod tests {
         let ch = hik_channel(&f, port).await;
         let now = chrono::Local::now().naive_local();
         let (from, to) = (now - chrono::Duration::hours(1), now);
-        let r = search_device_recordings(&f.core, &f.admin.token, ch, &fmt(from), &fmt(to)).await.unwrap();
+        let r = search_device_recordings(&f.core, &f.admin.token, ch, &fmt(from), &fmt(to), false).await.unwrap();
         assert!(r.skew_known);
         assert!(r.clock_skew_secs < -3600 * 24 * 365, "the test recorder runs in 2000");
         // The recorder was asked about its own (year 2000) time ...

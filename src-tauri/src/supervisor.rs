@@ -50,6 +50,9 @@ pub const CHANNEL_IMPORT_RETRY: Duration = Duration::from_secs(10 * 60);
 /// camera behind them, so a slot that loses (or gets) its camera is marked
 /// without a manual "Re-read channels". One read-only request.
 pub const CAMERA_STATE_REFRESH: Duration = Duration::from_secs(15 * 60);
+/// A background PTZ check that did not finish (the recorder stopped
+/// answering part-way) is tried again no sooner than this.
+pub const PTZ_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
 /// What the supervisor remembers about one device between passes.
 #[derive(Debug, Clone, Default)]
@@ -294,7 +297,7 @@ async fn apply(core: &Arc<Core>, device: &Device, outcome: &Outcome) -> AppResul
     {
         let (core, id) = (core.clone(), device.id);
         tokio::spawn(async move {
-            let _ = crate::api::devices::import_from_device(&core, id).await;
+            let _ = crate::api::devices::import_from_device(&core, id, false).await;
         });
     }
     Ok(())
@@ -336,8 +339,9 @@ pub async fn pass(core: &Arc<Core>, states: &mut States) -> AppResult<usize> {
     for d in due {
         let (core, limiter) = (core.clone(), limiter.clone());
         let presence_due = camera_presence_due(&core, states.get(&d.id), &d, now);
+        let ptz_due = ptz_check_due(&d, now);
         tasks.spawn(async move {
-            let _permit = limiter.acquire_owned().await;
+            let permit = limiter.acquire_owned().await;
             let signed_in_before = last_signed_in(&d);
             let outcome = check(&core, &d).await;
             if let Err(e) = apply(&core, &d, &outcome).await {
@@ -353,6 +357,13 @@ pub async fn pass(core: &Arc<Core>, states: &mut States) -> AppResult<usize> {
             } else {
                 None
             };
+            // The PTZ scan waits for the import lock and can take a while:
+            // free the slot first, so other devices' health checks go on.
+            drop(permit);
+            // After the camera marks: channels with no camera are not asked.
+            if ptz_due && signed_in_now && outcome.status == "online" {
+                background_ptz_check(&core, &d).await;
+            }
             (d, outcome, presence)
         });
     }
@@ -422,6 +433,81 @@ pub async fn refresh_camera_presence(core: &Core, d: &Device) -> AppResult<()> {
     crate::api::devices::read_camera_presence(core, d.id).await
 }
 
+/// What the background PTZ check remembers about one device (process
+/// lifetime, shared by every pass, keyed like [`signed_in_key`]).
+#[derive(Debug, Default, Clone)]
+struct PtzMemo {
+    /// The device's `updated_at` when it refused the login for the PTZ
+    /// check: not asked again until its settings change (a new password).
+    refused_for: Option<String>,
+    /// Earliest next try after a check that did not finish.
+    retry_at: Option<Instant>,
+    /// The check finished (`ptz_checked_at` is set): never again.
+    done: bool,
+}
+
+static PTZ_MEMO: std::sync::Mutex<Option<HashMap<String, PtzMemo>>> = std::sync::Mutex::new(None);
+
+fn ptz_memo<T>(d: &Device, f: impl FnOnce(&mut PtzMemo) -> T) -> T {
+    let mut map = PTZ_MEMO.lock().unwrap_or_else(|e| e.into_inner());
+    f(map.get_or_insert_with(HashMap::new).entry(signed_in_key(d)).or_default())
+}
+
+/// Notes that `d` (as stored now) refused the login for a PTZ check, from a
+/// manual read or the background check alike: the background check does
+/// not ask again until the device's settings change (`updated_at`).
+pub(crate) fn note_ptz_refused(d: &Device) {
+    ptz_memo(d, |m| m.refused_for = Some(d.updated_at.clone()));
+}
+
+/// True when a Dahua device with channels should have its one-time PTZ
+/// check (not done yet, not refused since its last settings change, and
+/// not within [`PTZ_RETRY_AFTER`] of a check that did not finish).
+fn ptz_check_due(d: &Device, now: Instant) -> bool {
+    if d.driver != "dahua" || d.channel_count == 0 {
+        return false;
+    }
+    ptz_memo(d, |m| {
+        !m.done && m.refused_for.as_deref() != Some(d.updated_at.as_str()) && m.retry_at.is_none_or(|t| t <= now)
+    })
+}
+
+/// The one-time PTZ check of a device that just signed in successfully
+/// ([`crate::api::devices::detect_ptz`]), serialised with channel imports.
+/// A finished check (`ptz_checked_at` set) is never repeated; a refused
+/// login is not tried again until the device settings change; a check that
+/// did not finish (or a device kind that is not checked) waits
+/// [`PTZ_RETRY_AFTER`].
+async fn background_ptz_check(core: &Core, d: &Device) {
+    let _serial = core.import_lock.lock().await;
+    // Another pass (or a manual read) may have done it meanwhile.
+    if !ptz_check_due(d, Instant::now()) {
+        return;
+    }
+    let result = match repo::ptz_checked_at(&core.db, d.id).await {
+        Ok(Some(_)) => {
+            ptz_memo(d, |m| m.done = true);
+            return;
+        }
+        Ok(None) => match repo::credentials(&core.db, d.id).await {
+            Ok(creds) => crate::api::devices::detect_ptz(core, d.id, &creds).await,
+            Err(e) => Err(e),
+        },
+        Err(e) => Err(e),
+    };
+    let now = Instant::now();
+    ptz_memo(d, |m| match result {
+        Ok(Some(scan)) if scan.complete => m.done = true,
+        // `detect_ptz` noted it ([`note_ptz_refused`]).
+        Ok(Some(scan)) if scan.refused => {}
+        Ok(_) => m.retry_at = Some(now + PTZ_RETRY_AFTER),
+        Err(e) => {
+            tracing::warn!(device_id = d.id, error = %e, "background PTZ check failed");
+            m.retry_at = Some(now + PTZ_RETRY_AFTER);
+        }
+    });
+}
+
 /// An online device with no channels imports them again, at most every
 /// [`CHANNEL_IMPORT_RETRY`]. `apply` imports on the change to online; this
 /// covers a device that was already stored as online when the application
@@ -441,7 +527,7 @@ fn retry_channel_import(core: &Arc<Core>, d: &Device, state: &mut DeviceState, n
             tracing::info!(device_id = d.id, host = %d.host, "online without channels; importing channels");
             let (core, id) = (core.clone(), d.id);
             tokio::spawn(async move {
-                let _ = crate::api::devices::import_from_device(&core, id).await;
+                let _ = crate::api::devices::import_from_device(&core, id, false).await;
             });
         }
     }
@@ -871,5 +957,224 @@ mod tests {
         assert_eq!(channels.len(), 1, "channels imported once the device came online");
         let events = core.events.list(&Default::default(), None).await.unwrap();
         assert!(events.iter().any(|e| e.kind == kind::DEVICE_ONLINE));
+    }
+
+    const TIME_ROUTE: (&str, u16, &str) =
+        ("/cgi-bin/global.cgi?action=getCurrentTime", 200, "result=2026-11-19 12:00:00\r\n");
+    const PTZ_YES: &str =
+        "caps.Pan=true\r\ncaps.Tilt=true\r\ncaps.Zoom=true\r\ncaps.PtzMotionRange.HorizontalAngle[1]=360\r\n";
+
+    /// A Dahua NVR with two channels on the test server at `port`.
+    async fn ptz_nvr(core: &Core, port: u16) -> Device {
+        let mut input = dahua(port);
+        input.name = "NVR PTZ".into();
+        input.kind = "nvr".into();
+        let d = repo::create_device(&core.db, input).await.unwrap();
+        for n in 1..=2 {
+            repo::create_channel(
+                &core.db,
+                d.id,
+                crate::devices::model::ChannelInput {
+                    channel_number: n,
+                    name: format!("Cam {n}"),
+                    enabled: true,
+                    main_stream_url: format!("rtsp://127.0.0.1:554/cam/realmonitor?channel={n}&subtype=0"),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        repo::get_device(&core.db, d.id).await.unwrap()
+    }
+
+    fn ptz_requests(log: &std::sync::Mutex<Vec<String>>) -> usize {
+        log.lock().unwrap().iter().filter(|r| r.contains("ptz.cgi")).count()
+    }
+
+    /// Makes the device due for its health check at the next pass.
+    fn due_now(states: &mut States, id: i64) {
+        states.get_mut(&id).unwrap().next_due = Some(Instant::now());
+    }
+
+    #[tokio::test]
+    async fn background_check_runs_once_for_unchecked_dahua_nvr() {
+        let (core, _dir) = core().await;
+        let (port, _, log) =
+            testserver::start_recorded(vec![TIME_ROUTE, ("/cgi-bin/ptz.cgi*", 200, PTZ_YES)], Some("Login to X")).await;
+        let d = ptz_nvr(&core, port).await;
+        let mut states = States::new();
+        pass(&core, &mut states).await.unwrap();
+        assert_eq!(repo::get_device(&core.db, d.id).await.unwrap().status, "online");
+        let asked = ptz_requests(&log);
+        assert!(asked >= 2, "both channels asked: {:?}", log.lock().unwrap());
+        let marks: Vec<bool> =
+            repo::list_channels(&core.db, Some(d.id)).await.unwrap().iter().map(|c| c.ptz_capable).collect();
+        assert_eq!(marks, [true, true]);
+        assert!(repo::ptz_checked_at(&core.db, d.id).await.unwrap().is_some());
+
+        // Next health checks: no PTZ request again.
+        for _ in 0..2 {
+            due_now(&mut states, d.id);
+            pass(&core, &mut states).await.unwrap();
+        }
+        assert_eq!(ptz_requests(&log), asked);
+    }
+
+    #[tokio::test]
+    async fn refused_password_stops_ptz_check_until_settings_change() {
+        let (core, _dir) = core().await;
+        let (port, _, log) = testserver::start_recorded(
+            vec![TIME_ROUTE, ("/cgi-bin/ptz.cgi*", 200, "Error\r\nErrorID=0, Detail=Invalid Authority!\r\n")],
+            Some("Login to X"),
+        )
+        .await;
+        let d = ptz_nvr(&core, port).await;
+        let mut states = States::new();
+        pass(&core, &mut states).await.unwrap();
+        assert_eq!(repo::get_device(&core.db, d.id).await.unwrap().status, "online", "the health check is fine");
+        let asked = ptz_requests(&log);
+        assert!(asked >= 1, "{:?}", log.lock().unwrap());
+        assert!(!log.lock().unwrap().iter().any(|r| r.contains("channel=2")), "the refusal stops the check");
+        assert_eq!(repo::ptz_checked_at(&core.db, d.id).await.unwrap(), None);
+
+        // Not again, however long it waits: even with any retry time passed.
+        for _ in 0..2 {
+            due_now(&mut states, d.id);
+            ptz_memo(&d, |m| m.retry_at = Some(Instant::now()));
+            pass(&core, &mut states).await.unwrap();
+        }
+        assert_eq!(ptz_requests(&log), asked, "a refused password is never sent again for this");
+
+        // New settings (a corrected password): asked once more.
+        sqlx::query("UPDATE devices SET updated_at = '2099-01-01T00:00:00Z' WHERE id = ?")
+            .bind(d.id)
+            .execute(&core.db)
+            .await
+            .unwrap();
+        due_now(&mut states, d.id);
+        pass(&core, &mut states).await.unwrap();
+        assert!(ptz_requests(&log) > asked);
+    }
+
+    /// Answers the clock and drops every PTZ request, as a recorder that
+    /// stops answering mid-check does. Counts the PTZ requests.
+    async fn clock_then_silence() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let ptz = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = ptz.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                let counter = counter.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    if req.contains("ptz.cgi") {
+                        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        return; // dropped without a reply
+                    }
+                    let (status, body) = if req.contains("getCurrentTime") { (200, TIME_ROUTE.2) } else { (404, "") };
+                    let resp = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (port, ptz)
+    }
+
+    #[tokio::test]
+    async fn timeout_retries_after_an_hour_not_every_pass() {
+        let (core, _dir) = core().await;
+        let (port, ptz) = clock_then_silence().await;
+        let d = ptz_nvr(&core, port).await;
+        let asked = || ptz.load(std::sync::atomic::Ordering::SeqCst);
+        let mut states = States::new();
+        pass(&core, &mut states).await.unwrap();
+        assert_eq!(repo::get_device(&core.db, d.id).await.unwrap().status, "online");
+        assert_eq!(asked(), 1, "the check stops at the first unanswered request");
+        assert_eq!(repo::ptz_checked_at(&core.db, d.id).await.unwrap(), None);
+        let retry_at = ptz_memo(&d, |m| m.retry_at).expect("a retry time");
+        assert!(retry_at >= Instant::now() + PTZ_RETRY_AFTER - Duration::from_secs(60));
+
+        for _ in 0..2 {
+            due_now(&mut states, d.id);
+            pass(&core, &mut states).await.unwrap();
+        }
+        assert_eq!(asked(), 1, "not every pass");
+
+        // An hour later: tried again.
+        ptz_memo(&d, |m| m.retry_at = Some(Instant::now()));
+        due_now(&mut states, d.id);
+        pass(&core, &mut states).await.unwrap();
+        assert!(asked() > 1);
+    }
+
+    #[tokio::test]
+    async fn checked_device_is_not_checked_again() {
+        let (core, _dir) = core().await;
+        let (port, _, log) =
+            testserver::start_recorded(vec![TIME_ROUTE, ("/cgi-bin/ptz.cgi*", 200, PTZ_YES)], Some("Login to X")).await;
+        let d = ptz_nvr(&core, port).await;
+        repo::set_ptz_detected(&core.db, d.id, &std::collections::BTreeMap::from([(1, true)]), true).await.unwrap();
+        // Fresh supervisor memory each time, as after a restart.
+        for _ in 0..2 {
+            pass(&core, &mut States::new()).await.unwrap();
+        }
+        assert_eq!(repo::get_device(&core.db, d.id).await.unwrap().status, "online");
+        assert_eq!(ptz_requests(&log), 0, "{:?}", log.lock().unwrap());
+    }
+
+    fn device_with(driver: &str, channel_count: i64) -> Device {
+        let s = String::new;
+        Device {
+            id: 990_001,
+            name: "NVR".into(),
+            kind: "nvr".into(),
+            driver: driver.into(),
+            manufacturer: s(),
+            model: s(),
+            firmware: s(),
+            serial_number: s(),
+            host: "192.0.2.99".into(),
+            http_port: 80,
+            rtsp_port: 554,
+            use_https: false,
+            username: "viewer".into(),
+            has_password: true,
+            rtsp_transport: "tcp".into(),
+            group_id: None,
+            enabled: true,
+            status: "online".into(),
+            status_detail: s(),
+            last_seen_at: None,
+            notes: s(),
+            channel_count,
+            clock_skew_secs: None,
+            clock_checked_at: None,
+            created_at: s(),
+            updated_at: "2026-11-19T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn ptz_check_is_due_only_for_dahua_devices_with_channels() {
+        let mut d = device_with("dahua", 4);
+        let now = Instant::now();
+        assert!(ptz_check_due(&d, now));
+        ptz_memo(&d, |m| m.retry_at = Some(now + Duration::from_secs(1)));
+        assert!(!ptz_check_due(&d, now));
+        assert!(ptz_check_due(&d, now + Duration::from_secs(1)));
+        d.channel_count = 0;
+        assert!(!ptz_check_due(&d, now + Duration::from_secs(1)));
+        d.channel_count = 4;
+        d.driver = "hikvision".into();
+        assert!(!ptz_check_due(&d, now + Duration::from_secs(1)));
     }
 }

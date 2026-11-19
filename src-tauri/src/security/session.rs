@@ -209,7 +209,7 @@ impl SessionManager {
             s.locked = true;
         }
         if s.locked {
-            return Err(AppError::Locked("session is locked".into()));
+            return Err(AppError::Locked("the session is locked".into()));
         }
         // SEC-06: the forced password change is enforced here, not only in
         // the window: every command waits until it is done.
@@ -375,7 +375,10 @@ mod tests {
         let info = m.create(new("Viewer", &[]));
         assert!(m.authenticate(&info.token).is_ok());
         std::thread::sleep(Duration::from_millis(40));
-        assert!(matches!(m.authenticate(&info.token), Err(AppError::Locked(_))));
+        let locked = m.authenticate(&info.token);
+        assert!(matches!(locked, Err(AppError::Locked(_))));
+        // The message says what happened (it once read "account locked until session is locked").
+        assert_eq!(locked.unwrap_err().to_string(), "the session is locked");
         // Stays locked until explicitly unlocked.
         assert!(matches!(m.authenticate(&info.token), Err(AppError::Locked(_))));
         m.unlock(&info.token).unwrap();

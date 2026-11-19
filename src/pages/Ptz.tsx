@@ -2,23 +2,45 @@
 
 import { ArrowDown, ArrowDownLeft, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUp, ArrowUpLeft, ArrowUpRight, Move, Plus, Square, Trash2, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, errorMessage, type Preset, type PtzCapabilities } from "../services/api";
+import { api, errorMessage, isApiError, type Preset, type PtzCapabilities } from "../services/api";
 import { attempt, useApp } from "../services/store";
 import { usePageActive, usePolling } from "../hooks";
 import { VideoTile } from "../modules/video/VideoTile";
 import { Button, Card, Confirm, cx, EmptyState, Field, IconButton, Input, Notice, PageHeader, Select, Spinner } from "../components/ui";
 
-function HoldButton({ label, onStart, onStop, children, className }: { label: string; onStart: () => void; onStop: () => void; children: ReactNode; className?: string }) {
+/** How often a held move is sent again; the camera stops itself after 3 s. */
+const RENEW_MS = 1000;
+
+/** `endRenewal` stops repeating the move for this press (the recorder refused the password). */
+function HoldButton({ label, onStart, onStop, children, className }: { label: string; onStart: (renewal: boolean, endRenewal: () => void) => void; onStop: () => void; children: ReactNode; className?: string }) {
   const held = useRef(false);
+  const renewal = useRef<number | null>(null);
+  const press = useRef(0);
+  const onStopRef = useRef(onStop);
+  onStopRef.current = onStop;
+  const clearRenewal = () => {
+    if (renewal.current !== null) window.clearInterval(renewal.current);
+    renewal.current = null;
+  };
   const start = () => {
     if (held.current) return;
     held.current = true;
-    onStart();
+    const thisPress = ++press.current;
+    // Only while this press is the one held: a late answer must not end the next press.
+    const endRenewal = () => {
+      if (press.current === thisPress) clearRenewal();
+    };
+    onStart(false, endRenewal);
+    // The camera stops by itself a few seconds after the last move, so a held
+    // button repeats the move every second. The move sent is the one pressed.
+    clearRenewal();
+    renewal.current = window.setInterval(() => onStart(true, endRenewal), RENEW_MS);
   };
   const stop = () => {
     if (!held.current) return;
     held.current = false;
-    onStop();
+    clearRenewal();
+    onStopRef.current();
   };
   // Stop even if the pointer is released outside the button, the touch is
   // cancelled or the window loses focus: a camera must never keep moving unattended.
@@ -119,16 +141,66 @@ export function PtzPage({ paused }: { paused: boolean }) {
 
   const camera = cameras.find((c) => c.id === channelId) ?? null;
   const pendingMove = useRef<Promise<unknown>>(Promise.resolve());
-  const move = (pan: number, tilt: number, zoom: number) => {
+  /** The camera the last move went to; the stop must go to the same one. */
+  const movedChannel = useRef<number | null>(null);
+  const moveErrorShown = useRef(false);
+  /** This press's move was refused for the password; its stop's same refusal is not shown again. */
+  const moveAuthRefused = useRef(false);
+  const moveInFlight = useRef(false);
+  const move = (pan: number, tilt: number, zoom: number, renewal = false, endRenewal?: () => void) => {
     if (channelId === null) return;
+    // A renewal is skipped while a move is still on its way (a slow recorder):
+    // the stop then waits behind at most one move. The press itself always sends.
+    if (renewal && moveInFlight.current) return;
+    moveInFlight.current = true;
     setTour(null);
-    pendingMove.current = api.ptzMove(channelId, pan * speed, tilt * speed, zoom * speed).catch((e) => toast("error", errorMessage(e)));
+    movedChannel.current = channelId;
+    // Chained, so a slow move can never land after the stop; a failure is
+    // reported once per press, not on every renewal.
+    pendingMove.current = pendingMove.current
+      .then(() => api.ptzMove(channelId, pan * speed, tilt * speed, zoom * speed))
+      .catch((e) => {
+        // A refused password: repeating the move would only add failed logins
+        // (recorders lock the account), so this press stops renewing.
+        if (isApiError(e) && e.code === "device_auth") {
+          endRenewal?.();
+          moveAuthRefused.current = true;
+        }
+        if (moveErrorShown.current) return;
+        moveErrorShown.current = true;
+        toast("error", errorMessage(e));
+      })
+      .finally(() => {
+        moveInFlight.current = false;
+      });
   };
-  const stop = () => {
-    if (channelId === null) return;
-    const id = channelId;
+  /** `quietAuth`: a password refusal was already shown for this press. */
+  const stopChannel = (id: number, quietAuth = false) => {
     // Wait for the move to reach the camera first (FE-03).
-    void pendingMove.current.finally(() => api.ptzStop(id).catch((e) => toast("error", errorMessage(e))));
+    void pendingMove.current.finally(() =>
+      api.ptzStop(id).catch((e) => {
+        if (quietAuth && isApiError(e) && e.code === "device_auth") return;
+        toast("error", errorMessage(e));
+      }),
+    );
+  };
+  /** Letting go of a held button: stops the camera that was moving. */
+  const stop = () => {
+    moveErrorShown.current = false;
+    const id = movedChannel.current ?? channelId;
+    // Read when the stop is sent, after the move it waits for has answered.
+    void pendingMove.current.finally(() => {
+      const quiet = moveAuthRefused.current;
+      moveAuthRefused.current = false;
+      if (id !== null) stopChannel(id, quiet);
+    });
+  };
+  /** The Stop button: the selected camera, and the last-moved one if different. */
+  const stopAll = () => {
+    moveErrorShown.current = false;
+    if (channelId !== null) stopChannel(channelId);
+    const moved = movedChannel.current;
+    if (moved !== null && moved !== channelId) stopChannel(moved);
   };
 
   if (tree.loading && !tree.data) return <Spinner label="Loading cameras" />;
@@ -183,22 +255,22 @@ export function PtzPage({ paused }: { paused: boolean }) {
                 <Card title="Movement">
                   <div className="flex flex-col items-center gap-3 p-3">
                     <div className="grid grid-cols-3 gap-1.5">
-                      <HoldButton label="Up left" onStart={() => move(-1, 1, 0)} onStop={stop}><ArrowUpLeft size={18} /></HoldButton>
-                      <HoldButton label="Up" onStart={() => move(0, 1, 0)} onStop={stop}><ArrowUp size={18} /></HoldButton>
-                      <HoldButton label="Up right" onStart={() => move(1, 1, 0)} onStop={stop}><ArrowUpRight size={18} /></HoldButton>
-                      <HoldButton label="Left" onStart={() => move(-1, 0, 0)} onStop={stop}><ArrowLeft size={18} /></HoldButton>
-                      <button type="button" title="Stop" aria-label="Stop" onClick={stop} className="flex h-11 w-11 items-center justify-center rounded-md border border-crit/50 text-crit hover:bg-crit/10">
+                      <HoldButton label="Up left" onStart={(r, end) => move(-1, 1, 0, r, end)} onStop={stop}><ArrowUpLeft size={18} /></HoldButton>
+                      <HoldButton label="Up" onStart={(r, end) => move(0, 1, 0, r, end)} onStop={stop}><ArrowUp size={18} /></HoldButton>
+                      <HoldButton label="Up right" onStart={(r, end) => move(1, 1, 0, r, end)} onStop={stop}><ArrowUpRight size={18} /></HoldButton>
+                      <HoldButton label="Left" onStart={(r, end) => move(-1, 0, 0, r, end)} onStop={stop}><ArrowLeft size={18} /></HoldButton>
+                      <button type="button" title="Stop" aria-label="Stop" onClick={stopAll} className="flex h-11 w-11 items-center justify-center rounded-md border border-crit/50 text-crit hover:bg-crit/10">
                         <Square size={16} />
                       </button>
-                      <HoldButton label="Right" onStart={() => move(1, 0, 0)} onStop={stop}><ArrowRight size={18} /></HoldButton>
-                      <HoldButton label="Down left" onStart={() => move(-1, -1, 0)} onStop={stop}><ArrowDownLeft size={18} /></HoldButton>
-                      <HoldButton label="Down" onStart={() => move(0, -1, 0)} onStop={stop}><ArrowDown size={18} /></HoldButton>
-                      <HoldButton label="Down right" onStart={() => move(1, -1, 0)} onStop={stop}><ArrowDownRight size={18} /></HoldButton>
+                      <HoldButton label="Right" onStart={(r, end) => move(1, 0, 0, r, end)} onStop={stop}><ArrowRight size={18} /></HoldButton>
+                      <HoldButton label="Down left" onStart={(r, end) => move(-1, -1, 0, r, end)} onStop={stop}><ArrowDownLeft size={18} /></HoldButton>
+                      <HoldButton label="Down" onStart={(r, end) => move(0, -1, 0, r, end)} onStop={stop}><ArrowDown size={18} /></HoldButton>
+                      <HoldButton label="Down right" onStart={(r, end) => move(1, -1, 0, r, end)} onStop={stop}><ArrowDownRight size={18} /></HoldButton>
                     </div>
                     {caps.zoom && (
                       <div className="flex gap-1.5">
-                        <HoldButton label="Zoom out" onStart={() => move(0, 0, -1)} onStop={stop} className="w-[70px]"><ZoomOut size={18} /></HoldButton>
-                        <HoldButton label="Zoom in" onStart={() => move(0, 0, 1)} onStop={stop} className="w-[70px]"><ZoomIn size={18} /></HoldButton>
+                        <HoldButton label="Zoom out" onStart={(r, end) => move(0, 0, -1, r, end)} onStop={stop} className="w-[70px]"><ZoomOut size={18} /></HoldButton>
+                        <HoldButton label="Zoom in" onStart={(r, end) => move(0, 0, 1, r, end)} onStop={stop} className="w-[70px]"><ZoomIn size={18} /></HoldButton>
                       </div>
                     )}
                     {/* The backend offers zoom and presets for every PTZ camera

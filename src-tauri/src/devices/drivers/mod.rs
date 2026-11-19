@@ -116,6 +116,145 @@ pub async fn search_recordings(
     Ok(spans)
 }
 
+/// Time allowed for one PTZ command; a camera that does not answer
+/// quickly is not worth holding the operator's joystick for.
+const PTZ_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(crate) fn ptz_unavailable(driver: &str) -> AppError {
+    match driver {
+        "hikvision" => AppError::Unsupported("PTZ through Hikvision recorders is not available yet".into()),
+        other => AppError::Unsupported(format!("PTZ is not available for '{other}' devices")),
+    }
+}
+
+pub async fn ptz_caps(creds: &DeviceCredentials, channel: i64) -> AppResult<bool> {
+    match creds.driver.as_str() {
+        "dahua" => dahua::ptz_caps(&http::DeviceHttp::new(creds, PTZ_TIMEOUT)?, channel).await,
+        other => Err(ptz_unavailable(other)),
+    }
+}
+
+/// True when the device answered with an HTTP error status (the driver words
+/// it "HTTP <status> from device: ..." for reads and "device refused the
+/// change (HTTP <status>...)" for commands), as opposed to not being reached
+/// (`Timeout`, "could not connect", "HTTP error: <transport>") or refusing
+/// the login (`DeviceAuth`).
+pub(crate) fn answered_with_status(e: &AppError) -> bool {
+    let status_follows = |r: &str| r.starts_with(|c: char| c.is_ascii_digit());
+    matches!(e, AppError::Device(m)
+        if m.strip_prefix("HTTP ").is_some_and(status_follows)
+            || m.strip_prefix("device refused the change (HTTP ").is_some_and(status_follows))
+}
+
+/// What a PTZ check of a recorder's channels found.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PtzScan {
+    /// Channel number -> has a PTZ head, for each channel that was asked.
+    pub marks: std::collections::BTreeMap<i64, bool>,
+    /// Every channel with a camera was checked.
+    pub complete: bool,
+    /// The device refused the login; nothing more was asked.
+    pub refused: bool,
+}
+
+/// Asks each channel (`number`, `has_camera`) whether it has a PTZ head, one
+/// after another. Channels with no camera get no request. A refused login
+/// stops the scan (`refused`). A device that cannot be reached (time-out,
+/// connection or transport error) stops it too, so it is not asked again and
+/// again; marks so far are kept and the scan is not `complete`. A device that
+/// answered with an HTTP error status counts as "answered, not PTZ" for that
+/// channel and the scan goes on.
+pub async fn ptz_scan(creds: &DeviceCredentials, channels: &[(i64, bool)]) -> PtzScan {
+    let mut scan = PtzScan::default();
+    for &(number, has_camera) in channels {
+        if !has_camera {
+            continue;
+        }
+        match ptz_caps(creds, number).await {
+            Ok(ptz) => {
+                scan.marks.insert(number, ptz);
+            }
+            Err(AppError::DeviceAuth) => {
+                scan.refused = true;
+                return scan;
+            }
+            Err(e) if answered_with_status(&e) => {
+                scan.marks.insert(number, false);
+            }
+            Err(e) => {
+                tracing::info!(channel = number, error = %e, "PTZ check stopped; marks so far kept");
+                return scan;
+            }
+        }
+    }
+    scan.complete = true;
+    scan
+}
+
+pub async fn ptz_start(creds: &DeviceCredentials, channel: i64, code: &str, speed: u8) -> AppResult<()> {
+    match creds.driver.as_str() {
+        "dahua" => dahua::ptz_start(&http::DeviceHttp::new(creds, PTZ_TIMEOUT)?, channel, code, speed).await,
+        other => Err(ptz_unavailable(other)),
+    }
+}
+
+pub async fn ptz_stop(creds: &DeviceCredentials, channel: i64, code: &str) -> AppResult<()> {
+    match creds.driver.as_str() {
+        "dahua" => dahua::ptz_stop(&http::DeviceHttp::new(creds, PTZ_TIMEOUT)?, channel, code).await,
+        other => Err(ptz_unavailable(other)),
+    }
+}
+
+pub async fn ptz_presets(creds: &DeviceCredentials, channel: i64) -> AppResult<Vec<(u16, String)>> {
+    match creds.driver.as_str() {
+        "dahua" => dahua::ptz_presets(&http::DeviceHttp::new(creds, PTZ_TIMEOUT)?, channel).await,
+        other => Err(ptz_unavailable(other)),
+    }
+}
+
+pub async fn ptz_goto(creds: &DeviceCredentials, channel: i64, n: u16) -> AppResult<()> {
+    match creds.driver.as_str() {
+        "dahua" => dahua::ptz_goto(&http::DeviceHttp::new(creds, PTZ_TIMEOUT)?, channel, n).await,
+        other => Err(ptz_unavailable(other)),
+    }
+}
+
+pub async fn ptz_set(creds: &DeviceCredentials, channel: i64, n: u16) -> AppResult<()> {
+    match creds.driver.as_str() {
+        "dahua" => dahua::ptz_set(&http::DeviceHttp::new(creds, PTZ_TIMEOUT)?, channel, n).await,
+        other => Err(ptz_unavailable(other)),
+    }
+}
+
+pub async fn ptz_clear(creds: &DeviceCredentials, channel: i64, n: u16) -> AppResult<()> {
+    match creds.driver.as_str() {
+        "dahua" => dahua::ptz_clear(&http::DeviceHttp::new(creds, PTZ_TIMEOUT)?, channel, n).await,
+        other => Err(ptz_unavailable(other)),
+    }
+}
+
+pub async fn ptz_position(creds: &DeviceCredentials, channel: i64) -> AppResult<Option<(f64, f64, f64)>> {
+    match creds.driver.as_str() {
+        "dahua" => dahua::ptz_position(&http::DeviceHttp::new(creds, PTZ_TIMEOUT)?, channel).await,
+        other => Err(ptz_unavailable(other)),
+    }
+}
+
+pub async fn ptz_move_absolute(
+    creds: &DeviceCredentials,
+    channel: i64,
+    pan: f64,
+    tilt: f64,
+    zoom: f64,
+) -> AppResult<()> {
+    match creds.driver.as_str() {
+        "dahua" => {
+            dahua::ptz_move_absolute(&http::DeviceHttp::new(creds, PTZ_TIMEOUT)?, channel, pan, tilt, zoom).await
+        }
+        other => Err(ptz_unavailable(other)),
+    }
+}
+
 /// Health of one disk as the recorder reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -351,6 +490,18 @@ mod tests {
         // Hikvision .227 on 16 Nov: 13:45 when the PC read about 17:32.
         assert_eq!(skew_secs(t("2026-11-16 13:45:00"), t("2026-11-16 17:32:00")), -(3 * 3600 + 47 * 60));
         assert_eq!(skew_secs(t("2026-11-16 18:16:51"), t("2026-11-16 18:14:28")), 143);
+    }
+
+    #[test]
+    fn answered_with_status_tells_answers_from_unreached_and_refused() {
+        let dev = |m: &str| AppError::Device(m.into());
+        assert!(answered_with_status(&dev("HTTP 500 from device: boom")));
+        assert!(answered_with_status(&dev("device refused the change (HTTP 500): Error")));
+        assert!(answered_with_status(&dev("device refused the change (HTTP 200): Error")));
+        assert!(!answered_with_status(&dev("HTTP error: connection closed before message completed")));
+        assert!(!answered_with_status(&dev("could not connect to 127.0.0.1:1")));
+        assert!(!answered_with_status(&AppError::DeviceAuth));
+        assert!(!answered_with_status(&AppError::Timeout("device".into())));
     }
 
     #[test]

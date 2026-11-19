@@ -261,6 +261,11 @@ async fn update_channel(core: Ctx<'_>, token: String, id: i64, input: ChannelInp
 }
 
 #[tauri::command]
+async fn set_channel_ptz(core: Ctx<'_>, token: String, channel_id: i64, value: Option<bool>) -> AppResult<Channel> {
+    devices::set_channel_ptz(&core, &token, channel_id, value).await
+}
+
+#[tauri::command]
 async fn delete_channel(core: Ctx<'_>, token: String, id: i64) -> AppResult<()> {
     devices::delete_channel(&core, &token, id).await
 }
@@ -342,8 +347,17 @@ async fn search_device_recordings(
     channel_id: i64,
     from: String,
     to: String,
+    background: Option<bool>,
 ) -> AppResult<crate::api::device_playback::DeviceRecordings> {
-    crate::api::device_playback::search_device_recordings(&core, &token, channel_id, &from, &to).await
+    crate::api::device_playback::search_device_recordings(
+        &core,
+        &token,
+        channel_id,
+        &from,
+        &to,
+        background.unwrap_or(false),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -499,6 +513,23 @@ async fn ptz_set_preset(core: Ctx<'_>, token: String, channel_id: i64, name: Str
 #[tauri::command]
 async fn ptz_remove_preset(core: Ctx<'_>, token: String, channel_id: i64, preset_token: String) -> AppResult<()> {
     ptz::remove_preset(&core, &token, channel_id, &preset_token).await
+}
+
+#[tauri::command]
+async fn ptz_position(core: Ctx<'_>, token: String, channel_id: i64) -> AppResult<Option<[f64; 3]>> {
+    ptz::position(&core, &token, channel_id).await
+}
+
+#[tauri::command]
+async fn ptz_move_absolute(
+    core: Ctx<'_>,
+    token: String,
+    channel_id: i64,
+    pan: f64,
+    tilt: f64,
+    zoom: f64,
+) -> AppResult<()> {
+    ptz::move_absolute(&core, &token, channel_id, pan, tilt, zoom).await
 }
 
 // ---- events --------------------------------------------------------------------
@@ -690,6 +721,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         list_channels,
         create_channel,
         update_channel,
+        set_channel_ptz,
         rename_channel,
         delete_channel,
         generate_channels,
@@ -731,6 +763,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         ptz_goto_preset,
         ptz_set_preset,
         ptz_remove_preset,
+        ptz_position,
+        ptz_move_absolute,
         list_events,
         event_counts,
         acknowledge_event,

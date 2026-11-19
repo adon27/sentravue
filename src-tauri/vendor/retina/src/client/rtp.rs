@@ -94,6 +94,11 @@ pub struct InorderParser {
 
     /// CUL VMS patch: one early sequence-number restart was followed.
     early_resync_done: bool,
+
+    /// CUL VMS patch: a packet of the stream's own payload type was taken.
+    /// After that, packets of another payload type are skipped even with the
+    /// stream's ssrc (see `rtp_validate`).
+    seen_own_payload_type: bool,
 }
 
 fn note_stale_live555_data_if_tcp(
@@ -141,6 +146,7 @@ impl InorderParser {
             seen_unknown_rtcp_session: false,
             seen_other_stream: false,
             early_resync_done: false,
+            seen_own_payload_type: false,
         }
     }
 
@@ -189,6 +195,26 @@ impl InorderParser {
                     header.ssrc(),
                     header.payload_type(),
                     self.ssrc.map(|s| s.ssrc),
+                    self.payload_type,
+                );
+                self.seen_other_stream = true;
+            }
+            return Ok(None);
+        }
+
+        // CUL VMS patch: Hikvision DVR playback (.227, DS-7A08HQHI-K1, 19 Nov
+        // 2026) interleaves private data (payload type 112) on the video's
+        // channel with the video's own ssrc but its own sequence numbers
+        // (1, 2, 3, …). Taken as video, each one looked like a large loss and
+        // ended the session, so playback reconnected forever. Once the
+        // stream's own payload type has been seen, a packet of another payload
+        // type is not this stream's: skip it. A camera that never sends its
+        // declared payload type is handled exactly as before.
+        if self.seen_own_payload_type && header.payload_type() != self.payload_type {
+            if !self.seen_other_stream {
+                log::info!(
+                    "skipping RTP packets of payload type {} (expecting {}) with the stream's ssrc on stream {stream_id}'s channel; won't log further ones",
+                    header.payload_type(),
                     self.payload_type,
                 );
                 self.seen_other_stream = true;
@@ -299,6 +325,9 @@ impl InorderParser {
             next: sequence_number.wrapping_add(1),
         });
         self.seen_rtp_packets += 1;
+        if header.payload_type() == self.payload_type {
+            self.seen_own_payload_type = true;
+        }
         Ok(Some((timestamp, loss)))
     }
 
@@ -697,6 +726,78 @@ mod tests {
         assert!(!push_rtp(&mut parser, &mut timeline, 23162, 8, 0x111).unwrap());
         assert!(push_rtp(&mut parser, &mut timeline, 2, 96, 0x110).unwrap());
         assert!(push_rtp(&mut parser, &mut timeline, 3, 96, 0x112).is_err());
+    }
+
+    /// Like `push_rtp`, on an interleaved TCP stream (as recorder playback is).
+    fn push_rtp_tcp(parser: &mut InorderParser, timeline: &mut Timeline, seq: u16, payload_type: u8) -> Result<bool, Error> {
+        let pkt = crate::rtp::build_raw_rtp(seq, 3000, payload_type, 0x0000_1234, true, *b"pkt").unwrap();
+        let (header, _) = PacketHeader::validate(&pkt[..]).unwrap();
+        let tcp = StreamContext(crate::StreamContextInner::Tcp(crate::TcpStreamContext { rtp_channel_id: 0 }));
+        parser
+            .rtp(&SessionOptions::default(), &tcp, None, &ConnectionContext::dummy(), &PacketContext::dummy(), timeline, 0, &header)
+            .map(|packet| packet.is_some())
+    }
+
+    /// CUL VMS patch. Hikvision DVR .227 (DS-7A08HQHI-K1) playback, as logged on
+    /// site (19 Nov 2026): H.265 video (pt 96) numbered 1, 2, 3, … with single
+    /// private-data packets (pt 112, same ssrc) numbered 1, 2, 3, … in between.
+    /// Before the patch the second private packet ended the session.
+    #[test]
+    fn hikvision_private_data_packets_are_skipped() {
+        let mut timeline = Timeline::new(None, 90_000, None).unwrap();
+        let mut parser = InorderParser::new(None, None, 96, UnknownRtcpSsrcPolicy::Default);
+        let private_after: [(u16, u16); 6] = [(1, 1), (10, 2), (34, 3), (44, 4), (100, 5), (160, 6)];
+        let mut video = 1u16;
+        for (until, private) in private_after {
+            while video <= until {
+                assert!(push_rtp_tcp(&mut parser, &mut timeline, video, 96).unwrap(), "video packet {video}");
+                video += 1;
+            }
+            assert!(!push_rtp_tcp(&mut parser, &mut timeline, private, 112).expect("private packet must not end the session"), "private packet {private} skipped");
+        }
+        for v in video..video + 100 {
+            assert!(push_rtp_tcp(&mut parser, &mut timeline, v, 96).unwrap(), "video packet {v}");
+        }
+    }
+
+    /// CUL VMS patch: before any packet of the declared payload type, other
+    /// payload types are handled exactly as in the published crate (skipped
+    /// by `is_other_stream`, without ending the session).
+    #[test]
+    fn other_payload_types_before_any_video_are_handled_as_before() {
+        let mut timeline = Timeline::new(None, 90_000, None).unwrap();
+        let mut parser = InorderParser::new(None, None, 96, UnknownRtcpSsrcPolicy::Default);
+        for seq in 1..=20 {
+            assert!(!push_rtp_tcp(&mut parser, &mut timeline, seq, 97).unwrap(), "seq {seq}");
+        }
+        // Video then starts normally.
+        for seq in 100..=120 {
+            assert!(push_rtp_tcp(&mut parser, &mut timeline, seq, 96).unwrap(), "video {seq}");
+        }
+    }
+
+    /// CUL VMS patch: .228 sent one packet numbered 1 and then carried on from
+    /// an unrelated number; that single early restart is still followed.
+    #[test]
+    fn hikvision_single_early_restart_is_still_followed() {
+        let mut timeline = Timeline::new(None, 90_000, None).unwrap();
+        let mut parser = InorderParser::new(None, None, 96, UnknownRtcpSsrcPolicy::Default);
+        assert!(push_rtp_tcp(&mut parser, &mut timeline, 1, 96).unwrap());
+        for seq in 40_000..40_100 {
+            assert!(push_rtp_tcp(&mut parser, &mut timeline, seq, 96).unwrap(), "seq {seq}");
+        }
+    }
+
+    /// CUL VMS patch: a packet of the stream's own payload type far out of
+    /// sequence (stale or corrupt data) is still an error.
+    #[test]
+    fn an_own_payload_type_packet_out_of_sequence_is_still_an_error() {
+        let mut timeline = Timeline::new(None, 90_000, None).unwrap();
+        let mut parser = InorderParser::new(None, None, 96, UnknownRtcpSsrcPolicy::Default);
+        for seq in 1..=200 {
+            assert!(push_rtp_tcp(&mut parser, &mut timeline, seq, 96).unwrap());
+        }
+        assert!(push_rtp_tcp(&mut parser, &mut timeline, 5, 96).is_err());
     }
 
     /// CUL VMS patch. Hikvision playback: the PLAY response's RTP-Info names

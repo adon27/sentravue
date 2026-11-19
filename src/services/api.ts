@@ -186,6 +186,8 @@ export interface Channel {
   onvif_main_token: string;
   onvif_sub_token: string;
   ptz_capable: boolean;
+  /** The user's own PTZ mark; null = left to detection. */
+  ptz_manual: boolean | null;
   codec: string;
   width: number;
   height: number;
@@ -874,6 +876,8 @@ export const api = {
   listChannels: (deviceId: number | null) => call<Channel[]>("list_channels", { deviceId }),
   createChannel: (deviceId: number, input: ChannelInput) => call<Channel>("create_channel", { deviceId, input }),
   updateChannel: (id: number, input: ChannelInput) => call<Channel>("update_channel", { id, input }),
+  /** Sets the PTZ choice by hand: true = has PTZ, false = none, null = automatic. */
+  setChannelPtz: (channelId: number, value: boolean | null) => call<Channel>("set_channel_ptz", { channelId, value }),
   /** Renames a camera, on its recorder too where possible. */
   renameChannel: (id: number, name: string) => call<{ channel: Channel; on_device: boolean; device_message: string }>("rename_channel", { id, name }),
   deleteChannel: (id: number) => call<void>("delete_channel", { id }),
@@ -893,7 +897,9 @@ export const api = {
   moveChannels: (ids: number[], groupId: number | null) => call<number>("move_channels", { ids, groupId }),
   /** Empty ids = every enabled Dahua and Hikvision device. */
   /** Recordings stored on the recorder (NVR / DVR), up to 7 days. Times are local "YYYY-MM-DDThh:mm:ss". */
-  searchDeviceRecordings: (channelId: number, from: string, to: string) => call<DeviceRecordings>("search_device_recordings", { channelId, from, to }),
+  /** `background` (the calendar's day marks) lets the operator's own searches on the same recorder go first. */
+  searchDeviceRecordings: (channelId: number, from: string, to: string, background = false) =>
+    call<DeviceRecordings>("search_device_recordings", { channelId, from, to, background }),
   /** `speed` is asked of the recorder (RTSP Scale): 0.25, 0.5, 1, 2, 4 or 8. A recorder may ignore it. */
   openDevicePlayback: (channelId: number, profile: StreamProfile, start: string, end?: string, speed = 1) =>
     call<DevicePlaybackTicket>("open_device_playback", { request: { channel_id: channelId, profile, start, end, speed } }),
@@ -929,6 +935,11 @@ export const api = {
   ptzSetPreset: (channelId: number, name: string) => call<string>("ptz_set_preset", { channelId, name }),
   ptzRemovePreset: (channelId: number, presetToken: string) =>
     call<void>("ptz_remove_preset", { channelId, presetToken }),
+  /** Current [pan, tilt, zoom] (Dahua channels); null when not reported or over ONVIF. */
+  ptzPosition: (channelId: number) => call<[number, number, number] | null>("ptz_position", { channelId }),
+  /** Moves to an absolute position in the camera's own units (Dahua channels only). */
+  ptzMoveAbsolute: (channelId: number, pan: number, tilt: number, zoom: number) =>
+    call<void>("ptz_move_absolute", { channelId, pan, tilt, zoom }),
 
   listEvents: (filter: EventFilter) => call<VmsEvent[]>("list_events", { filter }),
   eventCounts: () => call<EventCounts>("event_counts"),

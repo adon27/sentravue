@@ -217,11 +217,11 @@ pub async fn confirm_password(db: &Db, user_id: i64, pw: &str) -> AppResult<()> 
     let Some((hash, active, locked_until)) = row else { return Err(AppError::BadCredentials) };
     let t = now();
     if let Some(until) = locked_until.filter(|u| u.as_str() > t.as_str()) {
-        return Err(AppError::Locked(until));
+        return Err(AppError::Locked(format!("account locked until {until}")));
     }
     if !verify_blocking(pw.to_string(), hash).await? {
         if let Some(until) = record_failed_attempt(db, user_id).await? {
-            return Err(AppError::Locked(until));
+            return Err(AppError::Locked(format!("account locked until {until}")));
         }
         return Err(AppError::BadCredentials);
     }
@@ -265,7 +265,7 @@ pub async fn authenticate(db: &Db, username: &str, pw: &str) -> AppResult<NewSes
     let t = now();
     if let Some(until) = &row.locked_until {
         if until.as_str() > t.as_str() {
-            return Err(AppError::Locked(until.clone()));
+            return Err(AppError::Locked(format!("account locked until {until}")));
         }
     }
 

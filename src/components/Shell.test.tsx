@@ -172,3 +172,24 @@ describe("H.265 decoder warning", () => {
     expect(shouldWarn(cap({}))).toBe(true);
   });
 });
+
+// ---- D-07: a page is not loaded behind the required password change ----------
+
+describe("D-07 required password change", () => {
+  it("does not load the page until the password is changed, then loads it", async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const calls = () => vi.mocked(invoke).mock.calls.filter((c) => c[0] === "camera_tree").length;
+    vi.mocked(invoke).mockClear();
+    useApp.setState({ page: "live", session: { ...session(["live.view"]), must_change_password: true } });
+    await act(async () => {
+      render(<Shell locked={false} />);
+    });
+    // Behind the dialog the backend refuses everything; asking would only
+    // leave the page in an error state that is never retried.
+    expect(calls()).toBe(0);
+    await act(async () => {
+      useApp.setState((s) => ({ session: s.session ? { ...s.session, must_change_password: false } : s.session }));
+    });
+    expect(calls()).toBeGreaterThan(0);
+  });
+});
