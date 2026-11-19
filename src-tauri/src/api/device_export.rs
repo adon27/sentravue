@@ -175,13 +175,16 @@ pub fn clip_name(camera: &str, recorder: &str, start: NaiveDateTime, end: NaiveD
     format!("{name}_{}-{}.mp4", start.format("%Y%m%d_%H%M%S"), end.format("%H%M%S"))
 }
 
+/// A clip path in `dir` that overwrites nothing: neither the clip nor its
+/// `.json` report may exist yet, so both keep the same name ("-2" etc.).
 fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    let free = |p: &PathBuf| !p.exists() && !p.with_extension("json").exists();
     let first = dir.join(name);
-    if !first.exists() {
+    if free(&first) {
         return first;
     }
-    let stem = name.trim_end_matches(".mp4");
-    (2..10_000).map(|n| dir.join(format!("{stem}-{n}.mp4"))).find(|p| !p.exists()).unwrap_or(first)
+    let stem = Path::new(name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    (2..10_000).map(|n| dir.join(format!("{stem}-{n}.mp4"))).find(free).unwrap_or(first)
 }
 
 /// Finds breaks in the video by its timestamps (C7). Frames are normally
@@ -788,8 +791,15 @@ async fn write_report(
         "note": note,
         "software": concat!("CUL VMS ", env!("CARGO_PKG_VERSION")),
     });
+    // Never replaces an existing file (it may be another export's report).
     let report_path = path.with_extension("json");
-    tokio::fs::write(&report_path, serde_json::to_vec_pretty(&report).unwrap_or_default())
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&report_path)
+        .await
+        .map_err(|e| format!("cannot write the report: {e}"))?;
+    tokio::io::AsyncWriteExt::write_all(&mut file, &serde_json::to_vec_pretty(&report).unwrap_or_default())
         .await
         .map_err(|e| format!("cannot write the report: {e}"))?;
     core.exports.update(id, |j| {
@@ -1292,6 +1302,17 @@ mod tests {
         std::fs::write(dir.path().join("a.mp4"), b"x").unwrap();
         assert_eq!(unique_path(dir.path(), "a.mp4"), dir.path().join("a-2.mp4"));
         assert_eq!(unique_path(dir.path(), "b.mp4"), dir.path().join("b.mp4"));
+    }
+
+    #[test]
+    fn an_existing_report_is_never_overwritten() {
+        // Saving as config.mp4 next to an unrelated config.json must not
+        // replace config.json with the clip's report.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.json"), b"keep").unwrap();
+        assert_eq!(unique_path(dir.path(), "config.mp4"), dir.path().join("config-2.mp4"));
+        // An upper-case extension from the Save as dialog keeps its stem.
+        assert_eq!(unique_path(dir.path(), "config.MP4"), dir.path().join("config-2.mp4"));
     }
 
     #[tokio::test]
