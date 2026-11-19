@@ -1,5 +1,7 @@
 //! Persistence for devices, channels and groups.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::db::{now, Db};
@@ -424,6 +426,10 @@ pub async fn create_channel(db: &Db, device_id: i64, mut input: ChannelInput) ->
     }
 }
 
+/// Edits a channel. `ptz_capable` is written only for channels with no
+/// manual PTZ choice on devices other than Dahua: on a Dahua device PTZ
+/// belongs to the check and the manual choice, and the camera dialog's
+/// value may be older than a check that finished while it was open.
 pub async fn update_channel(db: &Db, id: i64, mut input: ChannelInput) -> AppResult<Channel> {
     input.validate()?;
     get_channel(db, id).await?;
@@ -432,7 +438,10 @@ pub async fn update_channel(db: &Db, id: i64, mut input: ChannelInput) -> AppRes
     }
     let res = sqlx::query(
         "UPDATE channels SET channel_number = ?, name = ?, enabled = ?, main_stream_url = ?, \
-         sub_stream_url = ?, onvif_main_token = ?, onvif_sub_token = ?, ptz_capable = ?, codec = ?, \
+         sub_stream_url = ?, onvif_main_token = ?, onvif_sub_token = ?, \
+         ptz_capable = CASE WHEN ptz_manual IS NOT NULL \
+           OR (SELECT driver FROM devices WHERE devices.id = channels.device_id) = 'dahua' \
+           THEN ptz_capable ELSE ? END, codec = ?, \
          width = ?, height = ?, group_id = CASE WHEN ? THEN ? ELSE group_id END, updated_at = ? WHERE id = ?",
     )
     .bind(input.channel_number)
@@ -559,14 +568,16 @@ pub async fn sync_channels(db: &Db, device_id: i64, found: Vec<ChannelInput>) ->
             Some(id) => {
                 sqlx::query(
                     "UPDATE channels SET main_stream_url = ?, sub_stream_url = ?, onvif_main_token = ?, \
-                     onvif_sub_token = ?, ptz_capable = ?, codec = ?, width = ?, height = ?, updated_at = ? \
-                     WHERE id = ?",
+                     onvif_sub_token = ?, \
+                     ptz_capable = CASE WHEN ? IS NULL OR ptz_manual IS NOT NULL THEN ptz_capable ELSE ? END, \
+                     codec = ?, width = ?, height = ?, updated_at = ? WHERE id = ?",
                 )
                 .bind(&ch.main_stream_url)
                 .bind(&ch.sub_stream_url)
                 .bind(&ch.onvif_main_token)
                 .bind(&ch.onvif_sub_token)
-                .bind(ch.ptz_capable)
+                .bind(ch.ptz_detected)
+                .bind(ch.ptz_detected)
                 .bind(&ch.codec)
                 .bind(ch.width)
                 .bind(ch.height)
@@ -589,7 +600,7 @@ pub async fn sync_channels(db: &Db, device_id: i64, found: Vec<ChannelInput>) ->
                 .bind(&ch.sub_stream_url)
                 .bind(&ch.onvif_main_token)
                 .bind(&ch.onvif_sub_token)
-                .bind(ch.ptz_capable)
+                .bind(ch.ptz_detected.unwrap_or(false))
                 .bind(&ch.codec)
                 .bind(ch.width)
                 .bind(ch.height)
@@ -603,6 +614,59 @@ pub async fn sync_channels(db: &Db, device_id: i64, found: Vec<ChannelInput>) ->
     }
     tx.commit().await?;
     Ok(result)
+}
+
+/// When the device's PTZ check last finished (`None`: never, or only partly).
+pub async fn ptz_checked_at(db: &Db, device_id: i64) -> AppResult<Option<String>> {
+    Ok(sqlx::query_scalar("SELECT ptz_checked_at FROM devices WHERE id = ?").bind(device_id).fetch_one(db).await?)
+}
+
+/// Stores what a PTZ check found, per channel number. A channel the user
+/// marked by hand keeps its mark; channels not in `marks` are untouched.
+/// `complete` says every channel was checked: only then is the device's
+/// `ptz_checked_at` set, so a partial check never counts as done.
+pub async fn set_ptz_detected(db: &Db, device_id: i64, marks: &BTreeMap<i64, bool>, complete: bool) -> AppResult<()> {
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    for (&channel_number, &ptz) in marks {
+        sqlx::query(
+            "UPDATE channels SET ptz_capable = ?, updated_at = ? \
+             WHERE device_id = ? AND channel_number = ? AND ptz_manual IS NULL AND ptz_capable <> ?",
+        )
+        .bind(ptz)
+        .bind(now())
+        .bind(device_id)
+        .bind(channel_number)
+        .bind(ptz)
+        .execute(&mut *tx)
+        .await?;
+    }
+    if complete {
+        sqlx::query("UPDATE devices SET ptz_checked_at = ? WHERE id = ?")
+            .bind(now())
+            .bind(device_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Marks a channel PTZ or not by hand (`None`: back to detection, the stored
+/// mark stays until the next check). `Some` also sets `ptz_capable` now.
+pub async fn set_channel_ptz_manual(db: &Db, channel_id: i64, value: Option<bool>) -> AppResult<Channel> {
+    let res = sqlx::query(
+        "UPDATE channels SET ptz_manual = ?, ptz_capable = COALESCE(?, ptz_capable), updated_at = ? WHERE id = ?",
+    )
+    .bind(value)
+    .bind(value)
+    .bind(now())
+    .bind(channel_id)
+    .execute(db)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::not_found("channel"));
+    }
+    get_channel(db, channel_id).await
 }
 
 pub async fn set_channel_status(db: &Db, id: i64, status: &str) -> AppResult<Option<String>> {
@@ -1182,5 +1246,134 @@ mod tests {
             devices: vec![],
         };
         assert!(import_config(&db, cfg).await.is_err());
+    }
+
+    async fn ptz_of(db: &Db, device_id: i64, n: i64) -> bool {
+        sqlx::query_scalar("SELECT ptz_capable FROM channels WHERE device_id = ? AND channel_number = ?")
+            .bind(device_id)
+            .bind(n)
+            .fetch_one(db)
+            .await
+            .unwrap()
+    }
+
+    async fn checked_at(db: &Db, device_id: i64) -> Option<String> {
+        sqlx::query_scalar("SELECT ptz_checked_at FROM devices WHERE id = ?")
+            .bind(device_id)
+            .fetch_one(db)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn sync_keeps_ptz_mark_when_not_checked() {
+        let db = db().await;
+        let d = create_device(&db, device("NVR P1", "192.0.2.50")).await.unwrap();
+        sync_channels(&db, d.id, vec![channel(1)]).await.unwrap();
+        set_ptz_detected(&db, d.id, &BTreeMap::from([(1, true)]), true).await.unwrap();
+        assert!(ptz_of(&db, d.id, 1).await);
+        // A re-sync that did not check PTZ (ptz_detected None) keeps the mark.
+        sync_channels(&db, d.id, vec![channel(1)]).await.unwrap();
+        assert!(ptz_of(&db, d.id, 1).await);
+    }
+
+    #[tokio::test]
+    async fn sync_sets_ptz_mark_when_detected() {
+        let db = db().await;
+        let d = create_device(&db, device("NVR P2", "192.0.2.51")).await.unwrap();
+        let yes = ChannelInput { ptz_detected: Some(true), ..channel(1) };
+        let no = ChannelInput { ptz_detected: Some(false), ..channel(2) };
+        sync_channels(&db, d.id, vec![yes, no]).await.unwrap();
+        assert!(ptz_of(&db, d.id, 1).await);
+        assert!(!ptz_of(&db, d.id, 2).await);
+        let flip = ChannelInput { ptz_detected: Some(false), ..channel(1) };
+        sync_channels(&db, d.id, vec![flip]).await.unwrap();
+        assert!(!ptz_of(&db, d.id, 1).await);
+    }
+
+    #[tokio::test]
+    async fn manual_mark_survives_detection_and_import() {
+        let db = db().await;
+        let d = create_device(&db, device("NVR P3", "192.0.2.52")).await.unwrap();
+        sync_channels(&db, d.id, vec![channel(1), channel(2)]).await.unwrap();
+        let all = list_channels(&db, Some(d.id)).await.unwrap();
+        let ch1 = all.iter().find(|c| c.channel_number == 1).unwrap();
+        let ch2 = all.iter().find(|c| c.channel_number == 2).unwrap();
+        assert_eq!(ch1.ptz_manual, None);
+        let on = set_channel_ptz_manual(&db, ch1.id, Some(true)).await.unwrap();
+        assert_eq!(on.ptz_manual, Some(true));
+        assert!(on.ptz_capable);
+        let off = set_channel_ptz_manual(&db, ch2.id, Some(false)).await.unwrap();
+        assert_eq!(off.ptz_manual, Some(false));
+        assert!(!off.ptz_capable);
+
+        // Detection and a sync both say the opposite; the manual marks win.
+        set_ptz_detected(&db, d.id, &BTreeMap::from([(1, false), (2, true)]), true).await.unwrap();
+        let opposite = vec![
+            ChannelInput { ptz_detected: Some(false), ..channel(1) },
+            ChannelInput { ptz_detected: Some(true), ..channel(2) },
+        ];
+        sync_channels(&db, d.id, opposite).await.unwrap();
+        assert!(ptz_of(&db, d.id, 1).await);
+        assert!(!ptz_of(&db, d.id, 2).await);
+
+        // Clearing the override hands the mark back to detection.
+        let cleared = set_channel_ptz_manual(&db, ch1.id, None).await.unwrap();
+        assert_eq!(cleared.ptz_manual, None);
+        set_ptz_detected(&db, d.id, &BTreeMap::from([(1, false)]), true).await.unwrap();
+        assert!(!ptz_of(&db, d.id, 1).await);
+    }
+
+    #[tokio::test]
+    async fn update_channel_keeps_manual_ptz_mark() {
+        let db = db().await;
+        let d = create_device(&db, device("NVR P5", "192.0.2.54")).await.unwrap();
+        let a = create_channel(&db, d.id, channel(1)).await.unwrap();
+        let b = create_channel(&db, d.id, channel(2)).await.unwrap();
+        set_channel_ptz_manual(&db, a.id, Some(true)).await.unwrap();
+        // An edit that omits ptz_capable (false) leaves the manual mark alone.
+        let edited = update_channel(&db, a.id, ChannelInput { name: "Renamed".into(), ..channel(1) }).await.unwrap();
+        assert_eq!(edited.name, "Renamed");
+        assert!(edited.ptz_capable);
+        assert_eq!(edited.ptz_manual, Some(true));
+        // Without a manual mark the edit still sets it.
+        let plain = update_channel(&db, b.id, ChannelInput { ptz_capable: true, ..channel(2) }).await.unwrap();
+        assert!(plain.ptz_capable);
+        // Clearing the override leaves the stored mark as it was.
+        let cleared = set_channel_ptz_manual(&db, a.id, None).await.unwrap();
+        assert_eq!(cleared.ptz_manual, None);
+        assert!(cleared.ptz_capable);
+    }
+
+    /// The camera dialog sends the `ptz_capable` it read when it opened; on a
+    /// Dahua device PTZ belongs to the check and the manual choice, so a
+    /// stale value from the dialog must not undo a check that came meanwhile.
+    #[tokio::test]
+    async fn update_channel_keeps_dahua_ptz_detection() {
+        let db = db().await;
+        let d =
+            create_device(&db, DeviceInput { driver: "dahua".into(), ..device("NVR P6", "192.0.2.55") }).await.unwrap();
+        let a = create_channel(&db, d.id, channel(1)).await.unwrap();
+        let b = create_channel(&db, d.id, ChannelInput { ptz_capable: true, ..channel(2) }).await.unwrap();
+        // The dialogs open (a: no PTZ, b: PTZ), then the check finds the opposite.
+        set_ptz_detected(&db, d.id, &BTreeMap::from([(1, true), (2, false)]), true).await.unwrap();
+        let a = update_channel(&db, a.id, ChannelInput { name: "Renamed".into(), ..channel(1) }).await.unwrap();
+        assert_eq!(a.name, "Renamed");
+        assert!(a.ptz_capable, "the check's mark is kept");
+        let b = update_channel(&db, b.id, ChannelInput { ptz_capable: true, ..channel(2) }).await.unwrap();
+        assert!(!b.ptz_capable, "the check's 'no PTZ' is kept");
+    }
+
+    #[tokio::test]
+    async fn ptz_checked_at_set_only_when_complete() {
+        let db = db().await;
+        let d = create_device(&db, device("NVR P4", "192.0.2.53")).await.unwrap();
+        sync_channels(&db, d.id, vec![channel(1)]).await.unwrap();
+        assert_eq!(checked_at(&db, d.id).await, None);
+        set_ptz_detected(&db, d.id, &BTreeMap::from([(1, true)]), false).await.unwrap();
+        assert_eq!(checked_at(&db, d.id).await, None);
+        assert!(ptz_of(&db, d.id, 1).await);
+        set_ptz_detected(&db, d.id, &BTreeMap::from([(1, true)]), true).await.unwrap();
+        assert!(checked_at(&db, d.id).await.is_some());
     }
 }

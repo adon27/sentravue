@@ -4,7 +4,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Device } from "../services/api";
+import type { Channel, Device } from "../services/api";
 
 const invoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (cmd: string, args: unknown) => invoke(cmd, args) }));
@@ -12,6 +12,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(()
 
 import { useApp } from "../services/store";
 import { DevicesPage } from "./Devices";
+import { ChannelDialog } from "./devices/dialogs";
 
 function dev(id: number, over: Partial<Device>): Device {
   return {
@@ -279,5 +280,47 @@ describe("Device Manager", () => {
     expect(send.disabled).toBe(true);
     fireEvent.change(within(dialog).getByLabelText("NTP server"), { target: { value: "time.windows.com" } });
     expect(send.disabled).toBe(false);
+  });
+
+  it("ptz_choice_saves_override", async () => {
+    const channel: Channel = {
+      id: 7,
+      device_id: 32,
+      channel_number: 1,
+      name: "Gate",
+      enabled: true,
+      main_stream_url: "",
+      sub_stream_url: "",
+      onvif_main_token: "",
+      onvif_sub_token: "",
+      ptz_capable: false,
+      ptz_manual: null,
+      codec: "",
+      width: 0,
+      height: 0,
+      status: "online",
+    };
+    const calls: Array<[string, unknown]> = [];
+    invoke.mockImplementation((cmd: string, args: unknown) => {
+      calls.push([cmd, args]);
+      return Promise.resolve(channel);
+    });
+    const onSaved = vi.fn();
+    render(<ChannelDialog device={devices[0]} channel={channel} nextNumber={2} onSaved={onSaved} onClose={() => undefined} />);
+    const choice = screen.getByLabelText("PTZ") as HTMLSelectElement;
+    expect(choice.value).toBe("auto");
+    expect(within(choice).getAllByRole("option").map((o) => o.textContent)).toEqual(["Automatic", "Has PTZ", "No PTZ"]);
+    fireEvent.change(choice, { target: { value: "yes" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    expect(calls.map((c) => c[0])).toEqual(["update_channel", "set_channel_ptz"]);
+    expect(calls[1][1]).toMatchObject({ channelId: 7, value: true });
+    expect(onSaved).toHaveBeenCalled();
+  });
+
+  it("does not offer the PTZ choice for a new camera", () => {
+    render(<ChannelDialog device={devices[0]} channel={null} nextNumber={2} onSaved={() => undefined} onClose={() => undefined} />);
+    expect(screen.queryByLabelText("PTZ")).toBeNull();
   });
 });

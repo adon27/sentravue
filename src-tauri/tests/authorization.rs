@@ -77,6 +77,7 @@ const GATED: &[(&str, &str)] = &[
     ("list_channels", p::DEVICES_VIEW),
     ("create_channel", p::DEVICES_MANAGE),
     ("update_channel", p::DEVICES_MANAGE),
+    ("set_channel_ptz", p::DEVICES_MANAGE),
     ("delete_channel", p::DEVICES_MANAGE),
     ("generate_channels", p::DEVICES_MANAGE),
     ("list_groups", p::DEVICES_VIEW), // live.view or devices.view
@@ -119,6 +120,8 @@ const GATED: &[(&str, &str)] = &[
     ("ptz_goto_preset", p::PTZ_CONTROL),
     ("ptz_set_preset", p::PTZ_CONTROL),
     ("ptz_remove_preset", p::PTZ_CONTROL),
+    ("ptz_position", p::PTZ_CONTROL),
+    ("ptz_move_absolute", p::PTZ_CONTROL),
     // events
     ("list_events", p::EVENTS_VIEW),
     ("event_counts", p::EVENTS_VIEW),
@@ -194,6 +197,8 @@ const SCOPED: &[(&str, OutOfScope)] = &[
     ("ptz_goto_preset", OutOfScope::NotFound),
     ("ptz_set_preset", OutOfScope::NotFound),
     ("ptz_remove_preset", OutOfScope::NotFound),
+    ("ptz_position", OutOfScope::NotFound),
+    ("ptz_move_absolute", OutOfScope::NotFound),
     ("search_device_recordings", OutOfScope::NotFound),
     ("open_device_playback", OutOfScope::NotFound),
     ("export_device_clip", OutOfScope::NotFound),
@@ -449,6 +454,7 @@ async fn call(fx: &Fx, cmd: &str, t: &str) -> AppResult<()> {
         "list_channels" => ok(devices::list_channels(c, t, None).await),
         "create_channel" => ok(devices::create_channel(c, t, dev, channel_input(9)).await),
         "update_channel" => ok(devices::update_channel(c, t, ch, channel_input(1)).await),
+        "set_channel_ptz" => ok(devices::set_channel_ptz(c, t, ch, Some(true)).await),
         "delete_channel" => ok(devices::delete_channel(c, t, ch).await),
         "generate_channels" => ok(devices::generate_channels(c, t, dev, 1, 4).await),
         "list_groups" => ok(devices::list_groups(c, t).await),
@@ -501,7 +507,8 @@ async fn call(fx: &Fx, cmd: &str, t: &str) -> AppResult<()> {
         .await),
         // ---- recorder playback and export ----
         "search_device_recordings" => {
-            ok(device_playback::search_device_recordings(c, t, ch, "2026-11-16T08:00:00", "2026-11-16T09:00:00").await)
+            ok(device_playback::search_device_recordings(c, t, ch, "2026-11-16T08:00:00", "2026-11-16T09:00:00", false)
+                .await)
         }
         "open_device_playback" => ok(device_playback::open_device_playback(
             c,
@@ -559,6 +566,8 @@ async fn call(fx: &Fx, cmd: &str, t: &str) -> AppResult<()> {
         "ptz_goto_preset" => ok(ptz::goto_preset(c, t, ch, "1").await),
         "ptz_set_preset" => ok(ptz::set_preset(c, t, ch, "Gate").await),
         "ptz_remove_preset" => ok(ptz::remove_preset(c, t, ch, "1").await),
+        "ptz_position" => ok(ptz::position(c, t, ch).await),
+        "ptz_move_absolute" => ok(ptz::move_absolute(c, t, ch, 1.0, 2.0, 3.0).await),
         // ---- events ----
         "list_events" => ok(events::list_events(c, t, EventFilter::default()).await),
         "event_counts" => ok(events::event_counts(c, t).await),

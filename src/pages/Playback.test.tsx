@@ -11,6 +11,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn(() => Promise.resolve(
 
 import { useApp } from "../services/store";
 import { resetLivePrefsCache } from "../services/livePrefs";
+import { clearPastDayMarks } from "./playback/calendar";
 import { PlaybackPage, splitClick } from "./Playback";
 
 const tree = {
@@ -25,6 +26,7 @@ const tree = {
 let jobs: Array<Record<string, unknown>> = [];
 
 beforeEach(() => {
+  clearPastDayMarks();
   jobs = [];
   resetLivePrefsCache();
   invoke.mockReset();
@@ -267,7 +269,8 @@ describe("Multi-camera playback (as in SmartPSS's playback grid)", () => {
       fireEvent.click(screen.getByRole("checkbox", { name: /Stacks/ }));
     });
     expect(await screen.findByRole("button", { name: "Window 2: Stacks · Library NVR" })).toBeTruthy();
-    expect(screen.getByText("Recordings could not be listed")).toBeTruthy();
+    // Cameras after the one on screen are asked a moment later.
+    expect(await screen.findByText("Recordings could not be listed")).toBeTruthy();
 
     // Clicking the shared timeline plays every camera that has a recording then.
     const bar = screen.getByRole("slider", { name: "Time of day" });

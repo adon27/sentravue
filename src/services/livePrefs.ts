@@ -3,6 +3,7 @@
 // holds the working grid (rows, cols, tiles, layoutId) plus:
 //   startupView: id of the view opened full screen after sign-in, or null
 //   cameraList:  { mode: "place" | "recorder", label: "both" | "name" | "ip" }
+//   pictureShapes: { [channelId]: AspectMode }, the picture shape chosen per camera
 // Older builds read only the grid fields and ignore the rest.
 //
 // Audit FE-02: a failed load is never cached and never saved over: until the
@@ -11,6 +12,7 @@
 
 import { api } from "./api";
 import { onBeforeSignOut, useApp } from "./store";
+import { isAspectMode, type AspectMode } from "../modules/video/aspect";
 
 export const LIVE_PREF_KEY = "live.working_layout";
 
@@ -107,6 +109,18 @@ export function cameraListPrefs(d: Doc | null): CameraListPrefs {
     mode: v.mode === "place" || v.mode === "recorder" ? v.mode : DEFAULT_CAMERA_LIST.mode,
     label: v.label === "name" || v.label === "ip" || v.label === "both" ? v.label : DEFAULT_CAMERA_LIST.label,
   };
+}
+
+/** Picture shapes chosen per camera; unknown entries are left out. */
+export function pictureShapes(d: Doc | null): Record<number, AspectMode> {
+  const raw = d?.pictureShapes;
+  const out: Record<number, AspectMode> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const id = Number(k);
+    if (Number.isInteger(id) && isAspectMode(v)) out[id] = v;
+  }
+  return out;
 }
 
 export function startupView(d: Doc | null): number | null {

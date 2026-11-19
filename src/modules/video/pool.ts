@@ -113,7 +113,8 @@ export class PlayerPool {
   }
 
   /** Starts rendering `url` into `canvas`. Returns a stream id. */
-  open(url: string, canvas: OffscreenCanvas, hardware: HardwarePreference, handler: Handler): number {
+  /** `rate`: for recorder playback, the speed asked of the recorder (live video omits it). */
+  open(url: string, canvas: OffscreenCanvas, hardware: HardwarePreference, handler: Handler, rate?: number): number {
     this.ensureWorkers();
     const id = this.nextId++;
     // Least-loaded worker.
@@ -122,7 +123,7 @@ export class PlayerPool {
     this.load[index]++;
     this.assignment.set(id, index);
     this.handlers.set(id, handler);
-    this.send(index, { type: "open", id, url, canvas, hardware }, [canvas]);
+    this.send(index, { type: "open", id, url, canvas, hardware, ...(rate === undefined ? {} : { rate }) }, [canvas]);
     return id;
   }
 

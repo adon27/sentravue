@@ -2,17 +2,43 @@
 // tile. Some cameras send pictures in a shape that looks squashed (an
 // analog 960x576 channel shown as 16:9, for example), so the operator can
 // force 4:3 or 16:9.
+//
+// The default is to stretch the picture over the whole tile, as SmartPSS
+// does: no black bands, and nothing (such as the time burned into the
+// picture) is cut off. Sub streams of 16:9 cameras (704x576, 352x288) are
+// squeezed pictures, so stretching them to a 16:9 tile shows their real shape.
 
 import { useEffect, type RefObject } from "react";
 
-export type AspectMode = "original" | "fill" | "4:3" | "16:9";
+export type AspectMode = "stretch" | "original" | "crop" | "4:3" | "16:9";
 
+/** Menu order: the default first. */
 export const ASPECT_LABELS: Record<AspectMode, string> = {
+  stretch: "Stretch to fill (as SmartPSS)",
   original: "Original shape",
-  fill: "Fill the tile",
+  crop: "Crop to fill",
   "4:3": "4:3",
   "16:9": "16:9",
 };
+
+export const DEFAULT_ASPECT: AspectMode = "stretch";
+
+export function isAspectMode(v: unknown): v is AspectMode {
+  return typeof v === "string" && Object.prototype.hasOwnProperty.call(ASPECT_LABELS, v);
+}
+
+/** A camera's remembered shape, else `fallback` (the Settings default). */
+export function pictureShapeFor(saved: Record<number, AspectMode>, channelId: number, fallback: AspectMode): AspectMode {
+  const v = saved[channelId];
+  return isAspectMode(v) ? v : fallback;
+}
+
+/** How the canvas fills the tile for the modes without a forced ratio. Exported for tests. */
+export function canvasFit(mode: AspectMode): "object-fill" | "object-contain" | "object-cover" {
+  if (mode === "stretch") return "object-fill";
+  if (mode === "crop") return "object-cover";
+  return "object-contain";
+}
 
 const RATIO: Partial<Record<AspectMode, number>> = { "4:3": 4 / 3, "16:9": 16 / 9 };
 
@@ -38,7 +64,7 @@ export function useAspect(host: RefObject<HTMLElement | null>, layer: RefObject<
           c.className = "absolute object-fill";
           Object.assign(c.style, { left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px` });
         } else {
-          c.className = `absolute inset-0 h-full w-full ${mode === "fill" ? "object-cover" : "object-contain"}`;
+          c.className = `absolute inset-0 h-full w-full ${canvasFit(mode)}`;
           Object.assign(c.style, { left: "", top: "", width: "", height: "" });
         }
       });

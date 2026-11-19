@@ -225,11 +225,18 @@ export function ChannelDialog({ device, channel, nextNumber, onSaved, onClose }:
       : { channel_number: nextNumber, name: "", enabled: true, main_stream_url: "", sub_stream_url: "" },
   );
   const [busy, setBusy] = useState(false);
+  const ptzOf = (v: boolean | null | undefined) => (v === true ? "yes" : v === false ? "no" : "auto");
+  const [ptz, setPtz] = useState(ptzOf(channel?.ptz_manual));
   const set = <K extends keyof ChannelInput>(key: K, value: ChannelInput[K]) => setForm((f) => ({ ...f, [key]: value }));
 
   const save = async () => {
     setBusy(true);
-    const ok = await attempt(() => (channel ? api.updateChannel(channel.id, form) : api.createChannel(device.id, form)), channel ? "Camera updated." : "Camera added.");
+    const ok = await attempt(async () => {
+      if (!channel) return api.createChannel(device.id, form);
+      const saved = await api.updateChannel(channel.id, form);
+      if (ptz === ptzOf(channel.ptz_manual)) return saved;
+      return api.setChannelPtz(channel.id, ptz === "yes" ? true : ptz === "no" ? false : null);
+    }, channel ? "Camera updated." : "Camera added.");
     setBusy(false);
     if (ok) onSaved();
   };
@@ -269,6 +276,17 @@ export function ChannelDialog({ device, channel, nextNumber, onSaved, onClose }:
             <Input value={form.sub_stream_url} onChange={(e) => set("sub_stream_url", e.target.value)} spellCheck={false} />
           </Field>
         </div>
+        {channel && (
+          <div className="col-span-4">
+            <Field label="PTZ" hint="Automatic: found when the channels are read. Choose Has PTZ or No PTZ to set it yourself.">
+              <Select value={ptz} onChange={(e) => setPtz(e.target.value)}>
+                <option value="auto">Automatic</option>
+                <option value="yes">Has PTZ</option>
+                <option value="no">No PTZ</option>
+              </Select>
+            </Field>
+          </div>
+        )}
         <div className="col-span-4">
           <Checkbox label="Enabled" checked={form.enabled} onChange={(e) => set("enabled", e.target.checked)} />
         </div>

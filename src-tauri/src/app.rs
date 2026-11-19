@@ -362,6 +362,8 @@ pub struct Core {
     pub device_events: crate::device_events::DeviceEvents,
     /// Latest results of the periodic "is every camera recording" check.
     pub recording_health: crate::recording_health::RecordingHealth,
+    /// Pending PTZ safety stops for Dahua channels (see `api::ptz`).
+    pub ptz_stops: crate::api::ptz::SafetyStops,
 }
 
 const ONVIF_CLIENT_TTL: Duration = Duration::from_secs(300);
@@ -542,6 +544,7 @@ impl Core {
             status_updates: tokio::sync::broadcast::channel(512).0,
             device_events: Default::default(),
             recording_health: Default::default(),
+            ptz_stops: Default::default(),
             audit: Audit::new(db.clone()),
             events,
             recorder,
@@ -622,6 +625,8 @@ impl Core {
     pub async fn shutdown(&self) {
         let recordings = self.recorder.list_active().len();
         tracing::info!(recordings, streams = self.streams.session_count(), "CUL VMS shutting down");
+        // First, so no PTZ camera is left turning once the safety timers are gone.
+        self.ptz_stops.flush().await;
         self.recorder.shut_down().await;
         self.streams.stop_all();
         self.device_events.stop_all();

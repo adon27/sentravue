@@ -63,7 +63,7 @@ pub async fn create_device(core: &Core, token: &str, mut input: DeviceInput) -> 
     if d.enabled && imports_channels(&d.driver) {
         let (core, id) = (core.self_arc(), d.id);
         tokio::spawn(async move {
-            let _ = import_from_device(&core, id).await;
+            let _ = import_from_device(&core, id, true).await;
         });
     }
     // Online / offline / password rejected within seconds, not at the next pass.
@@ -83,10 +83,10 @@ const CLOCK_SKEW_WARN_SECS: i64 = 30;
 /// if that fails for a reason other than rejected credentials. The result
 /// is recorded as an event and in the device's status detail, so the
 /// operator sees why cameras are missing.
-pub async fn import_from_device(core: &Core, device_id: i64) -> AppResult<SyncResult> {
+pub async fn import_from_device(core: &Core, device_id: i64, check_ptz: bool) -> AppResult<SyncResult> {
     let _serial = core.import_lock.lock().await;
     let d = repo::get_device(&core.db, device_id).await?;
-    let result = read_device(core, &d).await;
+    let result = read_device(core, &d, check_ptz).await;
     let (severity, message) = match &result {
         Ok((r, via)) => {
             let total = r.added + r.updated;
@@ -122,7 +122,7 @@ pub async fn import_from_device(core: &Core, device_id: i64) -> AppResult<SyncRe
     result.map(|(r, _)| r)
 }
 
-async fn read_device(core: &Core, d: &Device) -> AppResult<(SyncResult, &'static str)> {
+async fn read_device(core: &Core, d: &Device, check_ptz: bool) -> AppResult<(SyncResult, &'static str)> {
     use crate::devices::drivers;
     if drivers::supports(&d.driver) {
         let creds = repo::credentials(&core.db, d.id).await?;
@@ -161,12 +161,18 @@ async fn read_device(core: &Core, d: &Device) -> AppResult<(SyncResult, &'static
                 let r = repo::sync_channels(&core.db, d.id, inputs).await?;
                 // Optional: a time-out here does not fail the import.
                 let _ = read_camera_presence(core, d.id).await;
+                if check_ptz && d.driver == "dahua" {
+                    // The import itself succeeded; a failed check only logs.
+                    if let Err(e) = detect_ptz(core, d.id, &creds).await {
+                        tracing::warn!(device_id = d.id, error = %e, "PTZ check failed");
+                    }
+                }
                 return Ok((r, if d.driver == "dahua" { "Dahua HTTP API" } else { "Hikvision ISAPI" }));
             }
             Err(AppError::DeviceAuth) => return Err(AppError::DeviceAuth),
             Err(e) => {
                 tracing::info!(device_id = d.id, error = %e, "vendor API failed; trying ONVIF");
-                return match read_onvif(core, d.id).await {
+                return match read_onvif(core, d.id, true).await {
                     Ok(r) => Ok((r, "ONVIF")),
                     // Report the vendor API's error: it is the expected path.
                     Err(_) => Err(e),
@@ -175,9 +181,38 @@ async fn read_device(core: &Core, d: &Device) -> AppResult<(SyncResult, &'static
         }
     }
     if d.driver == "onvif" {
-        return Ok((read_onvif(core, d.id).await?, "ONVIF"));
+        return Ok((read_onvif(core, d.id, false).await?, "ONVIF"));
     }
     Err(AppError::Unsupported("generic RTSP devices cannot be probed; add their channels manually".into()))
+}
+
+/// Asks a Dahua recorder or IP camera which of its channels have a PTZ head
+/// and stores the answer (a hand mark wins). Channels with no camera are not
+/// asked. Other device kinds (DVRs) are left alone (`None`). An incomplete
+/// check stores what it found but does not count as done.
+pub(crate) async fn detect_ptz(
+    core: &Core,
+    device_id: i64,
+    creds: &repo::DeviceCredentials,
+) -> AppResult<Option<crate::devices::drivers::PtzScan>> {
+    let d = repo::get_device(&core.db, device_id).await?;
+    if !matches!(d.kind.as_str(), "nvr" | "ip_camera") {
+        return Ok(None);
+    }
+    let channels: Vec<(i64, bool)> = repo::list_channels(&core.db, Some(device_id))
+        .await?
+        .iter()
+        .map(|c| (c.channel_number, !c.no_camera))
+        .collect();
+    let scan = crate::devices::drivers::ptz_scan(creds, &channels).await;
+    repo::set_ptz_detected(&core.db, device_id, &scan.marks, scan.complete).await?;
+    if scan.refused {
+        tracing::info!(device_id, "PTZ check: the device refused the login");
+        // Whoever asked (a manual read or the health supervisor), the
+        // background check does not try again until the settings change.
+        crate::supervisor::note_ptz_refused(&d);
+    }
+    Ok(Some(scan))
 }
 
 /// Why a channel's "no camera" mark was cleared, for the event log.
@@ -286,7 +321,11 @@ pub async fn store_camera_presence(
     Ok(changes)
 }
 
-async fn read_onvif(core: &Core, device_id: i64) -> AppResult<SyncResult> {
+/// Reads the channels over ONVIF. `vendor_fallback`: a Dahua or Hikvision
+/// device whose own API failed. Its PTZ marks come from the vendor check
+/// (and the manual choice), which ONVIF knows nothing of, so ONVIF's PTZ
+/// answer is not stored for it (a recorder's ONVIF often lists no PTZ).
+async fn read_onvif(core: &Core, device_id: i64, vendor_fallback: bool) -> AppResult<SyncResult> {
     core.forget_onvif(device_id);
     let client = core.onvif(device_id).await?;
     let info = client.device_information().await?;
@@ -299,7 +338,12 @@ async fn read_onvif(core: &Core, device_id: i64) -> AppResult<SyncResult> {
         &info.serial_number,
     )
     .await?;
-    let channels = client.channels().await?;
+    let mut channels = client.channels().await?;
+    if vendor_fallback {
+        for c in &mut channels {
+            c.ptz_detected = None;
+        }
+    }
     repo::sync_channels(&core.db, device_id, channels).await
 }
 
@@ -456,6 +500,16 @@ pub async fn update_channel(core: &Core, token: &str, id: i64, input: ChannelInp
         json!({ "name": c.name, "enabled": c.enabled }),
     )
     .await;
+    Ok(c)
+}
+
+/// Sets the manual PTZ choice for a camera: `Some(true)` has PTZ, `Some(false)`
+/// has none, `None` leaves it to the automatic check.
+pub async fn set_channel_ptz(core: &Core, token: &str, id: i64, value: Option<bool>) -> AppResult<Channel> {
+    let s = session(core, token)?;
+    permit(core, &s, p::DEVICES_MANAGE).await?;
+    let c = repo::set_channel_ptz_manual(&core.db, id, value).await?;
+    audit_ok(core, &s, "device.channel_ptz", format!("channel:{id}"), json!({ "value": value })).await;
     Ok(c)
 }
 
@@ -779,7 +833,7 @@ pub async fn probe_device(core: &Core, token: &str, device_id: i64) -> AppResult
     if !imports_channels(&d.driver) {
         return Err(AppError::Unsupported("generic RTSP devices cannot be probed; add their channels manually".into()));
     }
-    let r = import_from_device(core, device_id).await?;
+    let r = import_from_device(core, device_id, true).await?;
     audit_ok(
         core,
         &s,
@@ -1225,7 +1279,7 @@ pub async fn import_vendor_devices(
         let core = core.self_arc();
         tokio::spawn(async move {
             for id in ids {
-                let _ = import_from_device(&core, id).await;
+                let _ = import_from_device(&core, id, true).await;
             }
         });
     }
@@ -1373,7 +1427,7 @@ pub(crate) mod tests {
         nvr.http_port = port as i64;
         let d = create_device(&f.core, t, nvr).await.unwrap();
         imported(&f, d.id).await;
-        import_from_device(&f.core, d.id).await.unwrap();
+        import_from_device(&f.core, d.id, false).await.unwrap();
         let chans = repo::list_channels(&f.core.db, Some(d.id)).await.unwrap();
 
         // Kept, named, enabled; only the empty slot is marked. An offline
@@ -1521,6 +1575,206 @@ pub(crate) mod tests {
         assert!(!f.core.camera_state_skipped.lock().unwrap().contains(&d.id));
     }
 
+    const CAPS1: &str = "/cgi-bin/ptz.cgi?action=getCurrentProtocolCaps&channel=1";
+    const CAPS2: &str = "/cgi-bin/ptz.cgi?action=getCurrentProtocolCaps&channel=2";
+    const CAPS3: &str = "/cgi-bin/ptz.cgi?action=getCurrentProtocolCaps&channel=3";
+    /// A PTZ head: pan/tilt and a movement range.
+    const PTZ_YES: &str =
+        "caps.Pan=true\r\ncaps.Tilt=true\r\ncaps.Zoom=true\r\ncaps.PtzMotionRange.HorizontalAngle[1]=360\r\n";
+    /// A fixed camera behind an NVR: pan/tilt claimed, no movement range.
+    const PTZ_NO: &str = "caps.Pan=true\r\ncaps.Tilt=true\r\ncaps.Zoom=true\r\n";
+
+    /// A disabled Dahua device (so adding it starts no background import)
+    /// on a recording test server with the given extra routes.
+    async fn ptz_device(
+        f: &Fixture,
+        extra: Vec<(&'static str, u16, &'static str)>,
+    ) -> (i64, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let mut routes = DAHUA_ROUTES.to_vec();
+        routes.extend(extra);
+        let (port, _, log) =
+            crate::devices::drivers::http::testserver::start_recorded(routes, Some("Login to BA01")).await;
+        let mut nvr = input("NVR PTZ", "127.0.0.1", "dahua");
+        nvr.http_port = port as i64;
+        nvr.enabled = false;
+        let d = create_device(&f.core, &f.admin.token, nvr).await.unwrap();
+        (d.id, log)
+    }
+
+    async fn ptz_marks(f: &Fixture, id: i64) -> Vec<bool> {
+        repo::list_channels(&f.core.db, Some(id)).await.unwrap().iter().map(|c| c.ptz_capable).collect()
+    }
+
+    fn asked_ptz(log: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
+        log.lock().unwrap().iter().filter(|r| r.contains("ptz.cgi")).cloned().collect()
+    }
+
+    #[tokio::test]
+    async fn explicit_read_marks_ptz_channels() {
+        let f = fixture().await;
+        let (id, _) = ptz_device(&f, vec![(CAPS1, 200, PTZ_YES), (CAPS2, 200, PTZ_NO), (CAPS3, 200, PTZ_NO)]).await;
+        import_from_device(&f.core, id, true).await.unwrap();
+        assert_eq!(ptz_marks(&f, id).await, [true, false, false]);
+        let checked: Option<String> = sqlx::query_scalar("SELECT ptz_checked_at FROM devices WHERE id = ?")
+            .bind(id)
+            .fetch_one(&f.core.db)
+            .await
+            .unwrap();
+        assert!(checked.is_some());
+    }
+
+    #[tokio::test]
+    async fn automatic_import_does_not_check_ptz() {
+        let f = fixture().await;
+        let (id, log) = ptz_device(&f, vec![(CAPS1, 200, PTZ_YES)]).await;
+        import_from_device(&f.core, id, false).await.unwrap();
+        assert!(asked_ptz(&log).is_empty(), "{:?}", asked_ptz(&log));
+        assert_eq!(ptz_marks(&f, id).await, [false, false, false]);
+    }
+
+    #[tokio::test]
+    async fn dvr_channels_are_not_marked() {
+        let f = fixture().await;
+        let (id, log) = ptz_device(
+            &f,
+            vec![("/cgi-bin/magicBox.cgi?action=getDeviceClass", 200, "type=DVR\r\n"), (CAPS1, 200, PTZ_YES)],
+        )
+        .await;
+        import_from_device(&f.core, id, true).await.unwrap();
+        assert_eq!(repo::get_device(&f.core.db, id).await.unwrap().kind, "dvr");
+        assert!(asked_ptz(&log).is_empty());
+        assert_eq!(ptz_marks(&f, id).await, [false, false, false]);
+    }
+
+    #[tokio::test]
+    async fn channels_without_camera_are_not_checked() {
+        let f = fixture().await;
+        let (id, log) = ptz_device(
+            &f,
+            vec![
+                (
+                    crate::devices::drivers::dahua::CAMERA_STATE_PATH,
+                    200,
+                    "states[0].channel=0\r\nstates[0].connectionState=Connected\r\n\
+                     states[1].channel=1\r\nstates[1].connectionState=Connected\r\n\
+                     states[2].channel=2\r\nstates[2].connectionState=Empty\r\n",
+                ),
+                (CAPS1, 200, PTZ_YES),
+                (CAPS2, 200, PTZ_NO),
+                (CAPS3, 200, PTZ_YES),
+            ],
+        )
+        .await;
+        import_from_device(&f.core, id, true).await.unwrap();
+        let mut asked = asked_ptz(&log);
+        // Each request is sent twice: unsigned, then signed after the login challenge.
+        asked.dedup();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked.iter().all(|r| !r.contains("channel=3")));
+        assert_eq!(ptz_marks(&f, id).await, [true, false, false]);
+    }
+
+    #[tokio::test]
+    async fn refused_login_stops_the_ptz_check() {
+        let f = fixture().await;
+        let (id, log) = ptz_device(
+            &f,
+            vec![
+                (CAPS1, 200, PTZ_YES),
+                (CAPS2, 200, "Error\r\nErrorID=0, Detail=Invalid Authority!\r\n"),
+                (CAPS3, 200, PTZ_YES),
+            ],
+        )
+        .await;
+        import_from_device(&f.core, id, true).await.unwrap();
+        assert_eq!(ptz_marks(&f, id).await, [true, false, false]);
+        assert!(asked_ptz(&log).iter().all(|r| !r.contains("channel=3")), "{:?}", asked_ptz(&log));
+        assert_eq!(ptz_checked_at(&f, id).await, None);
+    }
+
+    #[tokio::test]
+    async fn refusal_seen_by_a_manual_read_stops_the_background_ptz_check() {
+        let f = fixture().await;
+        let (id, log) = ptz_device(
+            &f,
+            vec![(CAPS1, 200, "Error\r\nErrorID=0, Detail=Invalid Authority!\r\n"), (CAPS2, 200, PTZ_YES)],
+        )
+        .await;
+        import_from_device(&f.core, id, true).await.unwrap();
+        let asked = asked_ptz(&log).len();
+        assert!(asked >= 1);
+        // The health supervisor now checks it (same settings): no PTZ request.
+        sqlx::query("UPDATE devices SET enabled = 1 WHERE id = ?").bind(id).execute(&f.core.db).await.unwrap();
+        crate::supervisor::pass(&f.core, &mut Default::default()).await.unwrap();
+        assert_eq!(repo::get_device(&f.core.db, id).await.unwrap().status, "online");
+        assert_eq!(asked_ptz(&log).len(), asked, "{:?}", asked_ptz(&log));
+    }
+
+    #[tokio::test]
+    async fn an_http_error_answer_counts_as_not_ptz_and_the_check_goes_on() {
+        let f = fixture().await;
+        let (id, log) = ptz_device(&f, vec![(CAPS1, 200, PTZ_YES), (CAPS2, 500, "boom"), (CAPS3, 200, PTZ_YES)]).await;
+        import_from_device(&f.core, id, true).await.unwrap();
+        assert_eq!(ptz_marks(&f, id).await, [true, false, true]);
+        assert!(asked_ptz(&log).iter().any(|r| r.contains("channel=3")));
+        assert!(ptz_checked_at(&f, id).await.is_some());
+    }
+
+    /// Serves channel 1's caps and drops the connection on anything else,
+    /// as a recorder that stops answering mid-check does.
+    async fn caps_then_silence() -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    if req.contains("channel=1") {
+                        let body = PTZ_YES;
+                        let resp = format!(
+                            "HTTP/1.1 200 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    }
+                    // else: dropped without a reply
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_device_stops_the_ptz_check_and_keeps_earlier_marks() {
+        let f = fixture().await;
+        let (id, _) = ptz_device(&f, vec![]).await;
+        import_from_device(&f.core, id, false).await.unwrap();
+        // The recorder now stops answering after channel 1.
+        let port = caps_then_silence().await;
+        sqlx::query("UPDATE devices SET http_port = ? WHERE id = ?")
+            .bind(port as i64)
+            .bind(id)
+            .execute(&f.core.db)
+            .await
+            .unwrap();
+        let creds = repo::credentials(&f.core.db, id).await.unwrap();
+        detect_ptz(&f.core, id, &creds).await.unwrap();
+        assert_eq!(ptz_marks(&f, id).await, [true, false, false]);
+        assert_eq!(ptz_checked_at(&f, id).await, None);
+    }
+
+    async fn ptz_checked_at(f: &Fixture, id: i64) -> Option<String> {
+        sqlx::query_scalar("SELECT ptz_checked_at FROM devices WHERE id = ?")
+            .bind(id)
+            .fetch_one(&f.core.db)
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn failed_import_says_why_in_the_device_status() {
         let f = fixture().await;
@@ -1533,7 +1787,7 @@ pub(crate) mod tests {
         // starts in the background cannot overwrite the status under test.
         dev.enabled = false;
         let d = create_device(&f.core, t, dev).await.unwrap();
-        assert!(import_from_device(&f.core, d.id).await.is_err());
+        assert!(import_from_device(&f.core, d.id, false).await.is_err());
         let d = repo::get_device(&f.core.db, d.id).await.unwrap();
         assert_eq!(d.status, "error");
         assert!(d.status_detail.starts_with("channels not read:"), "{}", d.status_detail);
@@ -2063,5 +2317,89 @@ pub(crate) mod tests {
         assert!(crate::devices::model::same_host("NVR1.local", "nvr1.local"));
         assert!(!crate::devices::model::same_host("192.0.2.10", "192.0.2.100"));
         assert!(crate::devices::model::url_host_is("rtsp://192.0.2.10:554/x", "192.0.2.10"));
+    }
+
+    #[tokio::test]
+    async fn manual_ptz_choice_is_audited_under_devices() {
+        let f = fixture().await;
+        let t = &f.admin.token;
+        let mut d = input("NVR audit", "192.0.2.77", "dahua");
+        d.enabled = false;
+        let d = repo::create_device(&f.core.db, d).await.unwrap();
+        let ch = repo::create_channel(
+            &f.core.db,
+            d.id,
+            crate::devices::model::ChannelInput { channel_number: 1, name: "Gate".into(), ..Default::default() },
+        )
+        .await
+        .unwrap();
+        set_channel_ptz(&f.core, t, ch.id, Some(true)).await.unwrap();
+        // Settings -> Audit's "Devices" filter lists actions starting "device.".
+        let rows = f.core.audit.list(Some("device."), None, None, None, 100, 0).await.unwrap();
+        let row = rows.iter().find(|r| r.action == "device.channel_ptz").expect("audited under device.");
+        assert_eq!(row.target, format!("channel:{}", ch.id));
+    }
+
+    const ONVIF_DEVICE_SERVICE: &str = "<s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\" \
+        xmlns:tt=\"http://www.onvif.org/ver10/schema\" xmlns:tds=\"http://www.onvif.org/ver10/device/wsdl\"><s:Body>\
+        <tds:GetCapabilitiesResponse><tds:Capabilities><tt:Media>\
+        <tt:XAddr>http://127.0.0.1/onvif/media_service</tt:XAddr></tt:Media></tds:Capabilities>\
+        </tds:GetCapabilitiesResponse>\
+        <tds:GetDeviceInformationResponse><tds:Manufacturer>Dahua</tds:Manufacturer>\
+        <tds:Model>DH-SD59225U-HNI</tds:Model><tds:FirmwareVersion>2.8</tds:FirmwareVersion>\
+        <tds:SerialNumber>SN1</tds:SerialNumber><tds:HardwareId>1</tds:HardwareId>\
+        </tds:GetDeviceInformationResponse></s:Body></s:Envelope>";
+    /// One profile with no PTZ configuration: ONVIF says "no PTZ".
+    const ONVIF_MEDIA_SERVICE: &str = "<s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\" \
+        xmlns:tt=\"http://www.onvif.org/ver10/schema\" xmlns:trt=\"http://www.onvif.org/ver10/media/wsdl\"><s:Body>\
+        <trt:GetProfilesResponse><trt:Profiles token=\"Profile_1\"><tt:Name>Main</tt:Name>\
+        <tt:VideoSourceConfiguration><tt:SourceToken>src1</tt:SourceToken></tt:VideoSourceConfiguration>\
+        <tt:VideoEncoderConfiguration><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>1920</tt:Width>\
+        <tt:Height>1080</tt:Height></tt:Resolution></tt:VideoEncoderConfiguration></trt:Profiles>\
+        </trt:GetProfilesResponse><trt:GetStreamUriResponse><trt:MediaUri>\
+        <tt:Uri>rtsp://127.0.0.1:554/live</tt:Uri></trt:MediaUri></trt:GetStreamUriResponse></s:Body></s:Envelope>";
+
+    /// A Dahua device whose HTTP API fails reads its channels over ONVIF.
+    /// ONVIF knows nothing of the Dahua PTZ check, so it must not clear the
+    /// mark that check made; a device on the ONVIF driver still takes ONVIF's word.
+    #[tokio::test]
+    async fn onvif_fallback_keeps_dahua_ptz_marks() {
+        let f = fixture().await;
+        let port = crate::devices::drivers::http::testserver::start(
+            vec![
+                ("/onvif/device_service", 200, ONVIF_DEVICE_SERVICE),
+                ("/onvif/media_service", 200, ONVIF_MEDIA_SERVICE),
+            ],
+            None,
+        )
+        .await;
+        let mut ids = Vec::new();
+        for driver in ["dahua", "onvif"] {
+            let mut d = input(&format!("Dome {driver}"), "127.0.0.1", driver);
+            d.kind = "ip_camera".into();
+            d.http_port = port as i64;
+            d.enabled = false;
+            let d = repo::create_device(&f.core.db, d).await.unwrap();
+            repo::create_channel(
+                &f.core.db,
+                d.id,
+                crate::devices::model::ChannelInput { channel_number: 1, name: "Dome".into(), ..Default::default() },
+            )
+            .await
+            .unwrap();
+            repo::set_ptz_detected(&f.core.db, d.id, &std::collections::BTreeMap::from([(1, true)]), true)
+                .await
+                .unwrap();
+            ids.push(d.id);
+        }
+        for &id in &ids {
+            import_from_device(&f.core, id, false).await.unwrap();
+        }
+        let first =
+            |chans: Vec<crate::devices::model::Channel>| (chans[0].ptz_capable, chans[0].onvif_main_token.clone());
+        let dahua = first(repo::list_channels(&f.core.db, Some(ids[0])).await.unwrap());
+        assert_eq!(dahua, (true, "Profile_1".to_string()), "read over ONVIF, the Dahua PTZ mark is kept");
+        let onvif = first(repo::list_channels(&f.core.db, Some(ids[1])).await.unwrap());
+        assert_eq!(onvif, (false, "Profile_1".to_string()), "an ONVIF device takes ONVIF's answer");
     }
 }

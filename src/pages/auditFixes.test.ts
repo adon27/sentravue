@@ -105,12 +105,17 @@ describe("readable names", () => {
     expect(auditActionLabel("auth.login")).toBe("Signed in");
     expect(auditActionLabel("event.acknowledge_all")).toBe("Events acknowledged (all)");
     expect(auditActionLabel("something.new_thing")).toBe("Something new thing");
+    // Under "device." so the Devices filter lists it.
+    expect(auditActionLabel("device.channel_ptz")).toBe("Camera PTZ setting changed");
   });
   it("names choice settings in words", () => {
     expect(optionLabel("prefer-hardware")).toBe("Prefer hardware (GPU)");
     expect(optionLabel("off")).toBe("Off");
     expect(optionLabel("dark")).toBe("Dark");
     expect(optionLabel("02:00")).toBe("02:00");
+    expect(optionLabel("stretch")).toBe("Stretch to fill (as SmartPSS)");
+    expect(optionLabel("original")).toBe("Original shape");
+    expect(optionLabel("crop")).toBe("Crop to fill");
   });
   it("names the export preset correctly (S10)", () => {
     expect(PRESET_NAME.live_playback_export).toBe("Live view, playback and export");

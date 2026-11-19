@@ -662,6 +662,85 @@ pub(crate) mod tests {
         assert!(files_starting(&fresh.join("backups"), "pre-migration").is_empty());
     }
 
+    /// 0010 clears the PTZ marks the first detection rule set on Dahua
+    /// channels and lets the check run again; marks set by hand, ONVIF
+    /// channels and other drivers keep theirs.
+    #[tokio::test]
+    async fn upgrade_to_0010_clears_automatic_dahua_ptz_marks_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let old_migrations = dir.path().join("migrations-0009");
+        std::fs::create_dir_all(&old_migrations).unwrap();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        for entry in std::fs::read_dir(&src).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".sql") && name.as_str() < "0010" {
+                std::fs::copy(entry.path(), old_migrations.join(&name)).unwrap();
+            }
+        }
+        let older = sqlx::migrate::Migrator::new(old_migrations.as_path()).await.unwrap();
+        let data = dir.path().join("data");
+        let path = data.join("culvms.db");
+        std::fs::create_dir_all(&data).unwrap();
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(options(&path)).await.unwrap();
+        older.run(&pool).await.unwrap();
+        let t = now();
+        for (id, driver) in [(1, "dahua"), (2, "onvif"), (3, "hikvision")] {
+            sqlx::query(
+                "INSERT INTO devices (id, name, kind, driver, host, created_at, updated_at, ptz_checked_at) \
+                 VALUES (?, 'd', 'nvr', ?, ?, ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(driver)
+            .bind(format!("192.0.2.{id}"))
+            .bind(&t)
+            .bind(&t)
+            .bind(&t)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // (device, channel, ptz_capable, ptz_manual, onvif token)
+        let rows: [(i64, i64, i64, Option<i64>, &str); 6] = [
+            (1, 1, 1, None, ""),     // Dahua, marked by the first rule: cleared
+            (1, 2, 1, Some(1), ""),  // Dahua, marked by hand: kept
+            (1, 3, 0, Some(0), ""),  // Dahua, unmarked by hand: stays unmarked
+            (1, 4, 1, None, "prof"), // Dahua device, ONVIF route: kept
+            (2, 1, 1, None, "prof"), // ONVIF device: kept
+            (3, 1, 1, None, ""),     // another driver: kept
+        ];
+        for (d, n, capable, manual, token) in rows {
+            sqlx::query(
+                "INSERT INTO channels (device_id, channel_number, name, ptz_capable, ptz_manual, onvif_main_token, \
+                 created_at, updated_at) VALUES (?, ?, 'c', ?, ?, ?, ?, ?)",
+            )
+            .bind(d)
+            .bind(n)
+            .bind(capable)
+            .bind(manual)
+            .bind(token)
+            .bind(&t)
+            .bind(&t)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        pool.close().await;
+
+        let db = open(&path).await.unwrap();
+        let marks: Vec<(i64, i64, i64)> = sqlx::query_as(
+            "SELECT device_id, channel_number, ptz_capable FROM channels ORDER BY device_id, channel_number",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(marks, vec![(1, 1, 0), (1, 2, 1), (1, 3, 0), (1, 4, 1), (2, 1, 1), (3, 1, 1)]);
+        let checked: Vec<(i64, Option<String>)> =
+            sqlx::query_as("SELECT id, ptz_checked_at FROM devices ORDER BY id").fetch_all(&db).await.unwrap();
+        assert_eq!(checked[0], (1, None), "the Dahua device is checked again");
+        assert!(checked[1].1.is_some() && checked[2].1.is_some(), "other drivers are left alone");
+        db.close().await;
+    }
+
     /// A database made by a build whose migration files had the other line
     /// endings (CRLF on a Windows checkout vs LF) opens, keeps its data and
     /// is recorded with this build's checksums after a safety copy.

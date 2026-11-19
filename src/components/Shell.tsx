@@ -250,11 +250,39 @@ function Snackbar({ t, onDismiss }: { t: Toast; onDismiss: () => void }) {
   );
 }
 
-function Snackbars() {
+/**
+ * Where toasts appear. Dialogs and drawers keep their main button at the
+ * bottom right, where toasts normally are, and drawers keep their close button
+ * at the top right; while one is open, toasts move to the bottom left so a
+ * quick click never lands on a toast
+ * instead (D-05: Save of the schedule dialog was covered by "Exported to …").
+ * Exported for tests.
+ */
+export function snackbarPosition(dialogOpen: boolean): string {
+  return dialogOpen ? "bottom-4 left-4" : "bottom-4 right-4";
+}
+
+/** True while any dialog or drawer is in the page. */
+function useDialogOpen(): boolean {
+  const [open, setOpen] = useState(() => typeof document !== "undefined" && !!document.querySelector('[role="dialog"]'));
+  useEffect(() => {
+    const check = () => setOpen(!!document.querySelector('[role="dialog"]'));
+    check();
+    // Dialogs are added and removed as elements; text changes do not matter.
+    const mo = new MutationObserver(check);
+    mo.observe(document.body, { childList: true, subtree: true });
+    return () => mo.disconnect();
+  }, []);
+  return open;
+}
+
+/** Exported for tests. */
+export function Snackbars() {
   const toasts = useApp((s) => s.toasts);
   const dismiss = useApp((s) => s.dismissToast);
+  const dialogOpen = useDialogOpen();
   return (
-    <div className="pointer-events-none fixed bottom-4 right-4 z-[70] flex w-[380px] flex-col gap-2" role="status" aria-live="polite">
+    <div className={cx("pointer-events-none fixed z-[70] flex w-[380px] flex-col gap-2", snackbarPosition(dialogOpen))} role="status" aria-live="polite">
       {toasts.map((t) => (
         <Snackbar key={t.id} t={t} onDismiss={() => dismiss(t.id)} />
       ))}
@@ -741,8 +769,10 @@ export function Shell({ locked }: { locked: boolean }) {
         />
         <main className="flex min-w-0 flex-1 flex-col bg-bg">
           {/* Only the current page is mounted; leaving Live View releases
-              its streams. */}
-          {pages.length === 0 ? (
+              its streams. While a new password is required, no page is
+              mounted: the backend refuses its requests, and a page loaded
+              then stayed broken after the change (D-07). */}
+          {forcedPassword ? null : pages.length === 0 ? (
             <EmptyState title="No modules assigned – ask an administrator" />
           ) : (
           <PageErrorBoundary key={current} page={current}>

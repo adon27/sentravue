@@ -49,6 +49,7 @@ import { fitTiles, layoutTiles, MAX_GRID, ViewEditor } from "./live/ViewEditor";
 import { differsFromLayout, resizeGrid } from "./live/grid";
 import { dueTour, loadTours, releaseStopped, scheduleActive, tourHasCameras, tourTilesAt, type Tour } from "../services/tours";
 import { ASPECT_LABELS, type AspectMode } from "../modules/video/aspect";
+import { usePictureShapes } from "../modules/video/pictureShapes";
 
 const PRESETS = [1, 2, 3, 4, 5, 6, 8] as const; // n x n: 1, 4, 9, 16, 25, 36, 64 tiles
 type Mode = "auto" | StreamProfile;
@@ -244,8 +245,8 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   const [mode, setMode] = useState<Mode>("auto");
   /** Stream chosen by hand, per camera (channel id), so it follows the camera when tiles move. */
   const [overrides, setOverrides] = useState<Record<number, StreamProfile>>({});
-  /** Window scale per camera (SmartPSS "Window Scale"), by channel id. */
-  const [aspects, setAspects] = useState<Record<number, AspectMode>>({});
+  /** Window scale per camera (SmartPSS "Window Scale"), remembered by channel id. */
+  const { shapeOf, hasOwnShape, setShape } = usePictureShapes();
   /** Last stream state of each camera on screen, for the tiles' accessible names. */
   const [tileStatus, setTileStatus] = useState<Record<number, string>>({});
   /** The grid as last rendered, for snapshots (Undo) and callbacks that must not change identity. */
@@ -791,14 +792,19 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
         },
         { label: "Open in Playback", icon: <CirclePlay size={15} />, onSelect: () => go("playback", id) },
       );
-    const shape = aspects[id] ?? "original";
+    const shape = shapeOf(id);
     items.push(
       ...(Object.keys(ASPECT_LABELS) as AspectMode[]).map((m, i) => ({
         label: `Picture: ${ASPECT_LABELS[m]}`,
         checked: shape === m,
-        onSelect: () => setAspects((a) => ({ ...a, [id]: m })),
+        onSelect: () => setShape(id, m),
         separatorBefore: i === 0,
       })),
+      {
+        label: "Picture: Use the Settings default",
+        onSelect: () => setShape(id, null),
+        disabled: !hasOwnShape(id),
+      },
       {
         label: current === "main" ? "Switch to low quality" : "Switch to high quality",
         onSelect: () => setOverrides((o) => ({ ...o, [id]: current === "main" ? "sub" : "main" })),
@@ -1046,7 +1052,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
                       }}
                       channelId={id}
                       profile={profileFor(index, ch)}
-                      aspect={aspects[id] ?? "original"}
+                      aspect={shapeOf(id)}
                       name={ch.name}
                       active={streamsActive}
                       showInfo={showInfo}

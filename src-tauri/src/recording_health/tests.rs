@@ -141,6 +141,7 @@ fn channel(id: i64, name: &str) -> Channel {
         onvif_main_token: String::new(),
         onvif_sub_token: String::new(),
         ptz_capable: false,
+        ptz_manual: None,
         codec: String::new(),
         width: 0,
         height: 0,

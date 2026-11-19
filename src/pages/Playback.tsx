@@ -16,6 +16,7 @@ import { PlaybackError, RecordingPlayer } from "../modules/playback/player";
 import { CameraList } from "../components/CameraList";
 import { Badge, Button, ContextMenu, cx, EmptyState, Field, IconButton, Notice, SearchField, Select, Spinner, Status, type MenuItem } from "../components/ui";
 import { ASPECT_LABELS, type AspectMode } from "../modules/video/aspect";
+import { usePictureShapes } from "../modules/video/pictureShapes";
 import {
   fromLocalInput,
   groupByCamera,
@@ -38,7 +39,7 @@ import { RecorderPlayer, type RecorderPlayerHandle, type RecorderState } from ".
 import { announceQueued, ExportClipDialog, ExportsPanel } from "./playback/Exports";
 import { DateTimePicker } from "./playback/DateTimePicker";
 import { follow, panBy, windowAt, ZOOM_LEVELS, zoomAt } from "./playback/zoom";
-import { addMonths, chunks, daysWith, monthStart } from "./playback/calendar";
+import { addMonths, chunks, daysWith, isPastChunk, monthStart, pastDayMarks } from "./playback/calendar";
 
 const SPEEDS = [0.25, 0.5, 1, 2, 4, 8, 16];
 /** Speeds a recorder can be asked for (RTSP Scale). */
@@ -407,26 +408,42 @@ export function PlaybackPage() {
   );
   const groups = useMemo(() => groupByCamera(recordings.data ?? [], query?.type ?? "", names), [recordings.data, query, names]);
 
-  // Recorder (NVR / DVR) search: one request per chosen camera.
+  // Recorder (NVR / DVR) search: one request per chosen camera. The camera
+  // on screen is asked first, and each camera's timeline shows as soon as
+  // its own answer arrives (cameras of one recorder are searched in turn).
   const [device, setDevice] = useState<{ loading: boolean; results: Map<number, DeviceRecordings | { error: string }> }>({ loading: false, results: new Map() });
+  const activeRef = useRef<number | null>(null);
   useEffect(() => {
-    if (!query || query.source !== "nvr") return;
+    if (!query || query.source !== "nvr") {
+      // An unfinished recorder search no longer counts (the calendar waits for it).
+      setDevice((d) => (d.loading ? { ...d, loading: false } : d));
+      return;
+    }
     let alive = true;
     setDevice({ loading: true, results: new Map() });
     const from = toLocalInput(query.range.from);
     const to = toLocalInput(query.range.to);
-    void Promise.all(
-      query.ids.map((id) =>
-        api
-          .searchDeviceRecordings(id, from, to)
-          .then((r) => [id, r] as const)
-          .catch((e: unknown) => [id, { error: errorMessage(e) }] as const),
-      ),
-    ).then((pairs) => {
-      if (alive) setDevice({ loading: false, results: new Map<number, DeviceRecordings | { error: string }>(pairs) });
-    });
+    const first = activeRef.current;
+    const ids = first !== null && query.ids.includes(first) ? [first, ...query.ids.filter((id) => id !== first)] : query.ids;
+    let left = ids.length;
+    const ask = (id: number) =>
+      api
+        .searchDeviceRecordings(id, from, to)
+        .then((r): DeviceRecordings | { error: string } => r)
+        .catch((e: unknown) => ({ error: errorMessage(e) }))
+        .then((r) => {
+          if (!alive) return;
+          left -= 1;
+          setDevice((d) => ({ loading: left > 0, results: new Map(d.results).set(id, r) }));
+        });
+    // The camera on screen is asked first; the others a moment later, so
+    // its request is surely first in its recorder's queue.
+    const [head, ...rest] = ids;
+    if (head !== undefined) void ask(head);
+    const later = window.setTimeout(() => rest.forEach((id) => void ask(id)), rest.length > 0 ? 150 : 0);
     return () => {
       alive = false;
+      window.clearTimeout(later);
     };
   }, [query]);
   const deviceGroups = useMemo(
@@ -455,6 +472,7 @@ export function PlaybackPage() {
     [query, device.results, names, recorders],
   );
   const [active, setActive] = useState<number | null>(null);
+  activeRef.current = active;
   const nvr = query?.source === "nvr";
   const activeGroup = groups.find((g) => g.channelId === active) ?? groups[0] ?? null;
   const activeDevice = deviceGroups.find((g) => g.channelId === active) ?? deviceGroups[0] ?? null;
@@ -527,12 +545,18 @@ export function PlaybackPage() {
   const [marks, setMarks] = useState<{ loading: boolean; days: Set<string>; note?: string }>({ loading: false, days: new Set() });
   const markIds = [...picked].filter((id) => recordable.has(id)).sort((a, b) => a - b);
   const markKey = `${source}|${markIds.join(",")}|${calMonth}`;
+  // The calendar asks the recorders only after the operator's own search has its answers.
+  const calHold = source !== "local" && device.loading;
   useEffect(() => {
     if (query) setCalMonth(monthStart(query.range.from));
   }, [query]);
   useEffect(() => {
     if (markIds.length === 0) {
       setMarks({ loading: false, days: new Set(), note: "Choose a camera to see the days with recordings" });
+      return;
+    }
+    if (calHold) {
+      setMarks((m) => ({ ...m, loading: true }));
       return;
     }
     let alive = true;
@@ -556,12 +580,21 @@ export function PlaybackPage() {
               for (const c of pieces) {
                 if (!alive) return;
                 try {
-                  const r = await api.searchDeviceRecordings(id, toLocalInput(c.from), toLocalInput(c.to));
-                  daysWith(
-                    r.spans.map((sp) => ({ start: fromLocalInput(sp.start), end: fromLocalInput(sp.end) })),
-                    from,
-                    to,
-                  ).forEach((d) => days.add(d));
+                  // Weeks that are over do not change: asked once per session.
+                  const cacheKey = `${id}|${c.from}|${c.to}`;
+                  let found = pastDayMarks.get(cacheKey);
+                  if (!found) {
+                    const r = await api.searchDeviceRecordings(id, toLocalInput(c.from), toLocalInput(c.to), true);
+                    found = [
+                      ...daysWith(
+                        r.spans.map((sp) => ({ start: fromLocalInput(sp.start), end: fromLocalInput(sp.end) })),
+                        from,
+                        to,
+                      ),
+                    ];
+                    if (isPastChunk(c.to)) pastDayMarks.set(cacheKey, found);
+                  }
+                  found.forEach((d) => days.add(d));
                 } catch {
                   failed++;
                 }
@@ -585,7 +618,7 @@ export function PlaybackPage() {
     };
     // markKey covers source, cameras and month.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [markKey]);
+  }, [markKey, calHold]);
 
   // ---- player (unchanged behaviour) ----
   const video = useRef<HTMLVideoElement>(null);
@@ -620,19 +653,22 @@ export function PlaybackPage() {
   /** Playback grid, as in SmartPSS: 1 camera, or 4 / 9 / 16 played together on one timeline. */
   const [layout, setLayout] = useState<1 | 4 | 9 | 16>(1);
   /** Window scale per camera (right-click on the picture), as in Live View. */
-  const [aspects, setAspects] = useState<Record<number, AspectMode>>({});
+  const { shapeOf, hasOwnShape, setShape } = usePictureShapes();
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const pictureMenu = (e: { preventDefault: () => void; clientX: number; clientY: number }, channelId: number) => {
     e.preventDefault();
-    const shape = aspects[channelId] ?? "original";
+    const shape = shapeOf(channelId);
     setMenu({
       x: e.clientX,
       y: e.clientY,
-      items: (Object.keys(ASPECT_LABELS) as AspectMode[]).map((m) => ({
-        label: `Picture: ${ASPECT_LABELS[m]}`,
-        checked: shape === m,
-        onSelect: () => setAspects((a) => ({ ...a, [channelId]: m })),
-      })),
+      items: [
+        ...(Object.keys(ASPECT_LABELS) as AspectMode[]).map((m) => ({
+          label: `Picture: ${ASPECT_LABELS[m]}`,
+          checked: shape === m,
+          onSelect: () => setShape(channelId, m),
+        })),
+        { label: "Picture: Use the Settings default", onSelect: () => setShape(channelId, null), disabled: !hasOwnShape(channelId), separatorBefore: true },
+      ],
     });
   };
   const tileRefs = useRef(new Map<number, RecorderPlayerHandle>());
@@ -1215,7 +1251,7 @@ export function PlaybackPage() {
                           channelId={g.channelId}
                           // Recorders record the main stream only (a sub-stream playback is 404 on .32).
                           profile="main"
-                          aspect={aspects[g.channelId] ?? "original"}
+                          aspect={shapeOf(g.channelId)}
                           onState={(st) => {
                             setTileStates((m) => ({ ...m, [g.channelId]: st }));
                             if (g.channelId === activeId) setRecState(st);
@@ -1242,12 +1278,12 @@ export function PlaybackPage() {
                 </div>
               ) : (
                 <div className="h-full w-full" onContextMenu={(e) => pictureMenu(e, activeDevice.channelId)}>
-                  <RecorderPlayer key={activeDevice.channelId} ref={recorder} channelId={activeDevice.channelId} profile="main" aspect={aspects[activeDevice.channelId] ?? "original"} onState={(st) => setRecState(st)} onPosition={setRecPos} />
+                  <RecorderPlayer key={activeDevice.channelId} ref={recorder} channelId={activeDevice.channelId} profile="main" aspect={shapeOf(activeDevice.channelId)} onState={(st) => setRecState(st)} onPosition={setRecPos} />
                 </div>
               )}
               {!grid && recState === "idle" && (
                 <div className="absolute inset-0 flex items-center justify-center">
-                  {device.loading ? (
+                  {!device.results.has(activeDevice.channelId) ? (
                     <Spinner label="Asking the recorder for its recordings" />
                   ) : activeDevice.error ? (
                     <div className="max-w-lg px-4">

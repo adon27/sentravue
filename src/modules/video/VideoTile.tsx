@@ -9,7 +9,7 @@ import { useApp } from "../../services/store";
 import { cx, StatusDot, statusTone } from "../../components/ui";
 import { playerPool } from "./pool";
 import { useDigitalZoom } from "./zoom";
-import { useAspect, type AspectMode } from "./aspect";
+import { DEFAULT_ASPECT, useAspect, type AspectMode } from "./aspect";
 import { plainStreamError } from "./messages";
 import type { FromWorker, HardwarePreference } from "./player.worker";
 
@@ -50,7 +50,7 @@ const UNSUPPORTED_RETRY = 30_000;
 const LIMIT_RETRY = 30_000;
 
 export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
-  { channelId, profile, name, active, showInfo, onInfo, onUnsupported, onSubMissing, aspect = "original" },
+  { channelId, profile, name, active, showInfo, onInfo, onUnsupported, onSubMissing, aspect = DEFAULT_ASPECT },
   ref,
 ) {
   const unsupportedRef = useRef(onUnsupported);
@@ -68,6 +68,8 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
   const [message, setMessage] = useState("");
   const [info, setInfo] = useState({ codec: "", width: 0, height: 0, hardware: "" });
   const [fps, setFps] = useState(0);
+  /** Pictures skipped as late in the last stats period (shown only when not 0). */
+  const [late, setLate] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const hardware = useApp((s) => (s.settings["stream.hardware_decode"] as HardwarePreference) || "prefer-hardware");
 
@@ -147,6 +149,7 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
           break;
         case "stats":
           setFps(m.fps);
+          setLate(m.late ?? 0);
           break;
         case "closed":
           close();
@@ -282,6 +285,7 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
         {showInfo && live && (
           <span className={cx("tabular ml-auto shrink-0 text-[10px] text-white/80")}>
             {info.codec} {info.width}x{info.height} {fps.toFixed(0)} fps {profile === "main" ? "High" : "Low"}
+            {late > 0 && ` · ${late} late`}
           </span>
         )}
       </div>

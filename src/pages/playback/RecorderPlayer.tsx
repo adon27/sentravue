@@ -10,7 +10,7 @@ import { api, errorMessage, type StreamProfile } from "../../services/api";
 import { useApp } from "../../services/store";
 import { playerPool } from "../../modules/video/pool";
 import { useDigitalZoom } from "../../modules/video/zoom";
-import { useAspect, type AspectMode } from "../../modules/video/aspect";
+import { DEFAULT_ASPECT, useAspect, type AspectMode } from "../../modules/video/aspect";
 import type { FromWorker, HardwarePreference } from "../../modules/video/player.worker";
 import { toLocalInput } from "./search";
 
@@ -30,7 +30,7 @@ export type RecorderState = "idle" | "opening" | "playing" | "paused" | "ended" 
 export const RecorderPlayer = forwardRef<
   RecorderPlayerHandle,
   { channelId: number; profile: StreamProfile; onState: (s: RecorderState, message: string) => void; onPosition: (ms: number | null) => void; aspect?: AspectMode }
->(function RecorderPlayer({ channelId, profile, onState, onPosition, aspect = "original" }, ref) {
+>(function RecorderPlayer({ channelId, profile, onState, onPosition, aspect = DEFAULT_ASPECT }, ref) {
   const host = useRef<HTMLDivElement>(null);
   /** Holds the picture; scaled and moved by the digital zoom. */
   const layer = useRef<HTMLDivElement>(null);
@@ -113,7 +113,8 @@ export const RecorderPlayer = forwardRef<
           if (stateRef.current !== "ended" && stateRef.current !== "error") report("ended", m.reason);
           close();
         }
-      });
+        // The speed asked of the recorder, so smooth pacing starts right away.
+      }, speed);
       stream.current = id;
       const dpr = window.devicePixelRatio || 1;
       playerPool.resize(id, (host.current?.clientWidth ?? 0) * dpr, (host.current?.clientHeight ?? 0) * dpr);
@@ -156,10 +157,16 @@ export const RecorderPlayer = forwardRef<
 
 
   // A different camera or stream stops playback; unmounting releases it.
+  // A new camera starts stopped, and says so: otherwise the page kept the
+  // previous camera's "Playing" state and position over a black picture (D-04).
   useEffect(
-    () => () => {
-      generation.current++;
-      close();
+    () => {
+      report("idle");
+      cb.current.onPosition(null);
+      return () => {
+        generation.current++;
+        close();
+      };
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [channelId, profile],

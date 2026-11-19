@@ -39,6 +39,7 @@ pub const MAX_VIEWERS: &str = "stream.max_viewers";
 pub const MAX_CONNECTING: &str = "stream.max_connecting";
 pub const GRID_PROFILE_THRESHOLD: &str = "stream.main_stream_max_tiles";
 pub const HARDWARE_DECODE: &str = "stream.hardware_decode";
+pub const PICTURE_SHAPE: &str = "live.picture_shape";
 pub const IDLE_LOCK_MINUTES: &str = "session.idle_lock_minutes";
 pub const HEALTH_INTERVAL: &str = "health.interval_secs";
 pub const EVENT_RETENTION_DAYS: &str = "events.retention_days";
@@ -107,6 +108,14 @@ pub const DEFINITIONS: &[Definition] = &[
         kind: Kind::Choice { options: &["prefer-hardware", "prefer-software", "no-preference"] },
         label: "Video decoding (GPU or CPU)",
         help: "",
+        category: "Streaming",
+    },
+    Definition {
+        key: PICTURE_SHAPE,
+        default: "stretch",
+        kind: Kind::Choice { options: &["stretch", "original", "crop"] },
+        label: "Picture shape in tiles",
+        help: "Stretch fills each tile with the whole picture, as SmartPSS does. A camera's own choice (right-click the tile) overrides this.",
         category: "Streaming",
     },
     Definition {
@@ -432,6 +441,9 @@ mod tests {
         assert!(set(&db, MAX_VIEWERS, "0").await.is_err());
         assert!(set(&db, MAX_VIEWERS, "many").await.is_err());
         assert!(set(&db, THEME, "pink").await.is_err());
+        assert_eq!(get(&db, PICTURE_SHAPE).await.unwrap(), "stretch", "fills tiles like SmartPSS");
+        assert!(set(&db, PICTURE_SHAPE, "crop").await.is_ok());
+        assert!(set(&db, PICTURE_SHAPE, "fill").await.is_err());
         assert!(set(&db, EVENT_SOUND, "yes").await.is_err());
         assert!(set(&db, "audit.chain_anchor", "x").await.is_err(), "internal keys are not settable");
         assert!(get(&db, "nope").await.is_err());

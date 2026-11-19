@@ -7,11 +7,13 @@
 // logic: the Rust engine decides what is sent and when.
 
 import { parseMessage, parseState, type ConfigMessage } from "./wire";
+import { Pacer } from "./pacer";
 
 export type HardwarePreference = "prefer-hardware" | "prefer-software" | "no-preference";
 
 export type ToWorker =
-  | { type: "open"; id: number; url: string; canvas: OffscreenCanvas; hardware: HardwarePreference }
+  /** `rate`: the speed asked of the recorder, for recorder playback only (live video omits it). */
+  | { type: "open"; id: number; url: string; canvas: OffscreenCanvas; hardware: HardwarePreference; rate?: number }
   | { type: "close"; id: number }
   | { type: "snapshot"; id: number; requestId: number }
   /** Size of the tile in device pixels; pictures are drawn no larger (VID-11). */
@@ -26,15 +28,21 @@ export type ToWorker =
 export type FromWorker =
   | { type: "state"; id: number; state: string; message: string; code?: string }
   | { type: "info"; id: number; codec: string; width: number; height: number; hardware: string }
-  | { type: "stats"; id: number; fps: number; dropped: number; queue: number }
+  /** `delay`: the jitter buffer in ms; `late`: pictures skipped as late since the last report. */
+  | { type: "stats"; id: number; fps: number; dropped: number; queue: number; delay: number; late: number }
   | { type: "snapshot"; id: number; requestId: number; blob: Blob | null }
   | { type: "closed"; id: number; reason: string }
   /** Presentation time (µs, media time) of the picture just shown; at most 4 per second (VID-04). */
   | { type: "frame"; id: number; pts: number }
   | { type: "pong"; seq: number };
 
-/** Frames waiting in the decoder beyond which we skip to the next key frame. */
-const MAX_DECODE_QUEUE = 24;
+/** Video waiting in the decoder (ms, at the playing rate) beyond which we skip to the next key frame. */
+export const MAX_DECODE_QUEUE_MS = 1500;
+/** Below this many queued pictures the decoder is never treated as behind. */
+const MIN_BACKLOG_FRAMES = 4;
+/** Pictures queued in the decoder at 1x beyond which it is behind (scaled by speed, capped). */
+const MAX_DECODE_QUEUE_FRAMES = 24;
+const MAX_DECODE_QUEUE_FRAMES_CAP = 96;
 /** Minimum interval between frame-time reports. */
 const FRAME_REPORT_MS = 250;
 /** How long a full-resolution snapshot waits for the next picture. */
@@ -76,14 +84,26 @@ export class Player {
   private aheadLimit = HOLD_AHEAD;
   private behind: VideoFrame[] = [];
   private shown: VideoFrame | null = null;
+  /** Decoded pictures waiting until their timestamps are due. */
+  private pacer: Pacer<VideoFrame>;
+  /** Pictures skipped because they were due before the screen could show them. */
+  private late = 0;
+  /** Recent timestamp steps fed to the decoder (µs), for the backlog in time. */
+  private steps: number[] = [];
+  private lastFedPts = -1;
 
   constructor(
     private id: number,
     url: string,
     private canvas: OffscreenCanvas,
     private hardware: HardwarePreference,
+    rate?: number,
   ) {
-    this.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+    // Recorder playback follows the speed the recorder really plays at; live video is 1x.
+    this.pacer = new Pacer<VideoFrame>(rate === undefined ? {} : { rate, followRate: true });
+    // Synced with the compositor: steady pictures matter more here than the
+    // last few ms of latency (findings.md §1, item D).
+    this.ctx = canvas.getContext("2d", { alpha: false, desynchronized: false });
     this.statsTimer = self.setInterval(() => this.reportStats(), 2000);
     this.connect(url);
   }
@@ -232,7 +252,12 @@ export class Player {
     const decoder = this.decoder;
     if (!decoder || decoder.state !== "configured") return;
     if (this.holding && this.ahead.length + decoder.decodeQueueSize >= this.aheadLimit) return;
-    if (decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
+    if (this.lastFedPts >= 0 && timestamp > this.lastFedPts) {
+      this.steps.push(timestamp - this.lastFedPts);
+      if (this.steps.length > 8) this.steps.shift();
+    }
+    this.lastFedPts = timestamp;
+    if (decoderBehind(decoder.decodeQueueSize, this.steps, this.pacer.rate)) {
       // The decoder cannot keep up. Skip to the next key frame instead of
       // letting latency and memory grow.
       this.needKey = true;
@@ -299,8 +324,47 @@ export class Player {
 
   /** Pause or carry on. Carrying on drops what was kept. */
   hold(on: boolean) {
+    if (on && !this.holding) {
+      // Pictures decoded but not yet shown are the next ones to step to.
+      for (const f of this.pacer.clear()) {
+        if (this.ahead.length < this.aheadLimit) this.ahead.push(f);
+        else f.close();
+      }
+    }
     this.holding = on;
-    if (!on) this.dropHeld();
+    if (!on) {
+      this.dropHeld();
+      for (const f of this.pacer.clear()) f.close();
+    }
+  }
+
+  /** Shows whichever queued picture is due now (called on every screen refresh). */
+  tick(nowMs: number) {
+    if (this.closed || this.holding) return;
+    const { show, drop } = this.pacer.take(nowMs);
+    for (const f of drop) {
+      f.close();
+      this.late++;
+    }
+    if (show) this.present(show);
+  }
+
+  private present(frame: VideoFrame) {
+    try {
+      if (this.closed || !this.ctx) return;
+      const w = frame.displayWidth;
+      const h = frame.displayHeight;
+      this.serveSnapshots(frame, w, h);
+      this.draw(frame, w, h);
+      this.reportFrame(frame.timestamp);
+      this.rendered++;
+    } catch (e) {
+      // An error must not reach the worker's global handler (that restarts
+      // every stream on this worker).
+      console.warn("drawing a picture failed", e);
+    } finally {
+      frame.close();
+    }
   }
 
   private dropHeld() {
@@ -344,26 +408,21 @@ export class Player {
       frame.close();
       return;
     }
-    try {
-      if (this.closed || !this.ctx) return;
-      const w = frame.displayWidth;
-      const h = frame.displayHeight;
-      this.serveSnapshots(frame, w, h);
-      this.draw(frame, w, h);
-      this.reportFrame(frame.timestamp);
-      this.rendered++;
-      this.fedSinceOutput = 0;
-      this.starvedReports = 0;
-      if (this.starvedNotified) {
-        this.starvedNotified = false;
-        post({ type: "state", id: this.id, state: "live", message: "" });
-      }
-    } catch (e) {
-      // Called by the decoder: an error must not reach the worker's
-      // global handler (that restarts every stream on this worker).
-      console.warn("drawing a picture failed", e);
-    } finally {
+    if (this.closed) {
       frame.close();
+      return;
+    }
+    // The decoder produced a picture: it is not starved.
+    this.fedSinceOutput = 0;
+    this.starvedReports = 0;
+    if (this.starvedNotified) {
+      this.starvedNotified = false;
+      post({ type: "state", id: this.id, state: "live", message: "" });
+    }
+    // Drawn when its timestamp is due (see tick), not now.
+    for (const f of this.pacer.push(frame, performance.now())) {
+      f.close();
+      this.late++;
     }
   }
 
@@ -401,8 +460,11 @@ export class Player {
       fps: secs > 0 ? Math.round((this.rendered / secs) * 10) / 10 : 0,
       dropped: this.dropped,
       queue: this.decoder?.decodeQueueSize ?? 0,
+      delay: this.pacer.delayMs,
+      late: this.late,
     });
     this.rendered = 0;
+    this.late = 0;
     // Watchdog: the decoder accepts frames but returns no pictures. This
     // happens without any error when the system has run out of decoder
     // instances, so it must be detected and reported here.
@@ -461,6 +523,7 @@ export class Player {
     this.snapshotWaiters = [];
     self.clearInterval(this.statsTimer);
     this.dropHeld();
+    for (const f of this.pacer.clear()) f.close();
     this.resetDecoder();
     if (this.ws) {
       this.ws.onmessage = null;
@@ -495,14 +558,75 @@ function holdLimit(count: number, frame: VideoFrame | null): number {
   return Math.max(2, Math.min(count, Math.floor((HOLD_BYTES * share) / bytes)));
 }
 
-const players = new Map<number, Player>();
+/**
+ * True when the decoder is so far behind that skipping to the next key frame
+ * is better than showing ever older pictures: more than MAX_DECODE_QUEUE_MS
+ * of video waiting, or more pictures than a decoder should ever queue. A
+ * small queue never counts (a gap in a motion recording is one large step).
+ * Exported for tests.
+ */
+export function decoderBehind(queued: number, stepsUs: number[], rate: number): boolean {
+  if (queued < MIN_BACKLOG_FRAMES) return false;
+  if (queued > Math.min(MAX_DECODE_QUEUE_FRAMES * rate, MAX_DECODE_QUEUE_FRAMES_CAP)) return true;
+  const sorted = [...stepsUs].sort((a, b) => a - b);
+  const step = sorted.length > 0 ? sorted[Math.floor(sorted.length / 2)] : 40_000;
+  return (queued * step) / rate > MAX_DECODE_QUEUE_MS * 1000;
+}
+
+/** Exported for tests. */
+export const players = new Map<number, Player>();
+
+// One presentation loop per worker, for all its streams: on every screen
+// refresh each stream shows the picture that is due. requestAnimationFrame
+// stops while the window is hidden, so a timer keeps pictures moving then
+// (otherwise every queue would fill and drop).
+let rafRunning = false;
+let lastRaf = 0;
+let fallbackTimer: number | undefined;
+const FALLBACK_MS = 50;
+const RAF_SILENT_MS = 100;
+
+export function tickAll(nowMs: number) {
+  for (const p of players.values()) p.tick(nowMs);
+}
+
+function onAnimationFrame() {
+  lastRaf = performance.now();
+  try {
+    tickAll(lastRaf);
+  } finally {
+    // Always ask for the next frame, or one error would leave only the slow timer.
+    if (players.size > 0) self.requestAnimationFrame(onAnimationFrame);
+    else rafRunning = false;
+  }
+}
+
+/** Exported for tests. */
+export function ensureLoop() {
+  if (!rafRunning && typeof self.requestAnimationFrame === "function") {
+    rafRunning = true;
+    self.requestAnimationFrame(onAnimationFrame);
+  }
+  if (fallbackTimer === undefined) {
+    fallbackTimer = self.setInterval(() => {
+      if (players.size === 0) {
+        self.clearInterval(fallbackTimer);
+        fallbackTimer = undefined;
+        return;
+      }
+      const now = performance.now();
+      if (now - lastRaf > RAF_SILENT_MS) tickAll(now);
+    }, FALLBACK_MS);
+  }
+}
 
 function onMessage(ev: MessageEvent<ToWorker>) {
   const m = ev.data;
   switch (m.type) {
     case "open": {
       players.get(m.id)?.close();
-      players.set(m.id, new Player(m.id, m.url, m.canvas, m.hardware));
+      players.set(m.id, new Player(m.id, m.url, m.canvas, m.hardware, m.rate));
+      ensureLoop();
       break;
     }
     case "close": {

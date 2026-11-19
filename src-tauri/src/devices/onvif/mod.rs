@@ -320,6 +320,8 @@ impl OnvifClient {
                 onvif_main_token: main.token.clone(),
                 onvif_sub_token: sub_token,
                 ptz_capable: self.services.ptz.is_some() && group.has_ptz,
+                // ONVIF reports PTZ itself, so this is a real check result.
+                ptz_detected: Some(self.services.ptz.is_some() && group.has_ptz),
                 codec: main.encoding.clone(),
                 width: main.width,
                 height: main.height,

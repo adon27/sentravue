@@ -55,26 +55,28 @@ pub async fn camera_tree(core: &Core, token: &str) -> AppResult<CameraTree> {
     let s = session_passive(core, token)?;
     permit(core, &s, p::LIVE_VIEW).await?;
     let scope = channel_scope(core, &s).await?;
+    let all_devices = repo::list_devices(&core.db).await?;
+    let drivers: std::collections::HashMap<i64, &str> = all_devices.iter().map(|d| (d.id, d.driver.as_str())).collect();
     let channels: Vec<TreeChannel> = repo::list_channels(&core.db, None)
         .await?
         .into_iter()
         .filter(|c| scope.as_ref().map(|set| set.contains(&c.id)).unwrap_or(true))
         .map(|c| TreeChannel {
+            // Offered for PTZ exactly when PTZ commands would reach it.
+            ptz_capable: super::ptz::route(&c, drivers.get(&c.device_id).copied().unwrap_or("")).is_ok(),
             id: c.id,
             device_id: c.device_id,
             channel_number: c.channel_number,
             name: c.name,
             status: if c.no_camera { "no_camera".into() } else { c.status },
             enabled: c.enabled,
-            ptz_capable: c.ptz_capable && !c.onvif_main_token.is_empty(),
             has_sub_stream: !c.sub_stream_url.is_empty(),
             no_camera: c.no_camera,
             group_id: c.group_id,
         })
         .collect();
     let device_ids: std::collections::HashSet<i64> = channels.iter().map(|c| c.device_id).collect();
-    let devices: Vec<TreeDevice> = repo::list_devices(&core.db)
-        .await?
+    let devices: Vec<TreeDevice> = all_devices
         .into_iter()
         // Scoped users only see devices that carry a channel they may view.
         .filter(|d| scope.is_none() || device_ids.contains(&d.id))
@@ -457,6 +459,47 @@ mod tests {
 
         let admin_tree = camera_tree(&f.core, &f.admin.token).await.unwrap();
         assert_eq!(admin_tree.channels.len(), 2);
+    }
+
+    /// The PTZ page and Live View's right-click PTZ list the cameras whose
+    /// `ptz_capable` flag the tree reports: true exactly when PTZ commands
+    /// would reach the camera (ONVIF profile, or a Dahua channel marked PTZ).
+    #[tokio::test]
+    async fn tree_marks_ptz_cameras_that_commands_can_reach() {
+        let f = fixture().await;
+        let mut expected = Vec::new();
+        for (driver, ptz, token, offered) in [
+            ("dahua", true, "", true),
+            ("dahua", false, "", false),
+            ("dahua", true, "Profile_1", true),
+            ("onvif", true, "Profile_1", true),
+            ("onvif", true, "", false),
+            ("onvif", false, "Profile_1", false),
+            ("hikvision", true, "", false),
+            ("rtsp", true, "", false),
+        ] {
+            let host = format!("192.0.2.{}", 61 + expected.len());
+            let d = repo::create_device(&f.core.db, device_input("D", &host, driver)).await.unwrap();
+            let c = repo::create_channel(
+                &f.core.db,
+                d.id,
+                ChannelInput {
+                    channel_number: 1,
+                    name: format!("{driver} {ptz} {token}"),
+                    onvif_main_token: token.into(),
+                    ptz_capable: ptz,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            expected.push((c.id, offered));
+        }
+        let tree = camera_tree(&f.core, &f.admin.token).await.unwrap();
+        for (id, offered) in expected {
+            let c = tree.channels.iter().find(|c| c.id == id).unwrap();
+            assert_eq!(c.ptz_capable, offered, "{}", c.name);
+        }
     }
 
     #[tokio::test]
