@@ -304,12 +304,18 @@ pub async fn list_backups(core: &Core, token: &str) -> AppResult<Vec<BackupFile>
     crate::backup::list_backup_files(&core.paths.backup_dir)
 }
 
+/// Name of a manual backup taken at local time `at`.
+fn backup_file_name(at: chrono::NaiveDateTime) -> String {
+    format!("culvms-{}.db", at.format("%Y%m%d-%H%M%S"))
+}
+
 /// Creates a backup in the application's backup folder. The file name is
 /// generated; callers cannot choose a path.
 pub async fn create_backup(core: &Core, token: &str) -> AppResult<BackupFile> {
     let s = session(core, token)?;
     permit(core, &s, permissions::BACKUP_MANAGE).await?;
-    let name = format!("culvms-{}.db", chrono::Utc::now().format("%Y%m%d-%H%M%S"));
+    // Local time, like automatic and pre-migration backups (D-10).
+    let name = backup_file_name(chrono::Local::now().naive_local());
     let dest = core.paths.backup_dir.join(&name);
     db::backup(&core.db, &dest).await?;
     let meta = std::fs::metadata(&dest)?;
@@ -588,6 +594,14 @@ mod tests {
         .unwrap();
         assert_eq!(recs.len(), 2);
         assert!(recs[1].details.contains(r#""to":"7""#));
+    }
+
+    #[test]
+    fn manual_backup_name_uses_the_given_local_time() {
+        // create_backup passes local time (D-10); the in-memory test database
+        // writes no file, so the real-app run (T-M15-04) checks the clock.
+        let at = chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap().and_hms_opt(23, 5, 9).unwrap();
+        assert_eq!(backup_file_name(at), "culvms-20261119-230509.db");
     }
 
     #[tokio::test]

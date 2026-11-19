@@ -20,14 +20,18 @@ export function App() {
     <>
       <Screen />
       {askClose && (
-        <Confirm
-          title="Close CUL VMS?"
-          message="Live view, alarms and recordings stop until CUL VMS is opened again."
-          confirmLabel="Close CUL VMS"
-          danger
-          onCancel={() => setAskClose(false)}
-          onConfirm={() => void invoke("confirm_close").catch(() => setAskClose(false))}
-        />
+        // Above the lock screen (z-[100]): the X also asks while the session is
+        // locked, and a dialog hidden behind it made the first X look ignored (D-12).
+        <div data-close-confirm className="relative z-[200]">
+          <Confirm
+            title="Close CUL VMS?"
+            message="Live view, alarms and recordings stop until CUL VMS is opened again."
+            confirmLabel="Close CUL VMS"
+            danger
+            onCancel={() => setAskClose(false)}
+            onConfirm={() => void invoke("confirm_close").catch(() => setAskClose(false))}
+          />
+        </div>
       )}
     </>
   );

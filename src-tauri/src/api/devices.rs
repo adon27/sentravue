@@ -101,9 +101,12 @@ pub async fn import_from_device(core: &Core, device_id: i64, check_ptz: bool) ->
             ("critical", format!("{}: the device rejected the user name or password", d.name))
         }
         Err(e) => {
+            // Unreachable is "offline", as the status check reports it; only
+            // other failures are "error" (T-M11-10).
+            let status = crate::supervisor::outcome_for_error(e).status;
             let detail = format!("channels not read: {e}");
-            repo::set_device_status(&core.db, device_id, "error", &detail).await?;
-            core.publish_status("device", device_id, device_id, "error", &detail);
+            repo::set_device_status(&core.db, device_id, status, &detail).await?;
+            core.publish_status("device", device_id, device_id, status, &detail);
             tracing::warn!(device_id, error = %e, "channel import failed");
             ("warning", format!("{}: {detail}", d.name))
         }
@@ -1790,6 +1793,22 @@ pub(crate) mod tests {
         assert!(import_from_device(&f.core, d.id, false).await.is_err());
         let d = repo::get_device(&f.core.db, d.id).await.unwrap();
         assert_eq!(d.status, "error");
+        assert!(d.status_detail.starts_with("channels not read:"), "{}", d.status_detail);
+    }
+
+    #[tokio::test]
+    async fn unreachable_device_import_shows_offline_not_error() {
+        let f = fixture().await;
+        let t = &f.admin.token;
+        // A port with nothing listening: the connection is refused.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut dev = input("Switched off", "127.0.0.1", "dahua");
+        dev.http_port = port as i64;
+        dev.enabled = false;
+        let d = create_device(&f.core, t, dev).await.unwrap();
+        assert!(import_from_device(&f.core, d.id, false).await.is_err());
+        let d = repo::get_device(&f.core.db, d.id).await.unwrap();
+        assert_eq!(d.status, "offline", "{}", d.status_detail);
         assert!(d.status_detail.starts_with("channels not read:"), "{}", d.status_detail);
     }
 
