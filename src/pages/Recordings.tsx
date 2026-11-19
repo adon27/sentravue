@@ -463,7 +463,9 @@ export function FilesTab() {
                   />
                 </Td>
                 <Td className="tabular whitespace-nowrap">{formatDateTime(r.started_at)}</Td>
-                <Td className="max-w-48 truncate">{r.channel_name ?? <span className="text-muted">Deleted camera</span>}</Td>
+                <Td>
+                  <div className="max-w-48 truncate">{r.channel_name ?? <span className="text-muted">Deleted camera</span>}</div>
+                </Td>
                 <Td className="tabular">{formatDuration(recordingSeconds(r))}</Td>
                 <Td className="tabular">{formatBytes(r.size_bytes)}</Td>
                 <Td className="capitalize text-muted">{r.trigger}</Td>

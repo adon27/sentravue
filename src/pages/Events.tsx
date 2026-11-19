@@ -167,10 +167,12 @@ export function EventsPage({ eventTick }: { eventTick: number }) {
             <tr>
               <Th>Time</Th>
               <Th>Severity</Th>
-              <Th>Type</Th>
+              {/* On narrow windows Type and Period are left out (both are in the
+                  event's details), as Devices does with Clock and Location. */}
+              <Th className="hidden xl:table-cell">Type</Th>
               <Th>Source</Th>
-              <Th>Message</Th>
-              <Th>Period</Th>
+              <Th className="w-full">Message</Th>
+              <Th className="hidden 2xl:table-cell">Period</Th>
               <Th>State</Th>
               <Th />
             </tr>
@@ -182,12 +184,17 @@ export function EventsPage({ eventTick }: { eventTick: number }) {
                 <Td>
                   <Status status={e.severity} />
                 </Td>
-                <Td className="whitespace-nowrap">{eventKindLabel(e.kind)}</Td>
-                <Td className="max-w-48 truncate text-muted">{e.channel_name ?? e.device_name ?? "System"}</Td>
-                <Td className="max-w-md truncate" title={e.message}>
-                  {e.message}
+                <Td className="hidden whitespace-nowrap xl:table-cell">{eventKindLabel(e.kind)}</Td>
+                {/* A cell ignores max-width; the inner block truncates. The message
+                    takes the width that is left (max-w-0 + w-full), so a long one
+                    cannot push Acknowledge off the right edge. */}
+                <Td className="text-muted">
+                  <div className="max-w-48 truncate">{e.channel_name ?? e.device_name ?? "System"}</div>
                 </Td>
-                <Td className="tabular whitespace-nowrap text-xs text-muted">{eventPeriod(e) ?? ""}</Td>
+                <Td className="w-full max-w-0" title={e.message}>
+                  <div className="truncate">{e.message}</div>
+                </Td>
+                <Td className="tabular hidden whitespace-nowrap text-xs text-muted 2xl:table-cell">{eventPeriod(e) ?? ""}</Td>
                 <Td className="whitespace-nowrap text-xs">{e.acknowledged_at ? <span className="text-muted" title={e.acknowledged_by_name ? `By ${e.acknowledged_by_name}, ${formatDateTime(e.acknowledged_at)}` : undefined}>Acknowledged</span> : <span className="font-medium text-warn">Open</span>}</Td>
                 <Td className="text-right">
                   {!e.acknowledged_at && can("events.acknowledge") && (

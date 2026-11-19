@@ -621,8 +621,8 @@ export function AuditTab() {
                 <Td>
                   <Status status={r.outcome} />
                 </Td>
-                <Td className="max-w-md truncate font-mono text-xs text-muted" title={r.details}>
-                  {r.details === "{}" ? "" : r.details}
+                <Td className="font-mono text-xs text-muted" title={r.details}>
+                  <div className="max-w-md truncate">{r.details === "{}" ? "" : r.details}</div>
                 </Td>
               </tr>
             ))}

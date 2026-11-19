@@ -579,7 +579,8 @@ export function DevicesPage() {
                         {show("location") && <SortTh label="Location" column="location" sort={sort} onSort={onSort} className="hidden min-[1600px]:table-cell" />}
                         {show("serial") && <SortTh label="Serial" column="serial" sort={sort} onSort={onSort} />}
                         {show("clock") && <Th className="hidden min-[1600px]:table-cell">Clock</Th>}
-                        <Th className="pr-4 text-right">Operation</Th>
+                        {/* Pinned to the right edge: on narrow windows the other columns scroll and the actions stay in view. */}
+                        <Th className="right-0 z-20 border-l border-line pr-4 text-right">Operation</Th>
                       </tr>
                     </thead>
                     <tbody ref={tableRef}>
@@ -613,7 +614,7 @@ export function DevicesPage() {
                               e.preventDefault();
                             }}
                             className={cx(
-                              "h-11 cursor-pointer border-b border-line last:border-0 hover:bg-c-low focus-visible:bg-c-low",
+                              "group h-11 cursor-pointer border-b border-line last:border-0 hover:bg-c-low focus-visible:bg-c-low",
                               checked.has(d.id) && "bg-accent-soft",
                               configure?.id === d.id && "bg-c-low",
                             )}
@@ -672,7 +673,15 @@ export function DevicesPage() {
                                 )}
                               </td>
                             )}
-                            <td className="px-2 pr-3" onClick={(e) => e.stopPropagation()}>
+                            <td
+                              className={cx(
+                                // Opaque, so scrolled columns do not show through; the row colours are layered on the surface.
+                                "sticky right-0 border-l border-line bg-surface px-2 pr-3 group-hover:bg-c-low",
+                                checked.has(d.id) && "bg-[linear-gradient(var(--color-accent-soft),var(--color-accent-soft))]",
+                                configure?.id === d.id && "bg-c-low",
+                              )}
+                              onClick={(e) => e.stopPropagation()}
+                            >
                               <div className="flex items-center justify-end gap-0.5">
                                 {canManage && (d.status === "auth_failed" ? (
                                   <IconButton label={`Edit credentials of ${d.name}`} className="text-crit" onClick={() => openEdit(d, "credentials")}>

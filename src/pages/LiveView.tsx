@@ -36,8 +36,8 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { api, errorMessage, type Layout, type StreamProfile, type TreeChannel } from "../services/api";
-import { formatBitrate, safeFileName } from "../services/format";
-import { saveSnapshot } from "../services/snapshot";
+import { formatBitrate } from "../services/format";
+import { saveSnapshot, snapshotName } from "../services/snapshot";
 import { forgetNoSub, loadNoSub, rememberNoSub } from "../services/noSub";
 import { attempt, useApp } from "../services/store";
 import { loadLivePrefs, patchLivePrefs, startupView } from "../services/livePrefs";
@@ -465,7 +465,26 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
     },
     [takeOver],
   );
-  const offerUndo = useCallback((text: string, s: Snapshot) => toast("info", text, { label: "Undo", run: () => restore(s) }), [toast, restore]);
+  // An Undo is for the change that offered it. The next change to the wall
+  // withdraws it, so an old Undo cannot roll back newer work.
+  const undoOffer = useRef<{ id: number; armed: boolean } | null>(null);
+  const offerUndo = useCallback(
+    (text: string, s: Snapshot) => {
+      if (undoOffer.current) useApp.getState().dismissToast(undoOffer.current.id);
+      undoOffer.current = { id: toast("info", text, { label: "Undo", run: () => restore(s) }), armed: false };
+    },
+    [toast, restore],
+  );
+  useEffect(() => {
+    const offer = undoOffer.current;
+    if (!offer) return;
+    // The first change after the offer is its own; any later one withdraws it.
+    if (!offer.armed) offer.armed = true;
+    else {
+      useApp.getState().dismissToast(offer.id);
+      undoOffer.current = null;
+    }
+  }, [working]);
 
   const setGrid = useCallback(
     (rows: number, cols: number) => {
@@ -596,8 +615,8 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
       toast("warning", "No picture is available to capture yet.");
       return;
     }
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    await saveSnapshot(`${safeFileName(channels.get(id)?.name ?? `camera-${id}`)}_${stamp}.jpg`, blob);
+    // Local time in the name, like playback snapshots and clips.
+    await saveSnapshot(snapshotName(channels.get(id)?.name ?? `camera-${id}`, Date.now()), blob);
   };
 
   const setFull = useCallback(async (next: boolean) => {
@@ -889,7 +908,9 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   const sortedLayouts = (layouts.data ?? []).slice().sort((a, b) => Number(b.is_favorite) - Number(a.is_favorite) || a.sort_order - b.sort_order || a.name.localeCompare(b.name));
   const selectedId = working.tiles[selected];
   const selectedStream = selectedId !== null ? stats.data?.streams.find((s) => s.channel_id === selectedId) : undefined;
-  const playing = (stats.data?.streams ?? []).filter((s) => inUse.has(s.channel_id) && s.state === "live").length;
+  // Cameras on screen with a live stream, each counted once: a camera can have
+  // its main and sub stream live at once (the unused one lingers for 120 s).
+  const playing = new Set((stats.data?.streams ?? []).filter((s) => inUse.has(s.channel_id) && s.state === "live").map((s) => s.channel_id)).size;
 
   return (
     <div className="flex min-h-0 flex-1">
@@ -1136,9 +1157,10 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
         </div>
 
         {!fullscreen && (
-          <div className="flex h-[46px] min-w-0 shrink-0 items-center border-t border-line bg-surface" role="toolbar" aria-label="Live view controls">
-          {/* Scrolls on narrow screens; the controls on the right stay pinned. */}
-          <div className="flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto px-2 [scrollbar-width:thin]">
+          <div className="flex min-h-[46px] min-w-0 shrink-0 items-stretch border-t border-line bg-surface" role="toolbar" aria-label="Live view controls" data-snackbar-above>
+          {/* Wraps onto a second row on narrow windows, like Playback's bar, so
+              every control stays visible; the controls on the right stay pinned. */}
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 px-2 py-1">
             {!panelOpen && (
               <IconButton label="Show camera list" size="md" className="!h-8 !w-8" onClick={() => setPanelOpen(true)}>
                 <PanelLeftOpen size={17} />
@@ -1211,7 +1233,8 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
               {touring ? (touring.scheduled ? "Stop scheduled tour" : "Stop tour") : "Start tour"}
             </Button>
             <div className="mx-1 hidden h-6 w-px bg-line xl:block" />
-            <span className="hidden truncate text-[11.5px] text-muted 2xl:inline" aria-live="off">
+            {/* Fills the space that is left and truncates, so it never forces a second row (it did at 1920 px). */}
+            <span className="hidden min-w-0 grow basis-0 truncate text-[11.5px] text-muted 2xl:block" aria-live="off">
               {stats.data ? (
                 <>
                   <b className="font-medium text-fg">{formatBitrate(stats.data.total_bitrate_kbps)}</b> · viewers{" "}
@@ -1225,7 +1248,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
                 </>
               ) : null}
             </span>
-            <span className="flex-1" />
+            <span className="flex-1 2xl:hidden" />
             <Select aria-label="Video quality" title="Auto: high quality on small grids, low on large ones" className="!h-8 !w-[124px] !text-xs" value={mode} onChange={(e) => setMode(e.target.value as Mode)}>
               {(Object.keys(QUALITY_LABEL) as Mode[]).map((m) => (
                 <option key={m} value={m}>
@@ -1270,7 +1293,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
               </IconButton>
             )}
           </div>
-          <div className="flex h-full shrink-0 items-center gap-1 border-l border-line pl-2 pr-2">
+          <div className="flex shrink-0 items-center gap-1 self-stretch border-l border-line pl-2 pr-2">
             {stats.data && (
               <span className="tabular whitespace-nowrap px-1 text-[11.5px] text-muted" title="Cameras playing / cameras on screen">
                 <b className="font-medium text-fg">{playing}</b>/{inUse.size} live

@@ -919,7 +919,8 @@ export function ContextMenu({ x, y, items, onClose, label = "Actions" }: { x: nu
       role="menu"
       aria-label={label}
       style={{ left, top, boxShadow: "var(--shadow)" }}
-      className="rise fixed z-[60] min-w-56 rounded-xl border border-line-strong bg-c-high p-1.5"
+      // Above toasts (z-[70]): a toast must not cover the menu just opened (D-14).
+      className="rise fixed z-[75] min-w-56 rounded-xl border border-line-strong bg-c-high p-1.5"
       onMouseDown={(e) => e.stopPropagation()}
     >
       {items.map((item) => (

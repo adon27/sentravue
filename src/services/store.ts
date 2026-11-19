@@ -60,7 +60,7 @@ interface State {
   openSettings: (section: SettingsSection) => void;
   openDevice: (id: number) => void;
   /** `sticky` keeps the snackbar until the operator dismisses it (critical alerts). */
-  toast: (kind: Toast["kind"], text: string, action?: Toast["action"], opts?: { sticky?: boolean }) => void;
+  toast: (kind: Toast["kind"], text: string, action?: Toast["action"], opts?: { sticky?: boolean }) => number;
   dismissToast: (id: number) => void;
   loadSettings: () => Promise<void>;
   can: (permission: string) => boolean;
@@ -146,18 +146,21 @@ export const useApp = create<State>((set, get) => ({
   openDevice: (id) => set({ page: "devices", focusDevice: id }),
 
   // Timers live in the snackbar list, which pauses them on hover and focus
-  // (FE-10). At most five are kept; sticky ones are dropped last.
+  // (FE-10). At most five are kept; sticky ones are dropped last. The same
+  // message again replaces the one showing (and restarts its time) instead of
+  // stacking: five "No more frames here" were shown at once. Returns the id.
   toast: (kind, text, action, opts) => {
     const id = toastId++;
     const ttl = opts?.sticky ? 0 : kind === "error" || action ? 9000 : 5000;
     set((s) => {
-      const next = [...s.toasts, { id, kind, text, action, ttl }];
+      const next = [...s.toasts.filter((t) => !(t.kind === kind && t.text === text)), { id, kind, text, action, ttl }];
       while (next.length > 5) {
         const drop = next.findIndex((t) => t.ttl !== 0);
         next.splice(drop === -1 ? 0 : drop, 1);
       }
       return { toasts: next };
     });
+    return id;
   },
 
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),

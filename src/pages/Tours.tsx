@@ -142,7 +142,8 @@ export function ToursPage() {
           A tour shows cameras in turn, like SmartPSS's Tour & Task.
         </EmptyState>
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-[220px_1fr_300px] gap-3 px-5 pb-5">
+        <div className="grid min-h-0 flex-1 grid-cols-[160px_minmax(0,1fr)_240px] gap-3 px-5 pb-5 min-[1200px]:grid-cols-[220px_minmax(0,1fr)_300px]">
+          {/* Narrower side columns on small windows leave the editor room (D-20). */}
           {/* Tours */}
           <nav aria-label="Tours" className="min-h-0 overflow-auto rounded-[12px] border border-line p-1.5">
             {tours.map((t) => (
@@ -211,7 +212,7 @@ export function ToursPage() {
 
               {window && (
                 <div>
-                  <div className="mb-1.5 flex items-center justify-between">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                     <h3 className="text-xs font-medium text-muted">Window {win + 1}: cameras in order</h3>
                     {window.entries.length > 1 && (
                       <label className="flex items-center gap-1.5 text-xs text-muted">

@@ -216,7 +216,8 @@ function Timeline({
           </form>
         </div>
       )}
-      <div className="mb-1.5 flex items-center gap-4 text-[11px] text-muted">
+      {/* Wraps on narrow windows so the zoom buttons stay on screen. */}
+      <div className="mb-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted">
         {legend.map(([tone, label]) => (
           <span key={label} className="flex items-center gap-1.5">
             <i className={cx("inline-block h-2 w-3 rounded-sm", BAR_TONE[tone])} style={striped(tone)} aria-hidden />
@@ -1137,7 +1138,8 @@ export function PlaybackPage() {
           </button>
         )}
         <div className={cx("flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3", fullscreen && "hidden")}>
-          <span className="tabular text-xs text-muted">{countText}</span>
+          {/* One line: the camera chips beside it scroll instead (it wrapped and was cut off). */}
+          <span className="tabular shrink-0 whitespace-nowrap text-xs text-muted">{countText}</span>
           {tabs.length > 1 && (
             <div role="tablist" aria-label="Camera to play" className="ml-2 flex min-w-0 gap-1 overflow-x-auto">
               {tabs.map((g) => (
@@ -1300,7 +1302,8 @@ export function PlaybackPage() {
                   )}
                 </div>
               )}
-              {recPos !== null && recState !== "idle" && (
+              {/* One window only: in a grid it lay over tile 1's own title and badge. */}
+              {!grid && recPos !== null && recState !== "idle" && (
                 <div className="tabular pointer-events-none absolute left-3 top-3 z-20 rounded-md bg-black/60 px-2 py-1 font-mono text-xs text-white">
                   {activeDevice.name} · {new Date(recPos).toLocaleDateString()} {CLOCK.format(new Date(recPos))}
                 </div>
@@ -1351,7 +1354,7 @@ export function PlaybackPage() {
           )}
         </div>
 
-        <div className="border-t border-line bg-surface">
+        <div className="border-t border-line bg-surface" data-snackbar-above>
           <div className="flex flex-wrap items-center gap-1 px-3 pt-2" role="toolbar" aria-label="Playback controls">
             <IconButton label="Previous frame (,)" size="md" disabled={nvr ? !recCanStep : !current} onClick={() => step(-1)}>
               <ChevronLeft size={18} />

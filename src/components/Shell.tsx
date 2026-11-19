@@ -276,13 +276,62 @@ function useDialogOpen(): boolean {
   return open;
 }
 
+/**
+ * Distance from the bottom of the window that keeps toasts clear of a bottom
+ * control bar (an element marked `data-snackbar-above`, such as the Live View
+ * and Playback toolbars), or null when there is none. Without it a toast with
+ * Undo, which waits while the mouse is over it, covered the grid buttons (D-14).
+ * Exported for tests.
+ */
+export function bottomBarOffset(doc: Document = document, viewHeight = window.innerHeight): number | null {
+  const bar = doc.querySelector("[data-snackbar-above]");
+  if (!bar) return null;
+  const r = bar.getBoundingClientRect();
+  if (r.width === 0 && r.height === 0) return null;
+  return Math.max(0, Math.round(viewHeight - r.top)) + 16;
+}
+
+function useBottomBarOffset(): number | null {
+  const [offset, setOffset] = useState<number | null>(null);
+  useEffect(() => {
+    let watched: Element | null = null;
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => check()) : null;
+    const check = () => {
+      setOffset(bottomBarOffset());
+      const bar = document.querySelector("[data-snackbar-above]");
+      if (bar !== watched) {
+        if (watched) ro?.unobserve(watched);
+        if (bar) ro?.observe(bar);
+        watched = bar;
+      }
+    };
+    check();
+    // Bars come and go with pages and full screen; their height changes with wrapping.
+    const mo = new MutationObserver(check);
+    mo.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener("resize", check);
+    return () => {
+      mo.disconnect();
+      ro?.disconnect();
+      window.removeEventListener("resize", check);
+    };
+  }, []);
+  return offset;
+}
+
 /** Exported for tests. */
 export function Snackbars() {
   const toasts = useApp((s) => s.toasts);
   const dismiss = useApp((s) => s.dismissToast);
   const dialogOpen = useDialogOpen();
+  const barOffset = useBottomBarOffset();
   return (
-    <div className={cx("pointer-events-none fixed z-[70] flex w-[380px] flex-col gap-2", snackbarPosition(dialogOpen))} role="status" aria-live="polite">
+    <div
+      className={cx("pointer-events-none fixed z-[70] flex w-[380px] flex-col gap-2", snackbarPosition(dialogOpen))}
+      style={!dialogOpen && barOffset !== null ? { bottom: barOffset } : undefined}
+      role="status"
+      aria-live="polite"
+    >
       {toasts.map((t) => (
         <Snackbar key={t.id} t={t} onDismiss={() => dismiss(t.id)} />
       ))}
