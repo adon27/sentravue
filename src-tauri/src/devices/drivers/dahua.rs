@@ -244,6 +244,81 @@ pub async fn search(
     from: NaiveDateTime,
     to: NaiveDateTime,
 ) -> AppResult<Vec<super::RecordSpan>> {
+    Ok(found_pages(http, n, from, to).await?.iter().flat_map(|kv| parse_found_files(kv).0).collect())
+}
+
+/// One recording file as the recorder stores it: where it is on disk, which
+/// playback over the private protocol (TCP 37777) needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordFile {
+    pub start: NaiveDateTime,
+    pub end: NaiveDateTime,
+    pub disk: u32,
+    pub cluster: u32,
+    pub partition: u32,
+}
+
+/// The recording files of channel `n` (1-based) between `from` and `to`,
+/// in the recorder's clock, oldest first.
+pub async fn find_files(
+    http: &DeviceHttp,
+    n: i64,
+    from: NaiveDateTime,
+    to: NaiveDateTime,
+) -> AppResult<Vec<RecordFile>> {
+    let mut files: Vec<RecordFile> =
+        found_pages(http, n, from, to).await?.iter().flat_map(parse_record_files).collect();
+    files.sort_by_key(|f| (f.start, f.end));
+    files.dedup();
+    Ok(files)
+}
+
+/// Parses one `findNextFile` page into files; entries without a disk
+/// location are left out.
+pub fn parse_record_files(kv: &BTreeMap<String, String>) -> Vec<RecordFile> {
+    #[derive(Default)]
+    struct Item {
+        start: Option<NaiveDateTime>,
+        end: Option<NaiveDateTime>,
+        disk: Option<u32>,
+        cluster: Option<u32>,
+        partition: u32,
+    }
+    let mut items: BTreeMap<usize, Item> = BTreeMap::new();
+    for (k, v) in kv {
+        let Some(rest) = k.strip_prefix("items[") else { continue };
+        let Some((index, field)) = rest.split_once(']') else { continue };
+        let Ok(index) = index.parse::<usize>() else { continue };
+        let e = items.entry(index).or_default();
+        let time = || NaiveDateTime::parse_from_str(v, "%Y-%m-%d %H:%M:%S").ok();
+        match field {
+            ".StartTime" => e.start = time(),
+            ".EndTime" => e.end = time(),
+            ".Disk" => e.disk = v.trim().parse().ok(),
+            ".Cluster" => e.cluster = v.trim().parse().ok(),
+            ".Partition" => e.partition = v.trim().parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    items
+        .into_values()
+        .filter_map(|i| match (i.start, i.end, i.disk, i.cluster) {
+            (Some(start), Some(end), Some(disk), Some(cluster)) if end > start => {
+                Some(RecordFile { start, end, disk, cluster, partition: i.partition })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The raw `findNextFile` pages of a search: create a finder, start the
+/// search, read pages, then always close and destroy it.
+async fn found_pages(
+    http: &DeviceHttp,
+    n: i64,
+    from: NaiveDateTime,
+    to: NaiveDateTime,
+) -> AppResult<Vec<BTreeMap<String, String>>> {
     let object = cgi(http, "/cgi-bin/mediaFileFind.cgi?action=factory.create")
         .await?
         .remove("result")
@@ -260,20 +335,20 @@ pub async fn search(
             ),
         )
         .await?;
-        let mut spans = Vec::new();
+        let mut pages = Vec::new();
         for _ in 0..SEARCH_MAX_PAGES {
             let kv = cgi(
                 http,
                 &format!("/cgi-bin/mediaFileFind.cgi?action=findNextFile&object={object}&count={SEARCH_PAGE}"),
             )
             .await?;
-            let (page, found) = parse_found_files(&kv);
-            spans.extend(page);
+            let found = kv.get("found").and_then(|v| v.parse().ok()).unwrap_or(0usize);
+            pages.push(kv);
             if found < SEARCH_PAGE {
                 break;
             }
         }
-        Ok(spans)
+        Ok(pages)
     }
     .await;
     // Release the finder whatever happened.

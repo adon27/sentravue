@@ -54,6 +54,14 @@ const CMD_SUBCONN: u8 = 0xf1;
 const CMD_TEXT: u8 = 0xf4;
 const CMD_RPC: u8 = 0xf6;
 const CMD_LIVE_DATA: u8 = 0xbc;
+/// Playback of one recording file from a time (binary flavour).
+const CMD_PLAYBACK: u8 = 0xc2;
+const CMD_PLAYBACK_STOP: u8 = 0xc9;
+/// Playback media; an empty one marks the end of the requested range.
+const CMD_PLAYBACK_DATA: u8 = 0xbb;
+/// Sub-connection kinds (`0xf1` header byte 12).
+const SUBCONN_LIVE: u8 = 1;
+const SUBCONN_PLAYBACK: u8 = 2;
 
 const LOGIN_OK: u16 = 0x0008;
 
@@ -322,11 +330,11 @@ fn parse_challenge(body: &[u8]) -> Option<(String, String)> {
     Some((realm, random))
 }
 
-fn subconn_request(session: u32, channel: u32) -> [u8; HEADER_LEN] {
+fn subconn_request(session: u32, channel: u32, kind: u8) -> [u8; HEADER_LEN] {
     let mut h = header(CMD_SUBCONN, 0);
     h[2] = (channel >> 8) as u8;
     h[8..12].copy_from_slice(&session.to_le_bytes());
-    h[12] = 1; // live
+    h[12] = kind;
     h[13] = channel as u8;
     h
 }
@@ -512,6 +520,18 @@ async fn open_media(
     target: &DvripTarget,
     login: &Login,
 ) -> Result<(TcpStream, Media), RtspError> {
+    open_connection(main, target, login, false).await
+}
+
+/// Opens the media connection bound to the login session. Live video is
+/// asked for at once; a playback connection is only opened, and each file
+/// is then asked for with [`playback_request`] or `PlayBack.General`.
+async fn open_connection(
+    main: &mut TcpStream,
+    target: &DvripTarget,
+    login: &Login,
+    playback: bool,
+) -> Result<(TcpStream, Media), RtspError> {
     let stream = target.sub as u8;
     if login.version <= 5 {
         if target.channel as usize > 24 || target.channel as usize > (login.channel_count as usize).max(16) {
@@ -521,7 +541,11 @@ async fn open_media(
         timed(
             "opening the video connection",
             REPLY_TIMEOUT,
-            write_packet(&mut media, &subconn_request(login.session, target.channel), &[]),
+            write_packet(
+                &mut media,
+                &subconn_request(login.session, target.channel, if playback { SUBCONN_PLAYBACK } else { SUBCONN_LIVE }),
+                &[],
+            ),
         )
         .await?;
         let reply = timed("opening the video connection", REPLY_TIMEOUT, read_packet(&mut media)).await?;
@@ -530,6 +554,9 @@ async fn open_media(
                 "private protocol: unexpected answer 0x{:02x} to the video connection",
                 reply.cmd()
             )));
+        }
+        if playback {
+            return Ok((media, Media::Binary));
         }
         let (h, b) = monitor_request(Some((target.channel, target.sub)), login.channel_count);
         timed("asking for video", REPLY_TIMEOUT, write_packet(main, &h, &b)).await?;
@@ -572,6 +599,9 @@ async fn open_media(
             return Err(RtspError::Connection(format!("private protocol: video connection refused ({f})")));
         }
         break;
+    }
+    if playback {
+        return Ok((media, Media::Text { connection: cid }));
     }
     let kv = text_request(
         main,
@@ -770,6 +800,343 @@ struct DhavFrame {
     payload: Vec<u8>,
 }
 
+// ---------------------------------------------------------------- playback
+
+type RecordFile = crate::devices::drivers::dahua::RecordFile;
+
+/// Date and time packed into 32 bits, as DVRIP and DHAV carry them:
+/// seconds in bits 0-5, minutes 6-11, hours 12-16, day 17-21, month 22-25,
+/// year - 2000 in 26-31.
+fn packed_time(t: chrono::NaiveDateTime) -> u32 {
+    use chrono::{Datelike, Timelike};
+    ((t.year().rem_euclid(100) as u32) << 26)
+        | (t.month() << 22)
+        | (t.day() << 17)
+        | (t.hour() << 12)
+        | (t.minute() << 6)
+        | t.second()
+}
+
+/// Binary playback request (`0xc2`, on the main connection): one recording
+/// file, from `from` (which may lie inside the file) to `to`. Layout and
+/// test vector from BetterNVR's `Dvrip.playback` (see
+/// `docs/dvrip-fallback.md`); the recorder sends no answer.
+fn playback_request(
+    channel: u32,
+    file: &RecordFile,
+    from: chrono::NaiveDateTime,
+    to: chrono::NaiveDateTime,
+) -> [u8; HEADER_LEN] {
+    use chrono::{Datelike, Timelike};
+    let mut h = header(CMD_PLAYBACK, 0);
+    h[2] = (channel >> 8) as u8;
+    h[8] = channel as u8;
+    h[9..11].copy_from_slice(&(from.year() as u16).to_le_bytes());
+    h[11] = from.month() as u8;
+    h[12] = from.day() as u8;
+    h[13] = from.hour() as u8;
+    h[14] = from.minute() as u8;
+    h[15] = from.second() as u8;
+    h[16] = file.disk as u8;
+    h[17..21].copy_from_slice(&file.cluster.to_le_bytes());
+    h[26] = (file.disk >> 8) as u8;
+    h[27] = 1; // the start may lie inside the file
+    h[28..32].copy_from_slice(&packed_time(to).to_le_bytes());
+    h
+}
+
+fn playback_stop_request(channel: u32) -> [u8; HEADER_LEN] {
+    let mut h = header(CMD_PLAYBACK_STOP, 0);
+    h[2] = (channel >> 8) as u8;
+    h[8] = channel as u8;
+    h
+}
+
+/// `Y&M&D&h&m&s`, not zero-padded: how the text commands take times.
+fn text_time(t: chrono::NaiveDateTime) -> String {
+    t.format("%Y&%-m&%-d&%-H&%-M&%-S").to_string()
+}
+
+/// Text playback request (protocol version > 5). `channel` is 1-based here
+/// (live `Monitor.General` counts from 0).
+fn playback_text(
+    channel: u32,
+    connection: &str,
+    file: &RecordFile,
+    from: chrono::NaiveDateTime,
+    to: chrono::NaiveDateTime,
+) -> String {
+    format!(
+        "Method:GetParameterNames\r\nParameterName:Dahua.Device.Network.PlayBack.General\r\nchannel:{channel}\r\n\
+         ConnectionID:{connection}\r\nStartTime:{}\r\nEndTime:{}\r\nDriveNo:{}\r\nClusterNo:{}\r\nHint:{}\r\n\
+         Type:0\r\nIFrames:0\r\nIsTime:1\r\nOffLength:0\r\nDirection:0\r\nRecordStream:0\r\n\r\n",
+        text_time(from),
+        text_time(to),
+        file.disk,
+        file.cluster,
+        if file.partition == 0 { 1 } else { file.partition },
+    )
+}
+
+/// Stops one file's playback and releases its media connection, best effort.
+async fn stop_file(main: &mut TcpStream, channel: u32, media: &Media, tid: &mut u32) {
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        match media {
+            Media::Binary => {
+                let _ = write_packet(main, &playback_stop_request(channel), &[]).await;
+            }
+            Media::Text { connection } => {
+                for body in [
+                    format!(
+                        "Method:GetParameterNames\r\nParameterName:Dahua.Device.Network.PlayBack.Stop\r\n\
+                         channel:{channel}\r\nConnectionID:{connection}\r\n\r\n"
+                    ),
+                    format!(
+                        "Method:DeleteObject\r\nParameterName:Dahua.Device.Network.ControlConnection.Passive\r\n\
+                         ConnectionID:{connection}\r\n\r\n"
+                    ),
+                ] {
+                    *tid += 1;
+                    let full = format!("TransactionID:{}\r\n{body}", *tid);
+                    if write_packet(main, &header(CMD_TEXT, full.len()), full.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            Media::Nothing => {}
+        }
+    })
+    .await;
+}
+
+/// A recorder playback over the private protocol: the recording files that
+/// cover the range (from the recorder's own search) and the range, in the
+/// recorder's clock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybackPlan {
+    pub files: Vec<RecordFile>,
+    pub from: chrono::NaiveDateTime,
+    pub to: chrono::NaiveDateTime,
+}
+
+/// Where and what to play over the private protocol when RTSP refuses a
+/// recorder playback: the channel, the range (recorder's clock) and the
+/// device, whose own search finds the files to play.
+#[derive(Clone)]
+pub struct PlaybackSource {
+    pub target: DvripTarget,
+    pub from: chrono::NaiveDateTime,
+    pub to: chrono::NaiveDateTime,
+    pub device: crate::devices::repo::DeviceCredentials,
+    /// Speed to deliver at (1 = real time); `None`: as fast as the recorder
+    /// sends (clip export).
+    pub speed: Option<f32>,
+}
+
+/// How far ahead of real time (at the playback speed) pictures may be
+/// delivered; the player's own short buffer absorbs the rest.
+const PACE_LEAD: Duration = Duration::from_millis(500);
+
+/// Holds delivery to the playback speed. Over 37777 a recorder sends a
+/// playback as fast as it can (.52: 110 pictures a second of 25 fps
+/// footage, 4.4x); waiting here stops reading the connection, so the
+/// recorder waits too.
+struct Pace {
+    speed: f64,
+    start: Option<(Instant, i64)>,
+}
+
+impl Pace {
+    fn new(speed: f32) -> Self {
+        Pace { speed: f64::from(speed).clamp(0.1, 16.0), start: None }
+    }
+
+    /// How long to wait before delivering the picture at `media_us`.
+    fn wait_for(&mut self, media_us: i64, now: Instant) -> Option<Duration> {
+        let (t0, m0) = *self.start.get_or_insert((now, media_us));
+        let due = t0 + Duration::from_micros(((media_us - m0).max(0) as f64 / self.speed) as u64);
+        due.checked_duration_since(now + PACE_LEAD).filter(|d| !d.is_zero())
+    }
+}
+
+impl std::fmt::Debug for PlaybackSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlaybackSource")
+            .field("target", &self.target)
+            .field("from", &self.from)
+            .field("to", &self.to)
+            .finish()
+    }
+}
+
+impl PlaybackSource {
+    /// The recording files covering the range, from the recorder's search.
+    pub async fn plan(&self) -> Result<PlaybackPlan, RtspError> {
+        use crate::error::AppError;
+        let failed = |e: AppError| match e {
+            AppError::DeviceAuth => RtspError::Auth,
+            e => RtspError::Connection(format!("finding the recording files: {e}")),
+        };
+        let http =
+            crate::devices::drivers::http::DeviceHttp::new(&self.device, Duration::from_secs(20)).map_err(failed)?;
+        let files = crate::devices::drivers::dahua::find_files(&http, self.target.channel as i64, self.from, self.to)
+            .await
+            .map_err(failed)?;
+        Ok(PlaybackPlan { files, from: self.from, to: self.to })
+    }
+}
+
+/// The part of each file to play, in order.
+fn playback_pieces(plan: &PlaybackPlan) -> Vec<(RecordFile, chrono::NaiveDateTime, chrono::NaiveDateTime)> {
+    let mut files = plan.files.clone();
+    files.sort_by_key(|f| f.start);
+    files
+        .into_iter()
+        .filter(|f| f.end > plan.from && f.start < plan.to)
+        .map(|f| {
+            let (a, b) = (f.start.max(plan.from), f.end.min(plan.to));
+            (f, a, b)
+        })
+        .filter(|(_, a, b)| b > a)
+        .collect()
+}
+
+/// Logs in and plays `plan` file after file, forwarding frames to `sink`;
+/// the same contract as [`super::rtsp::run`] for a playback: `Ok(())` once
+/// the range has been played. Timestamps carry on from `media_offset` (the
+/// footage already played). The recorder starts each file at the key frame
+/// at or just before the time asked (up to a few seconds earlier).
+#[allow(clippy::too_many_arguments)]
+pub async fn run_playback(
+    target: &DvripTarget,
+    plan: &PlaybackPlan,
+    username: &str,
+    password: &str,
+    state: &DvripState,
+    media_offset: Duration,
+    speed: Option<f32>,
+    sink: &mut dyn Sink,
+    mut on_playing: impl FnMut() + Send,
+) -> Result<(), RtspError> {
+    if target.channel == 0 {
+        return Err(RtspError::BadAddress("channel 0 does not exist on the recorder".into()));
+    }
+    let mut pace = speed.map(Pace::new);
+    let pieces = playback_pieces(plan);
+    if pieces.is_empty() {
+        return Err(RtspError::Connection("private protocol: no recording file covers this time".into()));
+    }
+    let (mut main, login) = login(target, username, password, state).await?;
+    tracing::info!(
+        host = %target.host,
+        channel = target.channel,
+        version = login.version,
+        files = pieces.len(),
+        "private-protocol playback login accepted"
+    );
+    let base_us = media_offset.as_micros() as i64;
+    let mut parser = DhavParser::default();
+    let mut video = Assembler::default();
+    let mut frames = Vec::new();
+    let mut announced = false;
+    let mut tid = 10u32;
+    let mut last_heartbeat = Instant::now();
+    let mut result = Ok(());
+    for (file, from, to) in pieces {
+        video.next_file();
+        let (mut media, kind) = match open_connection(&mut main, target, &login, true).await {
+            Ok(m) => m,
+            Err(e) => {
+                result = Err(e);
+                break;
+            }
+        };
+        let asked = match &kind {
+            Media::Text { connection } => {
+                tid += 1;
+                match text_request(&mut main, tid, &playback_text(target.channel, connection, &file, from, to)).await {
+                    Ok(kv) => match fault(&kv) {
+                        None => Ok(()),
+                        Some(f) => Err(RtspError::Connection(format!("private protocol: playback refused ({f})"))),
+                    },
+                    Err(e) => Err(e),
+                }
+            }
+            _ => {
+                let request = playback_request(target.channel, &file, from, to);
+                timed("asking for the recording", REPLY_TIMEOUT, write_packet(&mut main, &request, &[])).await
+            }
+        };
+        if let Err(e) = asked {
+            stop_file(&mut main, target.channel, &kind, &mut tid).await;
+            result = Err(e);
+            break;
+        }
+        // While a file plays the main connection is only written to
+        // (heartbeats); whatever it receives waits there unread.
+        let played: Result<(), RtspError> = loop {
+            let p = match tokio::time::timeout(FRAME_TIMEOUT, read_packet(&mut media)).await {
+                Err(_) => break Err(RtspError::Timeout("waiting for video (video loss, private protocol)".into())),
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break Ok(()),
+                Ok(Err(e)) => break Err(io_error("receiving video", e)),
+                Ok(Ok(p)) => p,
+            };
+            if last_heartbeat.elapsed() >= HEARTBEAT {
+                last_heartbeat = Instant::now();
+                if let Err(e) = write_packet(&mut main, &header(CMD_HEARTBEAT, 0), &[]).await {
+                    break Err(io_error("keeping the session", e));
+                }
+            }
+            if p.cmd() != CMD_PLAYBACK_DATA && p.cmd() != CMD_LIVE_DATA {
+                continue;
+            }
+            // An empty media packet: this file's part has been played.
+            if p.body.is_empty() {
+                break Ok(());
+            }
+            parser.feed(&p.body, &mut frames);
+            let mut failed = None;
+            'frames: for f in frames.drain(..) {
+                match video.push(f) {
+                    Err(e) => {
+                        failed = Some(e);
+                        break 'frames;
+                    }
+                    Ok(out) => {
+                        for o in out {
+                            match o {
+                                Out::Config(c) => sink.on_config(c),
+                                Out::Frame { payload, key, media_us } => {
+                                    if let Some(wait) = pace.as_mut().and_then(|p| p.wait_for(media_us, Instant::now()))
+                                    {
+                                        tokio::time::sleep(wait).await;
+                                    }
+                                    if !announced {
+                                        announced = true;
+                                        on_playing();
+                                    }
+                                    sink.on_frame(Frame::new(&payload, base_us + media_us, key), 0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(e) = failed {
+                break Err(e);
+            }
+        };
+        stop_file(&mut main, target.channel, &kind, &mut tid).await;
+        drop(media);
+        if let Err(e) = played {
+            result = Err(e);
+            break;
+        }
+    }
+    stop(&mut main, target, &login, &Media::Nothing).await;
+    result
+}
+
 const DHAV_I: u8 = 0xfd;
 const DHAV_P: u8 = 0xfc;
 const DHAV_B: u8 = 0xfb;
@@ -901,6 +1268,14 @@ struct Assembler {
 }
 
 impl Assembler {
+    /// The next recording file follows on: its millisecond counter starts
+    /// afresh, so the timeline carries on one frame (40 ms) later.
+    fn next_file(&mut self) {
+        if self.last_ms.take().is_some() {
+            self.media_ms += 40;
+        }
+    }
+
     fn push(&mut self, f: DhavFrame) -> Result<Vec<Out>, RtspError> {
         if let Some(c) = f.codec {
             self.codec = Some(match c {

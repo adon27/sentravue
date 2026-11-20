@@ -86,6 +86,30 @@ async function renderPage() {
 }
 
 describe("Playback", () => {
+  it("ticking a camera into the grid searches that camera only; Search asks again (.52 wait)", async () => {
+    await renderPage();
+    const searches = (id: number) => invoke.mock.calls.filter((c) => c[0] === "search_device_recordings" && !(c[1] as { background?: boolean }).background && (c[1] as { channelId: number }).channelId === id).length;
+    expect(searches(100)).toBe(1);
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole("group", { name: "Playback windows" })).getByRole("button", { name: "4" }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Expand Library NVR" }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("checkbox", { name: /Stacks/ }));
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    // Reading Hall was answered already: not searched again for this tick.
+    expect(searches(100)).toBe(1);
+    expect(searches(101)).toBe(1);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Search" }));
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    expect(searches(100)).toBe(2);
+  });
+
   it("searches the recorder by default, in this computer's local time", async () => {
     await renderPage();
     const call = invoke.mock.calls.find((c) => c[0] === "search_device_recordings")!;

@@ -375,6 +375,9 @@ function Timeline({
   );
 }
 
+/** How long a recorder's answer for a camera is reused when it is ticked again (see recSearches). */
+const REUSE_ANSWER_MS = 60_000;
+
 export function PlaybackPage() {
   const can = useApp((s) => s.can);
   const toast = useApp((s) => s.toast);
@@ -391,7 +394,7 @@ export function PlaybackPage() {
   const [type, setType] = useState("");
   // Recorders first, as in SmartPSS; "This computer" plays CUL VMS's own recordings.
   const [source, setSource] = useState<"nvr" | "local">("nvr");
-  const [query, setQuery] = useState<{ range: Range; ids: number[]; type: string; source: "nvr" | "local" } | null>(null);
+  const [query, setQuery] = useState<{ range: Range; ids: number[]; type: string; source: "nvr" | "local"; fresh?: boolean } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [fallbackFilter, setFallbackFilter] = useState("");
 
@@ -414,6 +417,15 @@ export function PlaybackPage() {
   // its own answer arrives (cameras of one recorder are searched in turn).
   const [device, setDevice] = useState<{ loading: boolean; results: Map<number, DeviceRecordings | { error: string }> }>({ loading: false, results: new Map() });
   const activeRef = useRef<number | null>(null);
+  /**
+   * Recorder searches by camera and range, running or answered. Ticking one
+   * more camera into a grid searches that camera only, and a search still
+   * running is waited for, not sent again: each tick used to re-search every
+   * chosen camera, one after another on the recorder (12 cameras: 78
+   * searches; playback on .52 and .43 waited 5-58 s). An answer is reused
+   * for REUSE_ANSWER_MS (newer recordings appear after that); Search refreshes.
+   */
+  const recSearches = useRef(new Map<string, { done: boolean; failed: boolean; at: number; answer: Promise<DeviceRecordings | { error: string }> }>());
   useEffect(() => {
     if (!query || query.source !== "nvr") {
       // An unfinished recorder search no longer counts (the calendar waits for it).
@@ -427,11 +439,29 @@ export function PlaybackPage() {
     const first = activeRef.current;
     const ids = first !== null && query.ids.includes(first) ? [first, ...query.ids.filter((id) => id !== first)] : query.ids;
     let left = ids.length;
-    const ask = (id: number) =>
-      api
+    const range = `|${from}|${to}`;
+    // Only this range is kept.
+    for (const k of [...recSearches.current.keys()]) if (!k.endsWith(range)) recSearches.current.delete(k);
+    const answerFor = (id: number) => {
+      const key = `${id}${range}`;
+      const known = recSearches.current.get(key);
+      if (known && (!known.done || (!query.fresh && !known.failed && Date.now() - known.at < REUSE_ANSWER_MS))) return known.answer;
+      const entry = { done: false, failed: false, at: 0, answer: null as unknown as Promise<DeviceRecordings | { error: string }> };
+      entry.answer = api
         .searchDeviceRecordings(id, from, to)
         .then((r): DeviceRecordings | { error: string } => r)
         .catch((e: unknown) => ({ error: errorMessage(e) }))
+        .then((r) => {
+          entry.done = true;
+          entry.at = Date.now();
+          entry.failed = "error" in r;
+          return r;
+        });
+      recSearches.current.set(key, entry);
+      return entry.answer;
+    };
+    const ask = (id: number) =>
+      answerFor(id)
         .then((r) => {
           if (!alive) return;
           left -= 1;
@@ -483,13 +513,13 @@ export function PlaybackPage() {
   const activeId = nvr ? (activeDevice?.channelId ?? null) : (activeGroup?.channelId ?? null);
 
   const runSearch = useCallback(
-    (ids: number[], range: Range, t: string, src: "nvr" | "local") => {
+    (ids: number[], range: Range, t: string, src: "nvr" | "local", fresh = false) => {
       const err = validRange(range) ?? (src === "nvr" && range.to - range.from > 7 * 86_400_000 ? "Recorders can be searched at most 7 days at a time." : null);
       if (err) return setFormError(err);
       if (ids.length === 0) return setFormError("Choose at least one camera.");
       setFormError(null);
       setActive(ids[0]);
-      setQuery({ range, ids, type: t, source: src });
+      setQuery({ range, ids, type: t, source: src, fresh });
     },
     [],
   );
@@ -528,7 +558,8 @@ export function PlaybackPage() {
   };
 
   // Search and ticking a camera both use the Start and End fields as they are now.
-  const search = () => runSearch([...picked].filter((id) => recordable.has(id)), rangeFromText(fromText, toText), type, source);
+  // The Search button asks the recorder again (new recordings since).
+  const search = () => runSearch([...picked].filter((id) => recordable.has(id)), rangeFromText(fromText, toText), type, source, true);
   const typeOptions = recordTypesFor(source);
   const changeSource = (s: "nvr" | "local") => {
     setSource(s);

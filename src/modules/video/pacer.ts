@@ -31,6 +31,21 @@ const RATES = [0.25, 0.5, 1, 2, 4, 8];
 const RATE_TOLERANCE = 0.25;
 /** A pause in arrivals this long (a network stall) spoils a rate measurement. */
 const STALL_MS = 500;
+/**
+ * How long pictures really wait is checked over this window. If even the
+ * shortest wait was more than the delay plus TRIM_SLACK_MS, the schedule
+ * has drifted later than it needs to (each re-anchor after a late picture
+ * can add to it, and nothing else takes it back).
+ */
+const TRIM_WINDOW_MS = 1000;
+const TRIM_SLACK_MS = 20;
+/**
+ * The excess is taken back by at most this share of the time between two
+ * pictures, per picture (up to TRIM_STEP_MS): the video runs up to a quarter
+ * faster for a moment, and no two pictures land on one screen refresh.
+ */
+const TRIM_SHARE = 0.25;
+const TRIM_STEP_MS = 12;
 /** A picture due within this much of the tick is shown on it. */
 const TICK_SLACK_MS = 4;
 
@@ -61,6 +76,11 @@ export class Pacer<T extends Timed> {
   private winPts = 0;
   private winWall = 0;
   private winOpen = false;
+  /** Shortest wait of a newly queued picture in the current trim window (ms). */
+  private minWait = Infinity;
+  private trimSince = 0;
+  /** Excess delay still to take back (ms). */
+  private trim = 0;
 
   constructor(options: PacerOptions = {}) {
     const rate = options.rate ?? 1;
@@ -87,6 +107,27 @@ export class Pacer<T extends Timed> {
     this.anchorPts = pts;
     this.anchorWall = wall;
     this.anchored = true;
+    // A new schedule: measure the waits afresh.
+    this.minWait = Infinity;
+    this.trimSince = wall;
+    this.trim = 0;
+  }
+
+  /** Takes back delay the schedule holds beyond what the jitter needs (see TRIM_WINDOW_MS). */
+  private trimExcess(pts: number, prevPts: number, nowMs: number) {
+    this.minWait = Math.min(this.minWait, this.due(pts) - nowMs);
+    if (nowMs - this.trimSince >= TRIM_WINDOW_MS) {
+      const excess = this.minWait - this.delay;
+      this.trim = excess > TRIM_SLACK_MS ? excess : 0;
+      this.minWait = Infinity;
+      this.trimSince = nowMs;
+    }
+    if (this.trim > 0) {
+      const interval = (pts - prevPts) / 1000 / this.r;
+      const step = Math.min(TRIM_STEP_MS, this.trim, interval > 0 ? interval * TRIM_SHARE : 0);
+      this.anchorWall -= step;
+      this.trim -= step;
+    }
   }
 
   /** Queues a picture. Returns pictures the caller must close (evicted or flushed). */
@@ -101,6 +142,7 @@ export class Pacer<T extends Timed> {
       this.calmSince = nowMs;
       this.winOpen = false;
     }
+    const prevPts = this.lastPts;
     this.lastPts = pts;
 
     // The rate the source actually plays at, measured over a few seconds
@@ -149,6 +191,7 @@ export class Pacer<T extends Timed> {
       this.anchorWall -= step;
       this.calmSince = nowMs;
     }
+    this.trimExcess(pts, prevPts, nowMs);
 
     this.q.push(item);
     if (this.q.length > MAX_QUEUE) {

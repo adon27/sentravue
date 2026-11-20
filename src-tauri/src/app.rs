@@ -395,6 +395,22 @@ pub async fn resolve_playback(
     .ok_or_else(|| AppError::Unsupported("playback from the recorder needs a Dahua or Hikvision device".into()))?;
     let creds = repo::credentials(db, device.id).await?;
     let basic_auth = crate::devices::drivers::http::offers_only_basic(&creds);
+    // The same range over the private protocol, when RTSP refuses it.
+    let dvrip_playback = (device.driver == "dahua" && channel.channel_number > 0).then(|| {
+        crate::stream::dvrip::PlaybackSource {
+            target: DvripTarget {
+                host: device.host.clone(),
+                port: crate::stream::dvrip::DEFAULT_PORT,
+                channel: channel.channel_number as u32,
+                sub: key.profile == StreamProfile::Sub,
+            },
+            from: start,
+            to: entry.device_end,
+            device: creds.clone(),
+            // Real time at the asked speed; a clip export as fast as it comes.
+            speed: (!entry.download).then_some(entry.scale),
+        }
+    });
     Ok(StreamSource {
         url,
         basic_auth,
@@ -405,6 +421,7 @@ pub async fn resolve_playback(
         scale: (entry.scale != 1.0).then_some(entry.scale),
         no_rate_control: entry.download && device.driver == "dahua",
         dvrip: None,
+        dvrip_playback,
     })
 }
 
@@ -461,6 +478,7 @@ pub async fn resolve_stream(db: &Db, key: StreamKey) -> AppResult<StreamSource> 
             channel: channel.channel_number as u32,
             sub,
         }),
+        dvrip_playback: None,
     })
 }
 

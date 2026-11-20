@@ -14,6 +14,10 @@ import { DEFAULT_ASPECT, useAspect, type AspectMode } from "../../modules/video/
 import type { FromWorker, HardwarePreference } from "../../modules/video/player.worker";
 import { toLocalInput } from "./search";
 
+/** Shown when the recorder answers "not found" for a camera's playback. */
+export const PLAYBACK_REFUSED =
+  "The recorder refuses to stream this camera's recordings, over RTSP (it answers 'not found', 404) and over its own protocol (port 37777), although it lists them. Check the camera's recording on the recorder, or play it there.";
+
 export interface RecorderPlayerHandle {
   /** Starts playing at local time `ms`, asking the recorder for `speed`. */
   play: (ms: number, speed?: number) => void;
@@ -45,6 +49,8 @@ export const RecorderPlayer = forwardRef<
   const stateRef = useRef<RecorderState>("idle");
   const [message, setMessage] = useState("");
   const [info, setInfo] = useState("");
+  /** Why the recorder has not started yet (shown under "Opening…"). */
+  const [openingNote, setOpeningNote] = useState("");
   const hardware = useApp((s) => (s.settings["stream.hardware_decode"] as HardwarePreference) || "prefer-hardware");
   const cb = useRef({ onState, onPosition });
   cb.current = { onState, onPosition };
@@ -72,6 +78,7 @@ export const RecorderPlayer = forwardRef<
     const mine = ++generation.current;
     close();
     report("opening");
+    setOpeningNote("");
     cb.current.onPosition(ms);
     try {
       const ticket = await api.openDevicePlayback(channelId, profile, toLocalInput(ms), undefined, speed);
@@ -90,6 +97,13 @@ export const RecorderPlayer = forwardRef<
           } else if (m.state === "stopped") {
             report("ended", m.code === "session_ended" ? "Playback stopped: session locked or ended." : "The end of the requested period was reached.");
             close(); // release the decoder and its timer (FE-07)
+          } else if (m.state === "reconnecting" && stateRef.current === "opening") {
+            // A definite refusal: the engine would only ask again in 2 minutes,
+            // with "Opening…" on screen all that time (.52, 20 Nov).
+            if (m.message.endsWith("(404)")) {
+              report("error", PLAYBACK_REFUSED);
+              close();
+            } else setOpeningNote(m.message);
           } else if (m.state === "error" || m.state === "unsupported" || m.state === "auth_failed") {
             report("error", m.message || m.state);
             close();
@@ -193,6 +207,7 @@ export const RecorderPlayer = forwardRef<
         <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 text-center">
           <Loader2 size={22} className="spin text-muted" aria-hidden />
           <span className="text-xs text-muted">Opening the recorder's playback…</span>
+          {openingNote && <span className="max-w-sm text-[11px] text-faint">Still trying: {openingNote}</span>}
         </div>
       )}
       {(state === "error" || state === "ended") && message && (

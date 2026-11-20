@@ -325,6 +325,7 @@ mod tests {
             scale: None,
             no_rate_control: false,
             dvrip: None,
+            dvrip_playback: None,
             basic_auth,
         };
         let r = run(&source, Arc::new(SessionGroup::default()), Instant::now(), None, &mut Discard, || {}).await;

@@ -126,8 +126,19 @@ pub async fn search_device_recordings(
     // must not open 30 logins and finders at once (recorders allow a few).
     // The operator's own search goes before background (calendar) ones.
     let asked = std::time::Instant::now();
+    // The operator's newest range on this recorder: searches of an older
+    // range still waiting are dropped when their turn comes (playback on
+    // .52 and .43 waited 30-58 s behind searches the page no longer used).
+    let range = format!("{from}|{to}");
+    let who = operator_key(token);
+    if !background {
+        latest_range(&key, who, Some(&range));
+    }
     let _turn = search_turn(&key).acquire(background).await;
     let waited = asked.elapsed();
+    if !background && latest_range(&key, who, None).as_deref() != Some(range.as_str()) {
+        return Err(AppError::invalid("a newer search on this recorder replaced this one"));
+    }
     // Checked after waiting our turn, so searches queued behind one that was
     // refused stop too. A recorder that rejected the password is not signed
     // in to again from here (recorders lock the account after a few).
@@ -202,6 +213,28 @@ pub async fn search_device_recordings(
             .map(|r| DeviceSpan { start: fmt(r.start - shift), end: fmt(r.end - shift), kind: r.kind })
             .collect(),
     })
+}
+
+/// Identifies an operator's sign-in without keeping the token itself.
+fn operator_key(token: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    token.hash(&mut h);
+    h.finish()
+}
+
+/// The range each operator last searched on each recorder. With `set`,
+/// records it; returns the latest.
+fn latest_range(recorder: &str, who: u64, set: Option<&str>) -> Option<String> {
+    type Latest = std::collections::HashMap<(String, u64), String>;
+    static LATEST: std::sync::Mutex<Option<Latest>> = std::sync::Mutex::new(None);
+    let mut map = LATEST.lock().unwrap_or_else(|e| e.into_inner());
+    let map = map.get_or_insert_with(Default::default);
+    let k = (recorder.to_string(), who);
+    if let Some(r) = set {
+        map.insert(k.clone(), r.to_string());
+    }
+    map.get(&k).cloned()
 }
 
 /// When each recorder last refused a search login, and the device's
@@ -452,6 +485,19 @@ mod tests {
         let order = order.lock().unwrap().clone();
         assert_eq!(order.first(), Some(&"operator"), "order was {order:?}");
         assert_eq!(order.len(), 4, "every calendar search still runs");
+    }
+
+    #[test]
+    fn a_newer_range_replaces_an_operator_s_older_one_on_that_recorder_only() {
+        let (a, b) = (super::operator_key("token-a"), super::operator_key("token-b"));
+        super::latest_range("t1@h:80", a, Some("mon"));
+        super::latest_range("t1@h:80", b, Some("mon"));
+        super::latest_range("t2@h:80", a, Some("mon"));
+        super::latest_range("t1@h:80", a, Some("tue"));
+        assert_eq!(super::latest_range("t1@h:80", a, None).as_deref(), Some("tue"));
+        // Another operator, and the same operator on another recorder, keep theirs.
+        assert_eq!(super::latest_range("t1@h:80", b, None).as_deref(), Some("mon"));
+        assert_eq!(super::latest_range("t2@h:80", a, None).as_deref(), Some("mon"));
     }
 
     #[tokio::test]

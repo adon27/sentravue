@@ -151,6 +151,10 @@ pub struct StreamSource {
     /// Live video of a Dahua-driver device: where the same channel can be
     /// reached over the private protocol (TCP 37777) when RTSP refuses it.
     pub dvrip: Option<super::dvrip::DvripTarget>,
+    /// Recorder playback of a Dahua-driver device: the same range over the
+    /// private protocol, used when RTSP refuses it (some recorders serve
+    /// only part of their channels over RTSP; .52 on site).
+    pub dvrip_playback: Option<super::dvrip::PlaybackSource>,
     /// Answer an RTSP `Basic` challenge. Only for a device seen offering
     /// nothing but Basic login (very old Dahua firmware, .63 on site);
     /// every other device gets Digest only.
@@ -167,6 +171,7 @@ impl std::fmt::Debug for StreamSource {
             .field("scale", &self.scale)
             .field("no_rate_control", &self.no_rate_control)
             .field("dvrip", &self.dvrip)
+            .field("dvrip_playback", &self.dvrip_playback)
             .field("basic_auth", &self.basic_auth)
             .finish()
     }
@@ -422,6 +427,7 @@ mod tests {
             scale: None,
             no_rate_control: false,
             dvrip: None,
+            dvrip_playback: None,
             basic_auth: false,
         };
         assert!(!format!("{s:?}").contains("topsecret"));

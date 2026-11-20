@@ -90,7 +90,11 @@ export class Player {
   /** Changes whenever what is kept is dropped, so a late copy is discarded. */
   private keepGen = 0;
   /** Decoded pictures waiting until their timestamps are due. */
-  private pacer: Pacer<VideoFrame>;
+  private pacer: Pacer<Pic>;
+  /** Live pictures being copied out of the decoder before they queue (see DECODER_HELD). */
+  private liveCopying = 0;
+  private liveChain: Promise<void> = Promise.resolve();
+  private liveGen = 0;
   /** Pictures skipped because they were due before the screen could show them. */
   private late = 0;
   /** Recent timestamp steps fed to the decoder (µs), for the backlog in time. */
@@ -107,7 +111,7 @@ export class Player {
     rate?: number,
   ) {
     // Recorder playback follows the speed the recorder really plays at; live video is 1x.
-    this.pacer = new Pacer<VideoFrame>(rate === undefined ? {} : { rate, followRate: true });
+    this.pacer = new Pacer<Pic>(rate === undefined ? {} : { rate, followRate: true });
     // Synced with the compositor: steady pictures matter more here than the
     // last few ms of latency (findings.md §1, item D).
     this.ctx = canvas.getContext("2d", { alpha: false, desynchronized: false });
@@ -258,7 +262,12 @@ export class Player {
     }
     const decoder = this.decoder;
     if (!decoder || decoder.state !== "configured") return;
-    if (this.holding && this.ahead.length + this.copying + decoder.decodeQueueSize >= this.aheadLimit) return;
+    if (this.holding && this.ahead.length + this.copying + decoder.decodeQueueSize >= this.aheadLimit) {
+      // Pictures skipped while paused break the chain the next ones are
+      // decoded from: decoding starts again at a key frame.
+      this.needKey = true;
+      return;
+    }
     if (this.lastFedPts >= 0 && timestamp > this.lastFedPts) {
       this.steps.push(timestamp - this.lastFedPts);
       if (this.steps.length > 8) this.steps.shift();
@@ -331,6 +340,8 @@ export class Player {
 
   /** Pause or carry on. Carrying on drops what was kept. */
   hold(on: boolean) {
+    this.liveGen++;
+    this.liveCopying = 0;
     if (on && !this.holding) {
       this.holding = true;
       // Pictures decoded but not yet shown are the next ones to step to.
@@ -341,19 +352,25 @@ export class Player {
     this.holding = on;
     if (!on) {
       this.dropHeld();
-      for (const f of this.pacer.clear()) f.close();
+      for (const f of this.pacer.clear()) f.image.close();
     }
   }
 
   /** Keeps a decoded picture for frame steps, in order, if there is room. */
-  private keep(frame: VideoFrame) {
+  private keep(pic: VideoFrame | Pic) {
+    const frame = "image" in pic ? (pic.decoder ? (pic.image as VideoFrame) : null) : pic;
     if (this.ahead.length + this.copying >= this.aheadLimit) {
-      frame.close();
+      ("image" in pic ? pic.image : pic).close();
+      return;
+    }
+    // Already a copy (queued while playing): keep it as it is.
+    if (!frame) {
+      this.ahead.push(pic as Pic);
       return;
     }
     // Without createImageBitmap (tests) the picture itself is kept.
     if (typeof createImageBitmap !== "function") {
-      this.ahead.push({ image: frame, timestamp: frame.timestamp, width: frame.displayWidth, height: frame.displayHeight });
+      this.ahead.push(fromDecoder(frame));
       return;
     }
     const gen = this.keepGen;
@@ -390,19 +407,19 @@ export class Player {
     if (this.closed || this.holding) return;
     const { show, drop } = this.pacer.take(nowMs);
     for (const f of drop) {
-      f.close();
+      f.image.close();
       this.late++;
     }
     if (show) this.present(show);
   }
 
-  private present(frame: VideoFrame) {
+  private present(frame: Pic) {
     try {
       if (this.closed || !this.ctx) return;
-      const w = frame.displayWidth;
-      const h = frame.displayHeight;
-      this.serveSnapshots(frame, w, h);
-      this.draw(frame, w, h);
+      const w = frame.width;
+      const h = frame.height;
+      this.serveSnapshots(frame.image, w, h);
+      this.draw(frame.image, w, h);
       this.timing = Math.max(this.timing, Math.abs(this.pacer.lateness(frame.timestamp, performance.now())));
       this.reportFrame(frame.timestamp);
       this.rendered++;
@@ -411,7 +428,7 @@ export class Player {
       // every stream on this worker).
       console.warn("drawing a picture failed", e);
     } finally {
-      frame.close();
+      frame.image.close();
     }
   }
 
@@ -475,8 +492,34 @@ export class Player {
       post({ type: "state", id: this.id, state: "live", message: "" });
     }
     // Drawn when its timestamp is due (see tick), not now.
-    for (const f of this.pacer.push(frame, performance.now())) {
-      f.close();
+    const arrived = performance.now();
+    // The decoder has only a few pictures of its own; while more than
+    // DECODER_HELD of them wait here it stops decoding (20 Nov, .125 PTZ
+    // page: 25 frames stuck in the decoder, then a skip). Waiting pictures
+    // beyond that are copied out and the decoder's own released at once.
+    if (typeof createImageBitmap !== "function" || (this.liveCopying === 0 && this.pacer.size < DECODER_HELD)) {
+      this.queue(fromDecoder(frame), arrived);
+      return;
+    }
+    const gen = this.liveGen;
+    this.liveCopying++;
+    this.liveChain = this.liveChain
+      .then(() => copyOut(frame))
+      .then(
+        (k) => {
+          if (gen !== this.liveGen || this.closed) k.image.close();
+          else this.queue(k, arrived);
+        },
+        (e) => console.warn("copying a picture failed", e),
+      )
+      .finally(() => {
+        if (gen === this.liveGen) this.liveCopying--;
+      });
+  }
+
+  private queue(pic: Pic, arrived: number) {
+    for (const f of this.pacer.push(pic, arrived)) {
+      f.image.close();
       this.late++;
     }
   }
@@ -579,8 +622,9 @@ export class Player {
     this.snapshotWaiters.forEach((w) => w(null));
     this.snapshotWaiters = [];
     self.clearInterval(this.statsTimer);
+    this.liveGen++;
     this.dropHeld();
-    for (const f of this.pacer.clear()) f.close();
+    for (const f of this.pacer.clear()) f.image.close();
     this.resetDecoder();
     if (this.ws) {
       this.ws.onmessage = null;
@@ -605,6 +649,11 @@ const HOLD_BYTES = 256 * 1024 * 1024;
 
 /** A picture kept while paused, for frame steps. */
 export type Kept = { image: CanvasImageSource & { close(): void }; timestamp: number; width: number; height: number };
+/** A picture waiting to be drawn: the decoder's own (`decoder`) or a copy. */
+type Pic = Kept & { decoder?: boolean };
+const fromDecoder = (f: VideoFrame): Pic => ({ image: f, timestamp: f.timestamp, width: f.displayWidth, height: f.displayHeight, decoder: true });
+/** Decoder pictures that may wait to be drawn before the rest are copied out. */
+const DECODER_HELD = 2;
 
 /**
  * Copies a decoded picture out of the decoder and releases the decoder's own

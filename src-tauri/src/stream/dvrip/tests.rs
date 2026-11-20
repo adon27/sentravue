@@ -71,7 +71,7 @@ fn request_layouts() {
     assert_eq!(&l[0..4], &[0xa0, 0x05, 0x00, 0x60]);
     assert_eq!(le32(&l, 4), 71);
     assert_eq!(&l[8..24], &[0u8; 16]);
-    let s = subconn_request(0x0102_0304, 300);
+    let s = subconn_request(0x0102_0304, 300, SUBCONN_LIVE);
     assert_eq!((s[0], s[2], s[12], s[13]), (CMD_SUBCONN, 1, 1, 44));
     assert_eq!(le32(&s, 8), 0x0102_0304);
     let (h, b) = monitor_request(Some((3, true)), 8);
@@ -191,13 +191,18 @@ struct FakeConfig {
     netsdk_only: bool,
     /// Accepts the video request but sends nothing (an empty channel).
     silent: bool,
+    /// Media connections serve recorder playback: each playback request is
+    /// answered with `PLAYBACK_FRAMES` frames (0xbb) and an empty 0xbb.
+    playback: bool,
 }
 
 impl Default for FakeConfig {
     fn default() -> Self {
-        FakeConfig { version: 5, code: LOGIN_OK, netsdk_only: false, silent: false }
+        FakeConfig { version: 5, code: LOGIN_OK, netsdk_only: false, silent: false, playback: false }
     }
 }
+
+const PLAYBACK_FRAMES: u16 = 15;
 
 #[derive(Default)]
 struct Seen {
@@ -208,6 +213,13 @@ struct Seen {
     logouts: AtomicUsize,
     /// Every byte received, to check the password never appears.
     bytes: Mutex<Vec<u8>>,
+    /// Binary playback requests (0xc2 headers) and stops (0xc9).
+    playbacks: Mutex<Vec<Vec<u8>>>,
+    playback_stops: AtomicUsize,
+    /// Wakes a playback media connection when its file is asked for.
+    asked: tokio::sync::Notify,
+    /// Playback media connections opened (0xf1 with kind 2).
+    playback_connections: AtomicUsize,
 }
 
 struct Fake {
@@ -243,6 +255,19 @@ async fn stream_video(sock: &mut TcpStream) {
     }
 }
 
+/// One file's playback: frames as 0xbb packets, then the empty end marker;
+/// then waits until the client closes the connection.
+async fn stream_playback(sock: &mut TcpStream) {
+    for n in 0..PLAYBACK_FRAMES {
+        let f = if n % 5 == 0 { key_frame(n * 40) } else { p_frame(n * 40, n as u32 % 5) };
+        if send(sock, header(CMD_PLAYBACK_DATA, f.len()), &f).await.is_err() {
+            return;
+        }
+    }
+    let _ = send(sock, header(CMD_PLAYBACK_DATA, 0), &[]).await;
+    let _ = read_packet(sock).await;
+}
+
 async fn fake_connection(mut sock: TcpStream, cfg: FakeConfig, seen: Arc<Seen>) -> std::io::Result<()> {
     let first = recv(&mut sock, &seen).await?;
     match first.cmd() {
@@ -270,13 +295,30 @@ async fn fake_connection(mut sock: TcpStream, cfg: FakeConfig, seen: Arc<Seen>) 
                 let p = recv(&mut sock, &seen).await?;
                 match p.cmd() {
                     CMD_MONITOR => seen.monitors.lock().unwrap().push((p.header.to_vec(), p.body.clone())),
+                    CMD_PLAYBACK => {
+                        seen.playbacks.lock().unwrap().push(p.header.to_vec());
+                        seen.asked.notify_one();
+                    }
+                    CMD_PLAYBACK_STOP => {
+                        seen.playback_stops.fetch_add(1, Ordering::SeqCst);
+                    }
                     CMD_RPC => {
                         seen.logouts.fetch_add(1, Ordering::SeqCst);
                     }
                     CMD_TEXT => {
                         let text = String::from_utf8_lossy(&p.body).to_string();
                         let kv = parse_kv(&text);
+                        if text.contains("PlayBack.General") {
+                            seen.asked.notify_one();
+                        }
+                        let closing = text.contains("PlayBack.Stop") || text.contains("Method:DeleteObject");
                         seen.texts.lock().unwrap().push(text);
+                        // The client does not wait for these answers and may
+                        // have closed already; answering would lose what is
+                        // still to be read.
+                        if closing {
+                            continue;
+                        }
                         let reply = format!(
                             "TransactionID:{}\r\nFaultCode:OK\r\nConnectionID:7\r\n\r\n",
                             kv.get("TransactionID").cloned().unwrap_or_default()
@@ -290,6 +332,12 @@ async fn fake_connection(mut sock: TcpStream, cfg: FakeConfig, seen: Arc<Seen>) 
         CMD_SUBCONN => {
             assert_eq!(le32(&first.header, 8), SESSION, "sub-connection names the session");
             send(&mut sock, header(CMD_SUBCONN, 0), &[]).await?;
+            if first.header[12] == SUBCONN_PLAYBACK {
+                seen.playback_connections.fetch_add(1, Ordering::SeqCst);
+                seen.asked.notified().await;
+                stream_playback(&mut sock).await;
+                return Ok(());
+            }
             if cfg.silent {
                 let _ = read_packet(&mut sock).await; // until the client closes
             } else {
@@ -303,7 +351,10 @@ async fn fake_connection(mut sock: TcpStream, cfg: FakeConfig, seen: Arc<Seen>) 
             assert_eq!(kv.get("ConnectionID").map(String::as_str), Some("7"));
             let reply = "TransactionID:0\r\nParameterName:Dahua.Device.Network.ControlConnection.AckSubChannel\r\nFaultCode:OK\r\n\r\n";
             send(&mut sock, header(CMD_TEXT, reply.len()), reply.as_bytes()).await?;
-            if cfg.silent {
+            if cfg.playback {
+                seen.asked.notified().await;
+                stream_playback(&mut sock).await;
+            } else if cfg.silent {
                 let _ = read_packet(&mut sock).await; // until the client closes
             } else {
                 stream_video(&mut sock).await;
@@ -489,6 +540,7 @@ async fn engine_falls_back_from_rtsp_404_to_the_private_protocol() {
                 scale: None,
                 no_rate_control: false,
                 dvrip: Some(target(dvrip_port, 9, key.profile == StreamProfile::Sub)),
+                dvrip_playback: None,
                 basic_auth: false,
             })
         })
@@ -541,6 +593,7 @@ async fn engine_falls_back_when_rtsp_refuses_the_credentials() {
                 scale: None,
                 no_rate_control: false,
                 dvrip: Some(target(dvrip_port, 1, key.profile == StreamProfile::Sub)),
+                dvrip_playback: None,
                 basic_auth: false,
             })
         })
@@ -616,4 +669,236 @@ fn channels_using_the_private_protocol_are_remembered_across_restarts() {
 
     std::fs::write(&file, "not json").unwrap();
     assert!(!DvripState::persistent(file).works(5), "a damaged file is ignored");
+}
+
+// ------------------------------------------------------------ playback
+
+fn at(s: &str) -> chrono::NaiveDateTime {
+    chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap()
+}
+
+fn record(start: &str, end: &str, disk: u32, cluster: u32) -> RecordFile {
+    RecordFile { start: at(start), end: at(end), disk, cluster, partition: 1 }
+}
+
+#[test]
+fn playback_request_matches_the_published_vector() {
+    // BetterNVR's ProtocolTest: channel 1, disk 2, cluster 34917,
+    // 2026-10-30 21:00:01 to 22:00:01.
+    let f = record("2026-10-30 21:00:00", "2026-10-30 22:00:00", 2, 34917);
+    let h = playback_request(1, &f, at("2026-10-30 21:00:01"), at("2026-10-30 22:00:01"));
+    assert_eq!(hex::encode(h), "c20000000000000001ea070a1e1500010265880000000000000000010160bd6a");
+    let stop = playback_stop_request(300);
+    assert_eq!((stop[0], stop[2], stop[8]), (CMD_PLAYBACK_STOP, 1, 44));
+}
+
+#[test]
+fn packed_and_text_times() {
+    assert_eq!(packed_time(at("2026-10-30 22:00:01")), 0x6abd_6001);
+    assert_eq!(text_time(at("2026-01-05 07:08:09")), "2026&1&5&7&8&9");
+}
+
+#[test]
+fn each_file_plays_its_part_of_the_range_in_order() {
+    let plan = PlaybackPlan {
+        files: vec![
+            record("2026-11-20 01:00:00", "2026-11-20 02:00:00", 1, 20),
+            record("2026-11-20 00:00:00", "2026-11-20 01:00:00", 1, 10),
+            record("2026-11-20 03:00:00", "2026-11-20 04:00:00", 1, 30),
+        ],
+        from: at("2026-11-20 00:30:00"),
+        to: at("2026-11-20 01:15:00"),
+    };
+    let got: Vec<_> =
+        playback_pieces(&plan).iter().map(|(f, a, b)| (f.cluster, a.to_string(), b.to_string())).collect();
+    assert_eq!(
+        got,
+        vec![
+            (10, "2026-11-20 00:30:00".to_string(), "2026-11-20 01:00:00".to_string()),
+            (20, "2026-11-20 01:00:00".to_string(), "2026-11-20 01:15:00".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn record_files_are_read_from_a_real_search_answer() {
+    // Fields as .52 (DH-NVR4216-4KS2) sent them on 20 Nov 2026.
+    let kv: std::collections::BTreeMap<String, String> = [
+        ("found", "2"),
+        ("items[0].Channel", "3"),
+        ("items[0].Cluster", "327749"),
+        ("items[0].Disk", "1"),
+        ("items[0].EndTime", "2026-11-20 00:00:00"),
+        ("items[0].Partition", "1"),
+        ("items[0].StartTime", "2026-11-19 23:00:00"),
+        ("items[0].Type", "dav"),
+        ("items[1].Cluster", "334606"),
+        ("items[1].Disk", "1"),
+        ("items[1].EndTime", "2026-11-20 01:00:00"),
+        ("items[1].StartTime", "2026-11-20 00:00:00"),
+        // A file without a disk location cannot be played this way.
+        ("items[2].StartTime", "2026-11-20 01:00:00"),
+        ("items[2].EndTime", "2026-11-20 02:00:00"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    assert_eq!(
+        crate::devices::drivers::dahua::parse_record_files(&kv),
+        vec![
+            RecordFile {
+                start: at("2026-11-19 23:00:00"),
+                end: at("2026-11-20 00:00:00"),
+                disk: 1,
+                cluster: 327749,
+                partition: 1
+            },
+            RecordFile {
+                start: at("2026-11-20 00:00:00"),
+                end: at("2026-11-20 01:00:00"),
+                disk: 1,
+                cluster: 334606,
+                partition: 0
+            },
+        ]
+    );
+}
+
+fn two_files() -> PlaybackPlan {
+    PlaybackPlan {
+        files: vec![
+            record("2026-11-20 00:00:00", "2026-11-20 01:00:00", 1, 334606),
+            record("2026-11-20 01:00:00", "2026-11-20 02:00:00", 1, 341000),
+        ],
+        from: at("2026-11-20 00:59:00"),
+        to: at("2026-11-20 01:30:00"),
+    }
+}
+
+async fn play(fake: &Fake, channel: u32, plan: PlaybackPlan) -> (Vec<Frame>, bool, Result<(), RtspError>) {
+    play_at(fake, channel, plan, None).await
+}
+
+async fn play_at(
+    fake: &Fake,
+    channel: u32,
+    plan: PlaybackPlan,
+    speed: Option<f32>,
+) -> (Vec<Frame>, bool, Result<(), RtspError>) {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let t = target(fake.port, channel, false);
+    let state = DvripState::default();
+    let r = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut sink = ChannelSink(tx.clone());
+        run_playback(&t, &plan, USER, PASS, &state, Duration::from_secs(5), speed, &mut sink, || {
+            let _ = tx.send(Got::Playing);
+        })
+        .await
+    })
+    .await
+    .expect("playback finished");
+    drop(tx);
+    let (mut frames, mut playing) = (Vec::new(), false);
+    while let Some(g) = rx.recv().await {
+        match g {
+            Got::Frame(f) => frames.push(f),
+            Got::Playing => playing = true,
+            Got::Config(_) => {}
+        }
+    }
+    (frames, playing, r)
+}
+
+#[tokio::test]
+async fn binary_playback_plays_each_file_and_ends() {
+    let fake = fake_recorder(FakeConfig { playback: true, ..Default::default() }).await;
+    let (frames, playing, r) = play(&fake, 4, two_files()).await;
+    assert!(r.is_ok(), "{r:?}");
+    assert!(playing);
+    assert_eq!(frames.len(), 2 * PLAYBACK_FRAMES as usize, "both files' parts were played");
+    assert!(frames[0].key, "starts at a key frame");
+    assert!(frames.windows(2).all(|w| w[1].pts_us > w[0].pts_us), "increasing timestamps across files");
+    assert!(frames[0].pts_us >= 5_000_000, "timestamps carry on from the footage already played");
+    let asked = fake.seen.playbacks.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2);
+    // First file from 00:59:00 to its end, on channel 4, disk 1, its cluster.
+    assert_eq!((asked[0][8], asked[0][13], asked[0][14], asked[0][16]), (4, 0, 59, 1));
+    assert_eq!(le32(&asked[0], 17), 334606);
+    assert_eq!(le32(&asked[0], 28), packed_time(at("2026-11-20 01:00:00")));
+    // Second file from its start to 01:30:00.
+    assert_eq!((asked[1][13], asked[1][14]), (1, 0));
+    assert_eq!(le32(&asked[1], 28), packed_time(at("2026-11-20 01:30:00")));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(fake.seen.playback_connections.load(Ordering::SeqCst), 2, "one media connection per file");
+    assert_eq!(fake.seen.playback_stops.load(Ordering::SeqCst), 2, "each file is stopped");
+    assert_eq!(fake.seen.logins.load(Ordering::SeqCst), 1, "one login for the whole playback");
+    assert_eq!(fake.seen.logouts.load(Ordering::SeqCst), 1);
+    let bytes = fake.seen.bytes.lock().unwrap().clone();
+    assert!(!bytes.windows(PASS.len()).any(|w| w == PASS.as_bytes()), "the password is never sent in clear");
+}
+
+#[tokio::test]
+async fn text_playback_asks_with_the_file_location_and_stops_cleanly() {
+    let fake = fake_recorder(FakeConfig { version: 6, playback: true, ..Default::default() }).await;
+    let plan = PlaybackPlan { files: two_files().files[..1].to_vec(), ..two_files() };
+    let (frames, _, r) = play(&fake, 2, plan).await;
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(frames.len(), PLAYBACK_FRAMES as usize);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let texts = fake.seen.texts.lock().unwrap().clone();
+    let general = texts.iter().find(|t| t.contains("PlayBack.General")).expect("playback asked for");
+    for part in [
+        "channel:2\r\n",
+        "ConnectionID:7\r\n",
+        "StartTime:2026&11&20&0&59&0\r\n",
+        "EndTime:2026&11&20&1&0&0\r\n",
+        "DriveNo:1\r\n",
+        "ClusterNo:334606\r\n",
+        "Hint:1\r\n",
+        "IsTime:1\r\n",
+    ] {
+        assert!(general.contains(part), "missing {part:?} in {general}");
+    }
+    assert!(texts.iter().any(|t| t.contains("PlayBack.Stop") && t.contains("channel:2")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains("Method:DeleteObject")), "{texts:?}");
+    assert!(fake.seen.monitors.lock().unwrap().is_empty(), "no live request");
+}
+
+#[test]
+fn pace_holds_pictures_to_the_speed() {
+    let now = Instant::now();
+    let mut p = Pace::new(1.0);
+    assert_eq!(p.wait_for(0, now), None, "the first picture goes at once");
+    assert_eq!(p.wait_for(400_000, now), None, "within the lead");
+    let w = p.wait_for(2_000_000, now).expect("2 s of footage at once is held");
+    assert!((1_490..=1_510).contains(&w.as_millis()), "{w:?}");
+    let mut fast = Pace::new(4.0);
+    fast.wait_for(0, now);
+    let w = fast.wait_for(4_000_000, now).expect("held at 4x too");
+    assert!((490..=510).contains(&w.as_millis()), "{w:?}");
+}
+
+#[tokio::test]
+async fn paced_playback_takes_real_time_and_an_export_does_not() {
+    // The fake sends each file's 15 pictures, 40 ms apart (0.6 s), at once.
+    let fake = fake_recorder(FakeConfig { playback: true, ..Default::default() }).await;
+    let t = Instant::now();
+    let (frames, _, r) = play_at(&fake, 4, two_files(), Some(1.0)).await;
+    let paced = t.elapsed();
+    assert!(r.is_ok() && frames.len() == 2 * PLAYBACK_FRAMES as usize);
+    // 1.2 s of footage, less the 0.5 s lead.
+    assert!(paced >= Duration::from_millis(650), "paced playback took {paced:?}");
+    let t = Instant::now();
+    let (frames, _, _) = play_at(&fake, 4, two_files(), None).await;
+    assert_eq!(frames.len(), 2 * PLAYBACK_FRAMES as usize);
+    assert!(t.elapsed() < paced, "an export is not held back");
+}
+
+#[tokio::test]
+async fn a_range_without_files_is_refused_without_logging_in() {
+    let fake = fake_recorder(FakeConfig { playback: true, ..Default::default() }).await;
+    let plan = PlaybackPlan { files: vec![], from: at("2026-11-20 00:00:00"), to: at("2026-11-20 01:00:00") };
+    let (frames, _, r) = play(&fake, 1, plan).await;
+    assert!(frames.is_empty() && r.is_err());
+    assert_eq!(fake.seen.logins.load(Ordering::SeqCst), 0);
 }

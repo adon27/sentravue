@@ -161,6 +161,47 @@ describe("paused pictures (D-21)", () => {
     p.close();
   });
 
+  it("live: at most 2 decoder pictures wait to be drawn; the rest are copied out, all drawn in order", async () => {
+    const p = await player();
+    const fs = Array.from({ length: 8 }, (_, i) => frame(i * 40));
+    fs.forEach((f) => (p as unknown as Internals).render(f));
+    await settle();
+    const open = fs.filter((f) => f.close.mock.calls.length === 0);
+    expect(open.length).toBeLessThanOrEqual(2);
+    for (clock = 0; clock <= 600; clock += 1000 / 60) p.tick(clock);
+    expect(draws.map((d) => d.ts / 1000)).toEqual(fs.map((_, i) => i * 40));
+    fs.forEach((f) => expect(f.close).toHaveBeenCalledTimes(1));
+    p.close();
+    bitmaps.forEach((b) => expect(b.close).toHaveBeenCalledTimes(1));
+  });
+
+  it("after skipping pictures while paused, decoding starts again at a key frame", async () => {
+    const p = await player();
+    const decoded: string[] = [];
+    const fake = { state: "configured", decodeQueueSize: 0, decode: (c: { type: string }) => decoded.push(c.type), close: vi.fn() };
+    vi.stubGlobal("EncodedVideoChunk", class {
+      type: string;
+      constructor(o: { type: string }) {
+        this.type = o.type;
+      }
+    });
+    const inner = p as unknown as { decoder: unknown; config: unknown; needKey: boolean; aheadLimit: number; onFrame: (key: boolean, ts: number, data: Uint8Array) => void };
+    inner.decoder = fake;
+    inner.config = { codec: "h264" };
+    inner.needKey = false;
+    p.hold(true);
+    inner.aheadLimit = 2;
+    fake.decodeQueueSize = 2; // the kept pictures fill what is allowed
+    inner.onFrame(false, 1000, new Uint8Array(1));
+    expect(decoded).toEqual([]);
+    fake.decodeQueueSize = 0; // room again (Next frame pressed)
+    inner.onFrame(false, 2000, new Uint8Array(1));
+    expect(decoded, "a delta frame after a gap is not decoded").toEqual([]);
+    inner.onFrame(true, 3000, new Uint8Array(1));
+    expect(decoded).toEqual(["key"]);
+    p.close();
+  });
+
   it("a copy that finishes after Play is discarded", async () => {
     const p = await player();
     p.hold(true);

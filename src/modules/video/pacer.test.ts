@@ -202,3 +202,46 @@ describe("uneven source timing (R-04)", () => {
     expect(worst).toBeLessThanOrEqual(1000 / 60 + 10 + 1);
   });
 });
+
+// PTZ page stutter (20 Nov, .125 1080p main streams): after each delivery
+// hiccup the pacer kept more pictures waiting (4 → 7 → 10) and never gave
+// them back, although its delay had fallen to 40 ms. Those pictures are the
+// hardware decoder's own; with ~10 of them held the decoder stalled, fell
+// behind and skipped to the next key frame. The waiting line must come back
+// down after a hiccup, smoothly (no picture dropped or skipped).
+describe("buffer after delivery hiccups (PTZ stutter)", () => {
+  it("does not keep more pictures waiting after repeated stalls", () => {
+    const src: Array<{ pts: number; arrival: number }> = [];
+    let held = 0;
+    for (let i = 0; i < 25 * 60; i++) {
+      const pts = i * 40;
+      // Every 10 s the network stalls 250 ms; the held pictures then arrive together.
+      const stall = i % 250 >= 240 && i % 250 < 246;
+      if (stall) held++;
+      const arrival = stall ? pts + 250 - (i % 250 - 240) * 40 : pts + (held > 0 ? 0 : 5);
+      if (!stall) held = 0;
+      src.push({ pts, arrival: Math.max(arrival, src.at(-1)?.arrival ?? 0) });
+    }
+    const p = new Pacer();
+    const depth: number[] = [];
+    const shown: number[] = [];
+    let dropped = 0;
+    let i = 0;
+    for (let t = 0; t <= src.at(-1)!.arrival + 1000; t += 1000 / 60) {
+      while (i < src.length && src[i].arrival <= t) {
+        dropped += p.push(f(src[i].pts), src[i].arrival).length;
+        i++;
+        // Sampled 4 s after each hiccup.
+        if (src[i - 1].pts > 20_000 && src[i - 1].pts % 10_000 === 3_600) depth.push(p.size);
+      }
+      const { show, drop } = p.take(t);
+      dropped += drop.length;
+      if (show) shown.push(show.timestamp / 1000);
+    }
+    expect(dropped).toBe(0);
+    expect(shown).toEqual(src.map((s) => s.pts));
+    // Between hiccups, at most the delay's worth of pictures waits
+    // (MAX 250 ms / 40 ms ≈ 6), never the full queue.
+    expect(Math.max(...depth)).toBeLessThanOrEqual(4);
+  });
+});

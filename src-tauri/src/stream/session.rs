@@ -347,6 +347,14 @@ async fn connect_once(
             0 => Duration::ZERO,
             last => Duration::from_micros((last - 1) as u64) + RESUME_STEP,
         });
+
+    // A recorder playback of a Dahua channel known to need the private
+    // protocol (its live video came that way) goes there directly.
+    let pb = source.dvrip_playback.as_ref().filter(|_| session.key.is_playback());
+    if let Some(pb) = pb.filter(|p| shared.dvrip.works(channel_id) && !shared.dvrip.blocked(&p.target.host)) {
+        return dvrip_playback(session, shared, source, pb, media_offset.unwrap_or_default(), permit, live_at).await;
+    }
+
     let r = rtsp::run(
         source,
         shared.group.clone(),
@@ -360,6 +368,33 @@ async fn connect_once(
         (Err(RtspError::Timeout(_)), false) => *rtsp_timeouts + 1,
         _ => 0,
     };
+    if let Some(pb) = pb {
+        // Some recorders serve only part of their channels over RTSP (404
+        // for the rest, live and playback alike: .52 on site) and play them
+        // over 37777, as SmartPSS does.
+        if live_at.is_some() || !wants_dvrip(&r, *rtsp_timeouts) || shared.dvrip.blocked(&pb.target.host) {
+            return r;
+        }
+        tracing::info!(
+            channel = channel_id,
+            rtsp = %r.as_ref().err().map(ToString::to_string).unwrap_or_default(),
+            "RTSP refused this recorder playback; playing it over the Dahua private protocol (port {})",
+            pb.target.port
+        );
+        let d = dvrip_playback(session, shared, source, pb, media_offset.unwrap_or_default(), permit, live_at).await;
+        if live_at.is_some() {
+            *rtsp_timeouts = 0;
+            return d;
+        }
+        return match d {
+            Err(RtspError::Auth) => d,
+            Err(e) => {
+                tracing::info!(channel = channel_id, error = %e, "the private protocol gave no playback either");
+                r
+            }
+            Ok(()) => r,
+        };
+    }
     let Some(t) = target else { return r };
     if live_at.is_some()
         || !wants_dvrip(&r, *rtsp_timeouts)
@@ -410,6 +445,40 @@ async fn connect_once(
         }
         Ok(()) => r,
     }
+}
+
+/// Plays a recorder playback over the private protocol: finds the files
+/// with the recorder's own search, then plays them. A channel whose video
+/// came this way uses it first from then on.
+async fn dvrip_playback(
+    session: &Arc<StreamSession>,
+    shared: &EngineShared,
+    source: &StreamSource,
+    pb: &dvrip::PlaybackSource,
+    media_offset: Duration,
+    permit: &mut Option<OwnedSemaphorePermit>,
+    live_at: &mut Option<Instant>,
+) -> Result<(), RtspError> {
+    let channel_id = session.key.channel_id;
+    let plan = pb.plan().await?;
+    let mut sink = SessionSink { session: session.clone() };
+    let dvrip_state = shared.dvrip.clone();
+    let mut on_playing = playing(session, shared, permit, live_at);
+    dvrip::run_playback(
+        &pb.target,
+        &plan,
+        &source.username,
+        &source.password,
+        &shared.dvrip,
+        media_offset,
+        pb.speed,
+        &mut sink,
+        move || {
+            on_playing();
+            dvrip_state.remember(channel_id);
+        },
+    )
+    .await
 }
 
 /// Runs [`worker`], starting it again if it panics (a malformed packet in

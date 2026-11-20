@@ -2,7 +2,7 @@
 // Regression tests for the video-engine findings of the audit
 // (docs/audit/DEFECT-REGISTER.md): FE-06, VID-04, VID-07, VID-10, VID-11.
 
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
 
@@ -203,6 +203,31 @@ describe("VID-04 recorder playback position follows frame times", () => {
       h({ type: "frame", id: 1, pts: 25_000_000 }); // 20 s of recording later
     });
     expect(positions.at(-1)).toBe(start + 20_000);
+  });
+});
+
+// ---- D-30: a recorder that refuses a camera's playback (404) ------------------
+
+describe("D-30 a refused playback says so instead of opening forever", () => {
+  it("shows the refusal on a 404 while opening, and the reason on other retries", async () => {
+    invoke.mockImplementation((cmd: string) =>
+      cmd === "open_device_playback" ? Promise.resolve({ url: "ws://x", channel_id: 1, profile: "main", playback_id: 1, start: "", end: "", clock_skew_secs: 0 }) : pending(),
+    );
+    const ref = createRef<RecorderPlayerHandle>();
+    const states: string[] = [];
+    render(<RecorderPlayer ref={ref} channelId={1} profile="main" onState={(s) => states.push(s)} onPosition={() => undefined} />);
+    await act(async () => {
+      ref.current!.play(new Date(2026, 10, 20, 2, 58, 54).getTime());
+    });
+    await waitFor(() => expect(fakePool.handlers.length).toBe(1));
+    const h = fakePool.handlers[0];
+    act(() => h({ type: "state", id: 1, state: "reconnecting", message: "timed out while connecting" }));
+    expect(screen.getByText(/Still trying: timed out while connecting/)).toBeTruthy();
+    act(() => h({ type: "state", id: 1, state: "reconnecting", message: "no video from this camera: on a recorder, the camera is disconnected from it or this stream is turned off (404)" }));
+    expect(states.at(-1)).toBe("error");
+    expect(screen.queryByText(/Opening the recorder's playback/)).toBeNull();
+    expect(screen.getByText(/refuses to stream this camera's recordings/)).toBeTruthy();
+    expect(fakePool.closed.length).toBe(1);
   });
 });
 
