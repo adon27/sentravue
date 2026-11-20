@@ -159,6 +159,15 @@ export class Pacer<T extends Timed> {
     return out;
   }
 
+  /**
+   * How late (ms, negative when early) a picture of `pts` is drawn at `nowMs`
+   * against the schedule. Pictures are drawn on screen refreshes, so up to one
+   * refresh (~17 ms) is normal.
+   */
+  lateness(pts: number, nowMs: number): number {
+    return nowMs - this.due(pts);
+  }
+
   /** The newest picture due by `nowMs` (to show), and older due ones (to close). */
   take(nowMs: number): { show: T | null; drop: T[] } {
     const drop: T[] = [];

@@ -151,3 +151,54 @@ describe("presentation pacer", () => {
     expect(p.delayMs).toBeLessThanOrEqual(raised - 10);
   });
 });
+
+// R-04: the Dahua .32 cameras capture at 25 fps and the encoder drops to
+// about 20 fps unevenly (timestamp steps 40/80 ms, with stretches of 40 ms).
+// A 2 s window really holds 35-43 pictures. The pacer must draw each one at
+// its own timestamp (not even them out) and lose none, with TCP arrival
+// jitter on top.
+describe("uneven source timing (R-04)", () => {
+  it("draws every picture, in order, within one screen refresh of when it can be", () => {
+    const pattern = [40, 80, 40, 40, 80, 40, 80, 40, 40, 80];
+    const steps: number[] = [];
+    for (let k = 0; steps.length < 600; k++) {
+      if (k % 7 === 6) steps.push(...Array(20).fill(40));
+      else steps.push(...pattern);
+    }
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+    let pts = 0;
+    let arrival = 0;
+    const src = steps.map((s) => {
+      pts += s;
+      arrival = Math.max(arrival, pts + rnd() * 60);
+      return { pts, arrival };
+    });
+    const p = new Pacer();
+    const shown: number[] = [];
+    const arrived = new Map(src.map((x) => [x.pts, x.arrival]));
+    let worst = 0;
+    let dropped = 0;
+    let i = 0;
+    for (let t = 0; t <= src.at(-1)!.arrival + 1000; t += 1000 / 60) {
+      while (i < src.length && src[i].arrival <= t) dropped += p.push(f(src[i++].pts), src[i - 1].arrival).length;
+      const { show, drop } = p.take(t);
+      dropped += drop.length;
+      if (show) {
+        // Not before it is due, and no later than one refresh after it is
+        // due or has arrived (a picture cannot be drawn before it arrives).
+        const due = t - p.lateness(show.timestamp, t);
+        expect(t).toBeGreaterThanOrEqual(due - 4);
+        const e = t - Math.max(due, arrived.get(show.timestamp / 1000)!);
+        worst = Math.max(worst, e);
+        shown.push(show.timestamp / 1000);
+      }
+    }
+    expect(dropped).toBe(0);
+    expect(shown).toEqual(src.map((s) => s.pts));
+    // One refresh, plus the 10 ms the schedule moves earlier after a calm
+    // spell (to cut delay), which can land between a picture's due time and
+    // its refresh.
+    expect(worst).toBeLessThanOrEqual(1000 / 60 + 10 + 1);
+  });
+});

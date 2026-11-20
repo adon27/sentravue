@@ -71,6 +71,17 @@ describe("render worker", () => {
     fs.forEach((f) => expect(f.close.mock.calls.length).toBeLessThanOrEqual(1));
   });
 
+  it("reports how far from their timestamps pictures were drawn (R-04)", async () => {
+    const p = await player();
+    for (let i = 0; i < 5; i++) (p as unknown as Internals).render(frame(i * 40));
+    for (clock = 0; clock <= 400; clock += 1000 / 60) p.tick(clock);
+    (p as unknown as { reportStats: () => void }).reportStats();
+    const stats = (postMessage as unknown as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]).find((m) => m.type === "stats");
+    expect(stats.timing).toBeGreaterThanOrEqual(0);
+    expect(stats.timing).toBeLessThanOrEqual(17);
+    p.close();
+  });
+
   it("closes every queued picture on close()", async () => {
     const p = await player();
     const fs = [frame(0), frame(40), frame(80), frame(120)];

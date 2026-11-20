@@ -29,7 +29,7 @@ export type FromWorker =
   | { type: "state"; id: number; state: string; message: string; code?: string }
   | { type: "info"; id: number; codec: string; width: number; height: number; hardware: string }
   /** `delay`: the jitter buffer in ms; `late`: pictures skipped as late since the last report. */
-  | { type: "stats"; id: number; fps: number; dropped: number; queue: number; delay: number; late: number }
+  | { type: "stats"; id: number; fps: number; dropped: number; queue: number; delay: number; late: number; timing: number }
   | { type: "snapshot"; id: number; requestId: number; blob: Blob | null }
   | { type: "closed"; id: number; reason: string }
   /** Presentation time (µs, media time) of the picture just shown; at most 4 per second (VID-04). */
@@ -96,6 +96,8 @@ export class Player {
   /** Recent timestamp steps fed to the decoder (µs), for the backlog in time. */
   private steps: number[] = [];
   private lastFedPts = -1;
+  /** Worst gap between a picture's due time and its drawing, this stats period (ms). */
+  private timing = 0;
 
   constructor(
     private id: number,
@@ -401,6 +403,7 @@ export class Player {
       const h = frame.displayHeight;
       this.serveSnapshots(frame, w, h);
       this.draw(frame, w, h);
+      this.timing = Math.max(this.timing, Math.abs(this.pacer.lateness(frame.timestamp, performance.now())));
       this.reportFrame(frame.timestamp);
       this.rendered++;
     } catch (e) {
@@ -514,9 +517,11 @@ export class Player {
       queue: this.decoder?.decodeQueueSize ?? 0,
       delay: this.pacer.delayMs,
       late: this.late,
+      timing: Math.round(this.timing),
     });
     this.rendered = 0;
     this.late = 0;
+    this.timing = 0;
     // Watchdog: the decoder accepts frames but returns no pictures. This
     // happens without any error when the system has run out of decoder
     // instances, so it must be detected and reported here.

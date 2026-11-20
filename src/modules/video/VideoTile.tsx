@@ -70,6 +70,8 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
   const [fps, setFps] = useState(0);
   /** Pictures skipped as late in the last stats period (shown only when not 0). */
   const [late, setLate] = useState(0);
+  /** Worst drawing error against the picture timestamps, last stats period (ms; for checks, not shown). */
+  const [timing, setTiming] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const hardware = useApp((s) => (s.settings["stream.hardware_decode"] as HardwarePreference) || "prefer-hardware");
 
@@ -150,6 +152,7 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
         case "stats":
           setFps(m.fps);
           setLate(m.late ?? 0);
+          setTiming(m.timing ?? 0);
           break;
         case "closed":
           close();
@@ -283,7 +286,7 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
         <StatusDot tone={tone} />
         <span className="truncate text-[11px] font-medium text-white drop-shadow">{name}</span>
         {showInfo && live && (
-          <span className={cx("tabular ml-auto shrink-0 text-[10px] text-white/80")}>
+          <span className={cx("tabular ml-auto shrink-0 text-[10px] text-white/80")} data-timing-ms={timing}>
             {info.codec} {info.width}x{info.height} {fps.toFixed(0)} fps {profile === "main" ? "High" : "Low"}
             {late > 0 && ` · ${late} late`}
           </span>
