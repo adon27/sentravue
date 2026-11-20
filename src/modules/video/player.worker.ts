@@ -79,11 +79,16 @@ export class Player {
   private snapshotWaiters: Array<(b: Blob | null) => void> = [];
   /** Paused: pictures are kept instead of drawn. */
   private holding = false;
-  private ahead: VideoFrame[] = [];
+  private ahead: Kept[] = [];
   /** Pictures kept ahead while paused, for the current picture size. */
   private aheadLimit = HOLD_AHEAD;
-  private behind: VideoFrame[] = [];
-  private shown: VideoFrame | null = null;
+  private behind: Kept[] = [];
+  private shown: Kept | null = null;
+  /** Pictures being copied out of the decoder (they join `ahead` in order). */
+  private copying = 0;
+  private copyChain: Promise<void> = Promise.resolve();
+  /** Changes whenever what is kept is dropped, so a late copy is discarded. */
+  private keepGen = 0;
   /** Decoded pictures waiting until their timestamps are due. */
   private pacer: Pacer<VideoFrame>;
   /** Pictures skipped because they were due before the screen could show them. */
@@ -251,7 +256,7 @@ export class Player {
     }
     const decoder = this.decoder;
     if (!decoder || decoder.state !== "configured") return;
-    if (this.holding && this.ahead.length + decoder.decodeQueueSize >= this.aheadLimit) return;
+    if (this.holding && this.ahead.length + this.copying + decoder.decodeQueueSize >= this.aheadLimit) return;
     if (this.lastFedPts >= 0 && timestamp > this.lastFedPts) {
       this.steps.push(timestamp - this.lastFedPts);
       if (this.steps.length > 8) this.steps.shift();
@@ -325,16 +330,56 @@ export class Player {
   /** Pause or carry on. Carrying on drops what was kept. */
   hold(on: boolean) {
     if (on && !this.holding) {
+      this.holding = true;
       // Pictures decoded but not yet shown are the next ones to step to.
       for (const f of this.pacer.clear()) {
-        if (this.ahead.length < this.aheadLimit) this.ahead.push(f);
-        else f.close();
+        this.keep(f);
       }
     }
     this.holding = on;
     if (!on) {
       this.dropHeld();
       for (const f of this.pacer.clear()) f.close();
+    }
+  }
+
+  /** Keeps a decoded picture for frame steps, in order, if there is room. */
+  private keep(frame: VideoFrame) {
+    if (this.ahead.length + this.copying >= this.aheadLimit) {
+      frame.close();
+      return;
+    }
+    // Without createImageBitmap (tests) the picture itself is kept.
+    if (typeof createImageBitmap !== "function") {
+      this.ahead.push({ image: frame, timestamp: frame.timestamp, width: frame.displayWidth, height: frame.displayHeight });
+      return;
+    }
+    const gen = this.keepGen;
+    this.copying++;
+    // One after another, so pictures join `ahead` in decode order.
+    this.copyChain = this.copyChain
+      .then(() => copyOut(frame))
+      .then(
+        (k) => {
+          if (gen !== this.keepGen || this.closed) k.image.close();
+          else {
+            this.ahead.push(k);
+            this.stepWaiting();
+          }
+        },
+        (e) => console.warn("keeping a paused picture failed", e),
+      )
+      .finally(() => {
+        if (gen === this.keepGen) this.copying--;
+      });
+  }
+
+  /** Next-frame presses that came while their picture was still being copied. */
+  private pendingSteps = 0;
+  private stepWaiting() {
+    while (this.pendingSteps > 0 && this.ahead.length > 0) {
+      this.pendingSteps--;
+      this.step(1);
     }
   }
 
@@ -368,10 +413,14 @@ export class Player {
   }
 
   private dropHeld() {
-    for (const f of [...this.ahead, ...this.behind]) f.close();
+    // Copies still under way are closed when they finish.
+    this.keepGen++;
+    this.copying = 0;
+    this.pendingSteps = 0;
+    for (const k of [...this.ahead, ...this.behind]) k.image.close();
     this.ahead = [];
     this.behind = [];
-    this.shown?.close();
+    this.shown?.image.close();
     this.shown = null;
   }
 
@@ -379,17 +428,24 @@ export class Player {
   step(dir: 1 | -1): boolean {
     if (!this.holding || !this.ctx) return false;
     const next = dir === 1 ? this.ahead.shift() : this.behind.pop();
-    if (!next) return false;
+    if (!next) {
+      // The next picture is still being copied: show it when it lands.
+      if (dir === 1 && this.copying > 0) {
+        this.pendingSteps++;
+        return true;
+      }
+      return false;
+    }
     if (this.shown) {
       if (dir === 1) {
         this.behind.push(this.shown);
-        if (this.behind.length > holdLimit(HOLD_BEHIND, this.shown)) this.behind.shift()!.close();
+        if (this.behind.length > holdLimit(HOLD_BEHIND, this.shown)) this.behind.shift()!.image.close();
       } else {
         this.ahead.unshift(this.shown);
       }
     }
     this.shown = next;
-    this.draw(next, next.displayWidth, next.displayHeight);
+    this.draw(next.image, next.width, next.height);
     post({ type: "frame", id: this.id, pts: next.timestamp });
     return true;
   }
@@ -401,11 +457,7 @@ export class Player {
       // The decoder is fed only up to this many (see onFrame), so a paused
       // window of large pictures stops decoding instead of discarding.
       this.aheadLimit = holdLimit(HOLD_AHEAD, frame);
-      if (this.ahead.length < this.aheadLimit) {
-        this.ahead.push(frame);
-        return;
-      }
-      frame.close();
+      this.keep(frame);
       return;
     }
     if (this.closed) {
@@ -494,7 +546,7 @@ export class Player {
     if (held) {
       return new Promise((resolve) => {
         this.snapshotWaiters.push(resolve);
-        this.serveSnapshots(held, held.displayWidth, held.displayHeight);
+        this.serveSnapshots(held.image, held.width, held.height);
       });
     }
     return new Promise((resolve) => {
@@ -543,17 +595,36 @@ export class Player {
   }
 }
 
-/** Most bytes of decoded pictures one paused window keeps (both directions). */
-const HOLD_BYTES = 192 * 1024 * 1024;
+/** Most bytes of pictures one paused window keeps (both directions). */
+const HOLD_BYTES = 256 * 1024 * 1024;
+
+/** A picture kept while paused, for frame steps. */
+export type Kept = { image: CanvasImageSource & { close(): void }; timestamp: number; width: number; height: number };
+
+/**
+ * Copies a decoded picture out of the decoder and releases the decoder's own
+ * picture at once (D-21). A hardware decoder has only a few output pictures
+ * (about 10 seen on this PC); holding them stops it from decoding, so a
+ * paused window kept less than half a second to step through.
+ */
+async function copyOut(frame: VideoFrame): Promise<Kept> {
+  const meta = { timestamp: frame.timestamp, width: frame.displayWidth, height: frame.displayHeight };
+  try {
+    return { image: await createImageBitmap(frame), ...meta };
+  } finally {
+    frame.close();
+  }
+}
 
 /**
  * How many pictures like `frame` may be kept: `count`, or fewer for large
- * pictures (a 4K frame is about 12 MB, so 43 of them would be 0.5 GB per
- * window).
+ * pictures (kept copies are 4 bytes a pixel: a 1080p picture is about 8 MB,
+ * a 4K one 33 MB).
  */
-function holdLimit(count: number, frame: VideoFrame | null): number {
+function holdLimit(count: number, frame: VideoFrame | Kept | null): number {
   if (!frame) return count;
-  const bytes = Math.max(1, frame.codedWidth * frame.codedHeight * 1.5);
+  const [w, h] = "codedWidth" in frame ? [frame.displayWidth, frame.displayHeight] : [frame.width, frame.height];
+  const bytes = Math.max(1, w * h * 4);
   const share = count / (HOLD_AHEAD + HOLD_BEHIND);
   return Math.max(2, Math.min(count, Math.floor((HOLD_BYTES * share) / bytes)));
 }

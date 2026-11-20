@@ -106,6 +106,62 @@ describe("render worker", () => {
   });
 });
 
+// D-21: a hardware decoder has only a few output pictures. Pictures kept
+// while paused must be copied out and the decoder's own released at once,
+// or the decoder stops and Next frame runs out after ~10 pictures.
+describe("paused pictures (D-21)", () => {
+  const bitmaps: Array<{ ts: number; close: ReturnType<typeof vi.fn> }> = [];
+  beforeEach(() => {
+    bitmaps.length = 0;
+    vi.stubGlobal("createImageBitmap", (f: { timestamp: number }) => {
+      const b = { timestamp: f.timestamp, ts: f.timestamp, close: vi.fn() };
+      bitmaps.push(b);
+      return Promise.resolve(b);
+    });
+  });
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it("releases every decoder picture and keeps 25 to step through, in order", async () => {
+    const p = await player();
+    p.hold(true);
+    const fs = Array.from({ length: 25 }, (_, i) => frame(i * 40));
+    fs.forEach((f) => (p as unknown as Internals).render(f));
+    await settle();
+    // Each decoder picture is released right after its copy, before any step.
+    fs.forEach((f) => expect(f.close).toHaveBeenCalledTimes(1));
+    for (let i = 0; i < 25; i++) expect(p.step(1)).toBe(true);
+    expect(p.step(1)).toBe(false);
+    expect(draws.map((d) => d.ts / 1000)).toEqual(fs.map((_, i) => i * 40));
+    // And back again.
+    expect(p.step(-1)).toBe(true);
+    expect(draws.at(-1)!.ts / 1000).toBe(23 * 40);
+    p.close();
+    bitmaps.forEach((b) => expect(b.close).toHaveBeenCalledTimes(1));
+  });
+
+  it("a Next frame pressed while the picture is being copied shows it when ready", async () => {
+    const p = await player();
+    p.hold(true);
+    (p as unknown as Internals).render(frame(0));
+    expect(p.step(1)).toBe(true);
+    expect(draws).toHaveLength(0);
+    await settle();
+    expect(draws.map((d) => d.ts)).toEqual([0]);
+    p.close();
+  });
+
+  it("a copy that finishes after Play is discarded", async () => {
+    const p = await player();
+    p.hold(true);
+    (p as unknown as Internals).render(frame(0));
+    p.hold(false);
+    await settle();
+    expect(bitmaps[0].close).toHaveBeenCalledTimes(1);
+    expect(p.step(1)).toBe(false);
+    p.close();
+  });
+});
+
 describe("decoder backlog", () => {
   it("never skips for a small queue, even after a long gap", async () => {
     const { decoderBehind } = await import("./player.worker");
