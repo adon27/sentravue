@@ -4,9 +4,13 @@ Copyright (c) 2026 ADON DOMINIC
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 This product includes third-party software. The components, their versions
-and licences are listed in THIRD_PARTY_LICENSES.md and SBOM.md.
+and licences are listed in THIRD_PARTY_LICENSES.md and SBOM.md. It includes a
+modified copy of retina (Copyright 2021 Scott Lamb, MIT OR Apache-2.0) in
+src-tauri/vendor/retina; the changes are described in SENTRAVUE-PATCH.md there.
 
-Sentravue is an independent project and is not affiliated with or endorsed
-by any camera or recorder manufacturer. Dahua, Hikvision, SmartPSS,
+Sentravue is an independent project, written from scratch. It is not
+affiliated with, endorsed by or connected to Dahua Technology, Hikvision or
+any other camera or recorder manufacturer, and it contains no code from
+SmartPSS, KVMS Pro, iVMS-4200 or any vendor SDK. Dahua, Hikvision, SmartPSS,
 KVMS Pro, iVMS-4200, ONVIF and other product names are trademarks of their
 respective owners and are used only to describe compatibility.

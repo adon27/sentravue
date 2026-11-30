@@ -369,7 +369,7 @@ mod tests {
     fn site_networks_share_the_computers_slash_16() {
         let pc: Ipv4Addr = "198.51.200.42".parse().unwrap();
         assert!(same_site_block(&Cidr::parse("198.51.100.0/24").unwrap(), pc));
-        assert!(!same_site_block(&Cidr::parse("172.51.150.0/24").unwrap(), pc));
+        assert!(!same_site_block(&Cidr::parse("192.0.2.0/24").unwrap(), pc));
         assert!(!same_site_block(&Cidr::parse("8.8.8.0/24").unwrap(), pc));
         assert!(!same_site_block(&Cidr::parse("172.0.0.0/8").unwrap(), pc), "wider than the /16");
         // Private ranges are always site networks.

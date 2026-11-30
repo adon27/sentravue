@@ -21,6 +21,16 @@ DVRs and IP cameras.
 
 ![Sentravue home screen: system overview, modules and today's activity](docs/screenshots/home.png)
 
+> [!NOTE]
+> **Independent project, written from scratch.** Sentravue is not
+> affiliated with, endorsed by or connected to Dahua Technology, Hikvision or
+> any other manufacturer. It contains no code from SmartPSS, KVMS Pro,
+> iVMS-4200 or any vendor SDK. It talks to devices through their documented
+> or publicly described protocols, and it uses open-source libraries under
+> their own licences (see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)).
+> Product names are trademarks of their owners and are used only to describe
+> compatibility.
+
 ---
 
 ## Why Sentravue
@@ -164,7 +174,8 @@ privately as described in [SECURITY.md](SECURITY.md).
 
 Copyright (c) 2026 ADON DOMINIC. Licensed under the [Apache License 2.0](LICENSE).
 
-Sentravue is an independent project, not affiliated with or endorsed by Dahua
-Technology, Hangzhou Hikvision Digital Technology or any other manufacturer.
+Sentravue is an independent project, written from scratch. It is not affiliated
+with, endorsed by or connected to Dahua Technology, Hangzhou Hikvision Digital
+Technology or any other manufacturer, and contains no code from their software.
 SmartPSS, KVMS Pro, iVMS-4200, Dahua, Hikvision and ONVIF are trademarks of
 their respective owners and are named only to describe compatibility.

@@ -16,8 +16,10 @@ its own licence and copyright; the local changes are described in
 
 ## Trademarks
 
-Sentravue is not affiliated with or endorsed by any camera or recorder
-manufacturer. Product and company names are trademarks of their respective
+Sentravue is written from scratch. It is not affiliated with, endorsed by or
+connected to Dahua Technology, Hikvision or any other camera or recorder
+manufacturer, and it contains no code from SmartPSS, KVMS Pro, iVMS-4200 or
+any vendor SDK. Product and company names are trademarks of their respective
 owners and are used only to describe compatibility. The application icon is
 an original drawing.
 
