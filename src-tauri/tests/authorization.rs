@@ -780,7 +780,8 @@ async fn recording_health_leaves_out_the_out_of_scope_camera() {
     let cam = repo::create_channel(&c.db, hik.id, channel_input(1)).await.unwrap().id;
     let (hik_viewer, _) = user(c, "hik-viewer", vec![p::LIVE_VIEW.into()], vec![cam]).await;
 
-    let health = |t: String| async move { sentravue_lib::api::recording_health::recording_health(c, &t).await.unwrap() };
+    let health =
+        |t: String| async move { sentravue_lib::api::recording_health::recording_health(c, &t).await.unwrap() };
     let sees = |r: &sentravue_lib::recording_health::HealthReport| {
         r.devices.iter().any(|d| d.device_id == hik.id && d.channels.iter().any(|ch| ch.channel_id == cam))
     };

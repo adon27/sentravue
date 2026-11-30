@@ -119,18 +119,24 @@ fn rename_database(dir: &Path) -> AppResult<()> {
 pub async fn rewrite_stored_paths(db_file: &Path, old_dir: &Path, new_dir: &Path) -> AppResult<u64> {
     let old = old_dir.to_string_lossy().trim_end_matches(['\\', '/']).to_string();
     let new = new_dir.to_string_lossy().trim_end_matches(['\\', '/']).to_string();
-    // Same prefix, compared without case (Windows paths), followed by a
-    // separator or the end: `...\CUL VMS2` is a different folder.
-    const UNDER: &str = "lower(substr({c}, 1, length(?2))) = lower(?2) \
-                         AND (length({c}) = length(?2) OR substr({c}, length(?2) + 1, 1) IN ('\\', '/'))";
+    // ?1 = new prefix, ?2 = old prefix. Same prefix, compared without case
+    // (Windows paths), followed by a separator or the end: `...\CUL VMS2`
+    // is a different folder.
+    const UPDATES: [&str; 3] = [
+        "UPDATE storage_locations SET path = ?1 || substr(path, length(?2) + 1) \
+         WHERE lower(substr(path, 1, length(?2))) = lower(?2) \
+         AND (length(path) = length(?2) OR substr(path, length(?2) + 1, 1) IN ('\\', '/'))",
+        "UPDATE recordings SET file_path = ?1 || substr(file_path, length(?2) + 1) \
+         WHERE lower(substr(file_path, 1, length(?2))) = lower(?2) \
+         AND (length(file_path) = length(?2) OR substr(file_path, length(?2) + 1, 1) IN ('\\', '/'))",
+        "UPDATE settings SET value = ?1 || substr(value, length(?2) + 1) \
+         WHERE lower(substr(value, 1, length(?2))) = lower(?2) \
+         AND (length(value) = length(?2) OR substr(value, length(?2) + 1, 1) IN ('\\', '/'))",
+    ];
     let db = crate::db::open(db_file).await?;
     let mut changed = 0;
-    for (table, column) in [("storage_locations", "path"), ("recordings", "file_path"), ("settings", "value")] {
-        let sql = format!(
-            "UPDATE {table} SET {column} = ?1 || substr({column}, length(?2) + 1) WHERE {}",
-            UNDER.replace("{c}", column)
-        );
-        changed += sqlx::query(&sql).bind(&new).bind(&old).execute(&db).await?.rows_affected();
+    for sql in UPDATES {
+        changed += sqlx::query(sql).bind(&new).bind(&old).execute(&db).await?.rows_affected();
     }
     db.close().await;
     Ok(changed)

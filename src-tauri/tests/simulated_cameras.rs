@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use camsim::{SimConfig, Simulator};
+use futures_util::StreamExt;
 use sentravue_lib::api::recording::{self, LocationInput, RecordingQuery};
 use sentravue_lib::api::{auth, devices, live, ptz};
 use sentravue_lib::app::{AppPaths, Core};
@@ -18,7 +19,6 @@ use sentravue_lib::error::AppError;
 use sentravue_lib::events::EventFilter;
 use sentravue_lib::recording::mp4;
 use sentravue_lib::stream::types::StreamProfile;
-use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio_tungstenite::tungstenite::Message;
 
