@@ -86,8 +86,6 @@ loopback-only WebSocket with single-use tickets and is decoded by Windows'
 own codecs, hardware-accelerated where available, through WebCodecs. No
 FFmpeg and no manufacturer SDK is bundled.
 
-Details: [ARCHITECTURE.md](ARCHITECTURE.md) and [docs/DECISIONS.md](docs/DECISIONS.md).
-
 ## Install
 
 Download the latest installer from the
@@ -119,7 +117,7 @@ npm run tauri dev      # run in development
 npm run tauri build    # installer in src-tauri/target/release/bundle/nsis
 ```
 
-Full instructions: [BUILD.md](BUILD.md). Tests: [TESTING.md](TESTING.md).
+Full instructions: [BUILD.md](BUILD.md). Running the tests: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Project status
 
@@ -151,9 +149,9 @@ Per-device results: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 | [Moving from SmartPSS](docs/SMARTPSS-TO-SENTRAVUE.md) | Where each SmartPSS task lives in Sentravue |
 | [Compatibility](docs/COMPATIBILITY.md) | Device and protocol support |
 | [Network requirements](docs/NETWORK-REQUIREMENTS.md) | Ports, firewalls, remote sites |
-| [Dahua TCP 37777 fallback](docs/dvrip-fallback.md) | Live video when RTSP is refused |
 | [Soak test](docs/SOAK-TEST.md) | Running unattended for weeks |
-| [Security](SECURITY.md) | Security model and how to report a vulnerability |
+| [Security policy](SECURITY.md) | How to report a vulnerability |
+| [Secure deployment](docs/ADMIN-GUIDE.md#secure-deployment) | Hardening a Sentravue PC |
 | [Third-party licences](THIRD_PARTY_LICENSES.md), [SBOM](SBOM.md) | Dependencies |
 
 ## Contributing

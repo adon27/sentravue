@@ -59,7 +59,7 @@ devices (Hikvision in particular) a separate ONVIF user must be created.
 
 ### Hikvision and Dahua
 
-No manufacturer SDK is used (see [DECISIONS.md](DECISIONS.md) D8). These
+No manufacturer SDK is used. These
 integrations are:
 
 1. RTSP with the manufacturer's documented address scheme

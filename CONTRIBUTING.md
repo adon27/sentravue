@@ -14,8 +14,9 @@ Thank you for helping. Sentravue is maintained by ADON DOMINIC.
 
 ## Getting started
 
-Set up the toolchain as described in [BUILD.md](BUILD.md), then read
-[ARCHITECTURE.md](ARCHITECTURE.md) and [DEVELOPMENT.md](DEVELOPMENT.md).
+Set up the toolchain as described in [BUILD.md](BUILD.md). The Rust engine
+is in `src-tauri/src`, the React interface in `src`, and the camera simulator
+used by the tests in `tests/camsim`.
 
 ## Before you open a pull request
 

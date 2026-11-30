@@ -67,7 +67,7 @@ pub fn http_client(accept_invalid_certs: bool, timeout: Duration) -> AppResult<r
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(5).min(timeout))
         // Cameras and recorders almost always present self-signed
-        // certificates; see SECURITY.md for the implications.
+        // certificates (see "Secure deployment" in docs/ADMIN-GUIDE.md).
         .danger_accept_invalid_certs(accept_invalid_certs)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()

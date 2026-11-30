@@ -1,7 +1,7 @@
 # cargo-audit configuration for Sentravue.
 #
 # Every entry here is a deliberate, documented exception. Remove an entry as
-# soon as its condition no longer holds. See SECURITY.md.
+# soon as its condition no longer holds.
 
 [advisories]
 ignore = [

@@ -18,7 +18,7 @@ implemented" in the README are not covered.
    use it. The installer (choose *anyone*, which runs with administrator
    rights) creates the group, adds the account that ran the installer, and
    sets the folder's permissions on every install and upgrade (see
-   SECURITY.md).
+   [Secure deployment](#secure-deployment)).
    To let another Windows account use Sentravue on this PC, as an
    administrator run:
 
@@ -212,6 +212,24 @@ Settings → Audit Log shows sign-ins, failures, refused actions, device,
 user, permission and configuration changes, discovery scans, exports and
 backups. **Verify integrity** recomputes the hash chain and reports the
 first altered record, if any.
+
+## Secure deployment
+
+- **Keep the operators group small.** Members of **Sentravue Operators** can
+  read the data folder `%ProgramData%\Sentravue` directly, and with it the
+  stored recorder passwords. Add only trusted desk staff, and do not loosen
+  the folder's permissions.
+- **Turn off automatic sign-in on shared or unattended PCs** (Settings →
+  Allow automatic sign-in), and never use it for administrators.
+- **Protect recordings and the database.** Recordings and the database file
+  are not encrypted. Restrict storage folders with NTFS or share
+  permissions, and use BitLocker on the PC.
+- **Isolate the camera network.** RTSP and ONVIF traffic is not encrypted;
+  keep cameras and recorders on their own VLAN.
+- **Keep the audit log off the machine** if tamper evidence matters to you:
+  export or back it up regularly.
+- **Verify downloads.** The installer is not code-signed; check its SHA-256
+  against the release notes before running it.
 
 ## Diagnostics and troubleshooting
 

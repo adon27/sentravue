@@ -2,7 +2,7 @@
 // recorder they come from. Data: list_channels, list_devices, list_groups;
 // changes: move_channels, create/update/delete_group, update_channel.
 // A camera's place is for organising and finding cameras only; it does not
-// change who may see it (docs/DECISIONS.md D11).
+// change who may see it.
 
 import { FolderPlus, Info, MapPin, MapPinOff, Pencil, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";

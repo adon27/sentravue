@@ -39,7 +39,7 @@ jobs:
           } | Set-Content "$out/SHA256SUMS.txt"
           Get-Content "$out/SHA256SUMS.txt"
       # Artifacts are unsigned. Publishing a release is a manual decision
-      # made after the checks in docs/RELEASE-CHECKLIST.md.
+      # made by the maintainer after testing the build.
       - uses: actions/upload-artifact@v4
         with:
           name: sentravue-windows-x64

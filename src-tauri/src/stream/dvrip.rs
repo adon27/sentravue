@@ -21,7 +21,7 @@
 //! 4. On stop: monitor off and logout, best effort; closing the main
 //!    connection ends the session in any case.
 //!
-//! Sources: see `docs/dvrip-fallback.md`. The password is used only for
+//! The password is used only for
 //! the login hash; it is never logged, stored or sent in clear.
 
 use std::collections::{HashMap, HashSet};
@@ -819,8 +819,8 @@ fn packed_time(t: chrono::NaiveDateTime) -> u32 {
 
 /// Binary playback request (`0xc2`, on the main connection): one recording
 /// file, from `from` (which may lie inside the file) to `to`. Layout and
-/// test vector from BetterNVR's `Dvrip.playback` (see
-/// `docs/dvrip-fallback.md`); the recorder sends no answer.
+/// test vector from BetterNVR's `Dvrip.playback`; the recorder sends no
+/// answer.
 fn playback_request(
     channel: u32,
     file: &RecordFile,
