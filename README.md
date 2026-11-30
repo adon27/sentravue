@@ -13,9 +13,13 @@ DVRs and IP cameras.
 [![CI](https://github.com/adon27/sentravue/actions/workflows/ci.yml/badge.svg)](https://github.com/adon27/sentravue/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Platform: Windows 10/11 x64](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D6)
-![Status: pre-release](https://img.shields.io/badge/status-0.1.0%20pre--release-orange)
+[![Latest release](https://img.shields.io/github/v/release/adon27/sentravue?include_prereleases&label=release)](https://github.com/adon27/sentravue/releases/latest)
+
+**[Download for Windows](https://github.com/adon27/sentravue/releases/latest)**
 
 </div>
+
+![Sentravue home screen: system overview, modules and today's activity](docs/screenshots/home.png)
 
 ---
 
@@ -55,6 +59,23 @@ camera in one window with one set of users, permissions and alarms.
 
 There is no limit on devices or channels. How many streams play smoothly at
 once depends on the PC and the network.
+
+## Screenshots
+
+**Live view:** 16 cameras of one recorder, decoded in real time.
+
+![Live view with a 4×4 grid of cameras](docs/screenshots/live-view.png)
+
+**Devices:** every recorder with its status, model, ports and channels.
+
+![Device list](docs/screenshots/devices.png)
+
+**PTZ:** pan, tilt, zoom and presets beside the live picture.
+
+![PTZ controls](docs/screenshots/ptz.png)
+
+<sub>Screenshots show the built-in camera simulator (`tests/camsim`), captured
+full screen at 2560×1440 by `node scripts/e2e/ui-e2e.mjs --fullscreen`.</sub>
 
 ## How it works
 
@@ -102,9 +123,9 @@ Full instructions: [BUILD.md](BUILD.md). Tests: [TESTING.md](TESTING.md).
 
 ## Project status
 
-Sentravue is a **0.1.0 pre-release**. It has run day to day on a CCTV desk with
-Dahua and Hikvision recorders. It is not yet declared stable; see the
-[release checklist](docs/RELEASE-CHECKLIST.md).
+Sentravue **0.1.0** is the first public release. It has run day to day on a
+CCTV desk with Dahua and Hikvision recorders. What each area has been tested
+with is listed below.
 
 | Area | Status |
 |---|---|

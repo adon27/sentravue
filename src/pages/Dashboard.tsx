@@ -506,7 +506,7 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
               <div className="min-w-0">
                 <div className="text-lg font-medium text-[#b9cdf7]">Welcome to</div>
                 <h1 className="text-[40px] leading-tight font-bold tracking-[-0.5px] text-white">Sentravue</h1>
-                <p className="text-[15px] text-[#dce7ff]">Centralised video management for CCTV recorders</p>
+                <p className="text-[15px] text-[#dce7ff]">Open-source video management for Dahua and Hikvision recorders</p>
               </div>
             </div>
             <div className="relative mt-4 flex flex-wrap gap-2 text-[12px] text-[#dce7ff]">

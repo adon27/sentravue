@@ -5,7 +5,7 @@
 // WebView2 DevTools protocol: first-run setup, device registration through
 // ONVIF, live view with real decoding, events, and locking.
 //
-// Usage:  node scripts/e2e/ui-e2e.mjs [--keep-open] [--shots <dir>]
+// Usage:  node scripts/e2e/ui-e2e.mjs [--keep-open] [--fullscreen] [--shots <dir>]
 //
 // Requires: `cargo build` in tests/camsim and `npx tauri build --debug
 // --no-bundle` (or a release build; set SENTRAVUE_EXE to its path).
@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const args = process.argv.slice(2);
 const keepOpen = args.includes("--keep-open");
+const fullscreen = args.includes("--fullscreen");
 const shotsDir = args.includes("--shots") ? resolve(args[args.indexOf("--shots") + 1]) : join(root, "scripts", "e2e", "out");
 const exe = process.env.SENTRAVUE_EXE ?? join(root, "src-tauri", "target", "debug", "Sentravue.exe");
 const simExe = join(root, "tests", "camsim", "target", "debug", "camsim.exe");
@@ -106,7 +107,22 @@ async function evaluate(expression) {
   return r.result.value;
 }
 
+// With --fullscreen every screenshot is taken with the window in full screen
+// (as with F11), so pictures for the documentation show the whole screen.
+async function ensureFullscreen() {
+  const on = await evaluate(`window.__TAURI_INTERNALS__.invoke("plugin:window|is_fullscreen", { label: "main" })`);
+  if (on) return;
+  await evaluate(`window.__TAURI_INTERNALS__.invoke("plugin:window|set_fullscreen", { label: "main", value: true }).then(() => true)`);
+  await sleep(1500);
+}
+
 async function screenshot(name) {
+  if (fullscreen) {
+    await ensureFullscreen();
+    // Documentation pictures: close notification toasts so they cover nothing.
+    const closed = await evaluate(`(() => { const b = [...document.querySelectorAll('[role=status][aria-live=polite] button')]; b.forEach((x) => x.click()); return b.length; })()`);
+    if (closed) await sleep(400);
+  }
   const r = await send("Page.captureScreenshot", { format: "png" });
   const file = join(shotsDir, `${name}.png`);
   writeFileSync(file, Buffer.from(r.data, "base64"));
@@ -206,6 +222,7 @@ async function main() {
   await send("Page.enable");
   await waitFor("page load", "document.readyState === 'complete' && !!document.getElementById('root')?.firstChild");
   await evaluate(PAGE_HELPERS);
+  if (fullscreen) await ensureFullscreen();
 
   await step("first-run setup creates the administrator", async () => {
     await seeText("Create the administrator account");
@@ -252,6 +269,9 @@ async function main() {
 
   await step("live view decodes and renders real video", async () => {
     await click("Live View", "nav button");
+    // Recorders start collapsed in the camera list: open them first.
+    await waitFor("recorder in the camera tree", `document.querySelector('[role=treeitem] button[aria-label^="Expand "], [role=treeitem] button[aria-label^="Collapse "]') !== null`);
+    await evaluate(`[...document.querySelectorAll('[role=treeitem] button[aria-label^="Expand "]')].forEach((b) => b.click()); true`);
     await waitFor("camera tree", `__e2e.text().includes("Channel 01")`);
     // Place the first four cameras by double-clicking them in the tree.
     for (const n of ["01", "02", "03", "04"]) {
@@ -280,7 +300,7 @@ async function main() {
     await evaluate(`document.querySelector("[role=group][aria-label^='Tile 1']").dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
     await waitFor("single maximised tile on main stream", `(() => {
       const tiles = document.querySelectorAll("[role=group][aria-label^='Tile']");
-      return tiles.length === 1 && /640x480 [1-9]\\d* fps main/.test(tiles[0].textContent);
+      return tiles.length === 1 && /640x480 [1-9]\\d* fps High/.test(tiles[0].textContent);
     })()`, 30_000);
     await screenshot("05-live-maximised");
     await click("Restore grid (Esc)");
@@ -302,7 +322,7 @@ async function main() {
       "sixteen tiles rendering sub streams",
       `(() => {
         const tiles = [...document.querySelectorAll("[role=group][aria-label^='Tile']")].filter((t) => t.querySelector("canvas"));
-        return tiles.length === 16 && tiles.every((t) => /320x240 [1-9]\\d* fps sub/.test(t.textContent));
+        return tiles.length === 16 && tiles.every((t) => /320x240 [1-9]\\d* fps Low/.test(t.textContent));
       })()`,
       60_000,
     );
@@ -319,7 +339,7 @@ async function main() {
   await step("dashboard and diagnostics show measured values", async () => {
     await click("Home", "nav button");
     await seeText("Camera channels");
-    await waitFor("16 live streams on the dashboard", `/Active streams\\s*16/.test(__e2e.text())`, 20_000);
+    await waitFor("16 cameras online on the dashboard", `/Cameras online\\s*16 \\/ 16/.test(__e2e.text())`, 20_000);
     await screenshot("07-dashboard");
     await click("Settings", "nav button");
     await click("Diagnostics");
@@ -332,7 +352,7 @@ async function main() {
     await click("PTZ", "nav button");
     await seeText("Movement");
     await seeText("Home");
-    await waitFor("PTZ camera video", `/H\.264 640x480 [1-9]\d* fps main/.test(__e2e.text())`, 30_000);
+    await waitFor("PTZ camera video", `/H\.264 640x480 [1-9]\d* fps High/.test(__e2e.text())`, 30_000);
     await screenshot("09-ptz");
   });
 
