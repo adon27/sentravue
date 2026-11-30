@@ -259,11 +259,11 @@ pub fn replace_name(xml: &str, name: &str) -> Option<String> {
 /// Renames an analog channel on the device (`/ISAPI/System/Video/inputs/channels/<n>`:
 /// read, change the name, write back). IP channels behind an NVR are not
 /// renamed there: writing their settings back can disturb the NVR's link to
-/// the camera, so they are renamed in CUL VMS only.
+/// the camera, so they are renamed in Sentravue only.
 pub async fn rename_channel(http: &DeviceHttp, number: i64, name: &str) -> AppResult<()> {
     if !(1..=IP_CHANNEL_OFFSET).contains(&number) {
         return Err(AppError::Unsupported(
-            "IP cameras behind a Hikvision NVR are renamed in CUL VMS only; rename them on the NVR to change it there"
+            "IP cameras behind a Hikvision NVR are renamed in Sentravue only; rename them on the NVR to change it there"
                 .into(),
         ));
     }

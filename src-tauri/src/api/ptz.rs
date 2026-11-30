@@ -498,7 +498,7 @@ pub async fn presets(core: &Core, token: &str, channel_id: i64) -> AppResult<Vec
     }
 }
 
-/// A Dahua preset as listed. Presets saved by CUL VMS have no name (ptz.cgi
+/// A Dahua preset as listed. Presets saved by Sentravue have no name (ptz.cgi
 /// takes none), so an unnamed one is shown by its number.
 fn dahua_preset(n: u16, name: String) -> Preset {
     let name = if name.trim().is_empty() { format!("Preset {n}") } else { name };

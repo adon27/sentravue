@@ -96,11 +96,11 @@ version = "0.4.3"
 
 [dependencies.http-auth]
 version = "0.1.2"
-# CUL VMS patch: Digest, and Basic only where the caller allows it for the
+# Sentravue patch: Digest, and Basic only where the caller allows it for the
 # session (SessionOptions::allow_basic_auth; off by default). Otherwise any
 # host answering at a camera address could ask for the password in plain
 # text (audit lead stream:rtsp-basic-auth-accepted-plaintext-password).
-# See CUL-VMS-PATCH.md.
+# See SENTRAVUE-PATCH.md.
 default-features = false
 features = ["digest-scheme", "basic-scheme"]
 

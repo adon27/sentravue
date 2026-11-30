@@ -1,5 +1,5 @@
 // Home: welcome banner, modules, today at a glance, system overview,
-// resources and recent events (layout: docs/design/home-reference.webp).
+// resources and recent events.
 // Every figure is read from the backend (dashboard); nothing is estimated
 // or hard-coded. Items in the reference with no data behind them (build
 // test progress, people count, peak activity, uptime percentage, campus
@@ -308,7 +308,7 @@ function RecordingCard({ eventTick }: { eventTick: number }) {
         )}
       </p>
     );
-  else if (r.devices.length === 0) body = <p className="text-xs text-muted">No recorder that CUL VMS can check (Dahua or Hikvision) is added.</p>;
+  else if (r.devices.length === 0) body = <p className="text-xs text-muted">No recorder that Sentravue can check (Dahua or Hikvision) is added.</p>;
   else {
     const s = r.summary;
     const problems = recordingProblems(r);
@@ -505,7 +505,7 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
               <Logo size={64} />
               <div className="min-w-0">
                 <div className="text-lg font-medium text-[#b9cdf7]">Welcome to</div>
-                <h1 className="text-[40px] leading-tight font-bold tracking-[-0.5px] text-white">CUL VMS</h1>
+                <h1 className="text-[40px] leading-tight font-bold tracking-[-0.5px] text-white">Sentravue</h1>
                 <p className="text-[15px] text-[#dce7ff]">Centralised video management for CCTV recorders</p>
               </div>
             </div>
@@ -580,7 +580,7 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
               tone={data.channels.offline > 0 ? "warn" : undefined}
             />
             <Kpi icon={<CircleDot size={22} />} label="Recording to NVR / DVR" {...recordingKpi(recHealth.data ?? null)} />
-            <Kpi icon={<Timer size={22} />} label="Running for" value={formatDuration(h.uptime_secs)} sub="since CUL VMS last started" />
+            <Kpi icon={<Timer size={22} />} label="Running for" value={formatDuration(h.uptime_secs)} sub="since Sentravue last started" />
           </div>
         </div>
 
@@ -652,7 +652,7 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
             {memUsed !== null && h.memory_total_bytes !== null && <Bar icon={<MemoryStick size={16} />} label="Memory" used={memUsed} total={h.memory_total_bytes} text={`${formatBytes(memUsed)} of ${formatBytes(h.memory_total_bytes)}`} />}
             {disks.length > 0 && <Bar icon={<HardDrive size={16} />} label="Storage" used={diskTotal - diskFree} total={diskTotal} text={`${formatBytes(diskFree)} free of ${formatBytes(diskTotal)}`} />}
             <div className="mt-1 flex justify-between border-t border-line pt-2 text-xs text-muted">
-              <span>CUL VMS memory</span>
+              <span>Sentravue memory</span>
               <span className="tabular text-fg">{formatBytes(h.process_memory_bytes)}</span>
             </div>
           </section>

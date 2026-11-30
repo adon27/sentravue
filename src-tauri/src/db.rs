@@ -111,8 +111,8 @@ pub fn check_schema(applied: &[AppliedMigration]) -> AppResult<Vec<i64>> {
         match known.iter().find(|k| k.version == m.version) {
             None => {
                 return Err(AppError::IncompatibleDatabase(format!(
-                    "the database has schema version {} but this version of CUL VMS ({}) knows only up to {latest}. \
-                     It was created or upgraded by a newer CUL VMS. Install that newer version again, or restore \
+                    "the database has schema version {} but this version of Sentravue ({}) knows only up to {latest}. \
+                     It was created or upgraded by a newer Sentravue. Install that newer version again, or restore \
                      a backup made by this version (for example a pre-migration backup in the backups folder).",
                     m.version,
                     env!("CARGO_PKG_VERSION"),
@@ -120,7 +120,7 @@ pub fn check_schema(applied: &[AppliedMigration]) -> AppResult<Vec<i64>> {
             }
             Some(k) if k.checksum != m.checksum && k.other_eol != m.checksum => {
                 return Err(AppError::IncompatibleDatabase(format!(
-                    "schema migration {} in the database differs from the one in this version of CUL VMS",
+                    "schema migration {} in the database differs from the one in this version of Sentravue",
                     m.version
                 )))
             }
@@ -253,7 +253,7 @@ pub async fn backup(db: &Db, dest: &Path) -> AppResult<()> {
     Ok(())
 }
 
-/// Checks that `candidate` is a readable CUL VMS database before it is
+/// Checks that `candidate` is a readable Sentravue database before it is
 /// accepted for restoration.
 pub async fn verify_backup(candidate: &Path) -> AppResult<()> {
     if !candidate.is_file() {
@@ -294,9 +294,9 @@ pub async fn verify_backup(candidate: &Path) -> AppResult<()> {
         return Err(AppError::Storage(format!("backup failed integrity check: {check}")));
     }
     if tables != 4 || applied.is_empty() {
-        return Err(AppError::invalid("file is not a CUL VMS database backup"));
+        return Err(AppError::invalid("file is not a Sentravue database backup"));
     }
-    // A backup from a newer version would stop CUL VMS from starting.
+    // A backup from a newer version would stop Sentravue from starting.
     check_schema(&applied)?;
     Ok(())
 }
@@ -340,7 +340,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// `culvms.db.<label>-<time>`, with a counter added if that name (or its
+/// `sentravue.db.<label>-<time>`, with a counter added if that name (or its
 /// log) is already taken, so nothing set aside is ever overwritten.
 fn unused_name(db_path: &Path, label: &str) -> PathBuf {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
@@ -402,10 +402,10 @@ pub async fn checkpoint_file(path: &Path) -> AppResult<()> {
 }
 
 /// Applies a staged restore, if any. The staged file is verified again
-/// (integrity, CUL VMS tables, schema no newer than this build); a file
+/// (integrity, Sentravue tables, schema no newer than this build); a file
 /// that fails is set aside and the current database is kept. Otherwise
 /// the current database, its write-ahead log and shared-memory file are
-/// moved together to `culvms.db.before-restore-<time>` so the operation
+/// moved together to `sentravue.db.before-restore-<time>` so the operation
 /// can be undone, and the staged file takes its place.
 pub async fn apply_pending_restore(db_path: &Path) -> AppResult<RestoreOutcome> {
     let staged = pending_restore_path(db_path);
@@ -447,7 +447,7 @@ pub async fn apply_pending_restore(db_path: &Path) -> AppResult<RestoreOutcome> 
 }
 
 /// Undoes an applied restore whose database could not be opened: the
-/// restored file is set aside as `culvms.db.restore-failed-<time>` and the
+/// restored file is set aside as `sentravue.db.restore-failed-<time>` and the
 /// previous database is put back. Returns the set-aside path.
 pub fn roll_back_restore(db_path: &Path, kept: &Path) -> AppResult<PathBuf> {
     let failed = unused_name(db_path, "restore-failed");
@@ -497,7 +497,7 @@ pub(crate) mod tests {
             std::fs::remove_file(&sidecar).unwrap();
         }
         verify_backup(&dest).await.unwrap();
-        // Rejects files that are not CUL VMS databases.
+        // Rejects files that are not Sentravue databases.
         let junk = dir.path().join("junk.db");
         std::fs::write(&junk, b"not a database").unwrap();
         assert!(verify_backup(&junk).await.is_err());
@@ -535,7 +535,7 @@ pub(crate) mod tests {
             .unwrap_or_default()
     }
 
-    /// Adds a migration row this build does not know, as a newer CUL VMS
+    /// Adds a migration row this build does not know, as a newer Sentravue
     /// would. The file is left as a single file (no write-ahead log).
     pub(crate) async fn add_future_migration(path: &Path) {
         let opts = SqliteConnectOptions::new().filename(path).journal_mode(SqliteJournalMode::Delete);
@@ -557,7 +557,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn restore_keeps_the_write_ahead_log_with_the_replaced_database() {
         let dir = tempfile::tempdir().unwrap();
-        let live = dir.path().join("live").join("culvms.db");
+        let live = dir.path().join("live").join("sentravue.db");
         let db = open(&live).await.unwrap();
         let empty_backup = dir.path().join("empty.db");
         backup(&db, &empty_backup).await.unwrap();
@@ -569,10 +569,10 @@ pub(crate) mod tests {
         let crash = dir.path().join("crash");
         std::fs::create_dir_all(&crash).unwrap();
         for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::copy(with_suffix(&live, suffix), with_suffix(&crash.join("culvms.db"), suffix));
+            let _ = std::fs::copy(with_suffix(&live, suffix), with_suffix(&crash.join("sentravue.db"), suffix));
         }
         db.close().await;
-        let crashed = crash.join("culvms.db");
+        let crashed = crash.join("sentravue.db");
         let wal_len = std::fs::metadata(with_suffix(&crashed, "-wal")).map(|m| m.len()).unwrap_or(0);
         assert!(wal_len > 0, "precondition: the rows are in the write-ahead log");
 
@@ -591,7 +591,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn newer_schema_is_refused_by_open_and_by_verify() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("culvms.db");
+        let path = dir.path().join("sentravue.db");
         let db = open(&path).await.unwrap();
         insert_device(&db, "192.0.2.1").await;
         db.close().await;
@@ -629,7 +629,7 @@ pub(crate) mod tests {
         let older = sqlx::migrate::Migrator::new(old_migrations.as_path()).await.unwrap();
 
         let data = dir.path().join("data");
-        let path = data.join("culvms.db");
+        let path = data.join("sentravue.db");
         std::fs::create_dir_all(&data).unwrap();
         let pool = SqlitePoolOptions::new().max_connections(1).connect_with(options(&path)).await.unwrap();
         older.run(&pool).await.unwrap();
@@ -658,7 +658,7 @@ pub(crate) mod tests {
         open(&path).await.unwrap().close().await;
         assert_eq!(files_starting(&data.join("backups"), "pre-migration").len(), 1);
         let fresh = dir.path().join("fresh");
-        open(&fresh.join("culvms.db")).await.unwrap().close().await;
+        open(&fresh.join("sentravue.db")).await.unwrap().close().await;
         assert!(files_starting(&fresh.join("backups"), "pre-migration").is_empty());
     }
 
@@ -679,7 +679,7 @@ pub(crate) mod tests {
         }
         let older = sqlx::migrate::Migrator::new(old_migrations.as_path()).await.unwrap();
         let data = dir.path().join("data");
-        let path = data.join("culvms.db");
+        let path = data.join("sentravue.db");
         std::fs::create_dir_all(&data).unwrap();
         let pool = SqlitePoolOptions::new().max_connections(1).connect_with(options(&path)).await.unwrap();
         older.run(&pool).await.unwrap();
@@ -756,7 +756,7 @@ pub(crate) mod tests {
         }
         let older = sqlx::migrate::Migrator::new(other.as_path()).await.unwrap();
         let data = dir.path().join("data");
-        let path = data.join("culvms.db");
+        let path = data.join("sentravue.db");
         std::fs::create_dir_all(&data).unwrap();
         let pool = SqlitePoolOptions::new().max_connections(1).connect_with(options(&path)).await.unwrap();
         older.run(&pool).await.unwrap();
@@ -777,7 +777,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn staged_file_failing_verification_is_set_aside() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("culvms.db");
+        let path = dir.path().join("sentravue.db");
         let db = open(&path).await.unwrap();
         insert_device(&db, "192.0.2.1").await;
         let future = dir.path().join("future.db");
@@ -794,10 +794,10 @@ pub(crate) mod tests {
             assert!(set_aside.is_file());
             assert!(!pending_restore_path(&path).exists());
             assert_eq!(device_count(&path).await, 1, "current database kept");
-            assert!(files_starting(dir.path(), "culvms.db.before-restore").is_empty());
+            assert!(files_starting(dir.path(), "sentravue.db.before-restore").is_empty());
         }
         // Two rejections in the same second do not overwrite each other.
-        assert_eq!(files_starting(dir.path(), "culvms.db.restore-rejected-").len(), 2);
+        assert_eq!(files_starting(dir.path(), "sentravue.db.restore-rejected-").len(), 2);
     }
 
     /// OPS-02 / BE-14: the previous database (and its log) can be put back
@@ -805,8 +805,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn roll_back_restore_puts_the_previous_database_back() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("culvms.db");
-        let kept = dir.path().join("culvms.db.before-restore-x");
+        let path = dir.path().join("sentravue.db");
+        let kept = dir.path().join("sentravue.db.before-restore-x");
         let db = open(&kept).await.unwrap();
         insert_device(&db, "192.0.2.1").await;
         db.close().await;

@@ -1,7 +1,7 @@
-// Soak-test monitor for CUL VMS: watches an installed, running CUL VMS
+// Soak-test monitor for Sentravue: watches an installed, running Sentravue
 // from outside for hours or days and writes one CSV row per sample.
 //
-// It records, for CUL-VMS.exe and the WebView2 processes it started:
+// It records, for Sentravue.exe and the WebView2 processes it started:
 // private memory (the best leak signal), working set, handles, threads;
 // whether the application is running and whether it restarted; and counts
 // of log lines since the previous sample (stream reconnections, device
@@ -14,7 +14,7 @@
 //
 // Options: --hours H (default 72), --interval S seconds (default 300),
 // --out FILE (default soak-<date>.csv), --logs DIR (default
-// %ProgramData%\CUL VMS\logs). Stop early with Ctrl+C; the summary is
+// %ProgramData%\Sentravue\logs). Stop early with Ctrl+C; the summary is
 // printed either way. See docs/SOAK-TEST.md for the procedure.
 
 import { execFileSync } from "node:child_process";
@@ -44,7 +44,7 @@ if (args.includes("--summary")) {
 const hours = Number(opt("hours", "72"));
 const interval = Number(opt("interval", "300"));
 const out = opt("out", `soak-${new Date().toISOString().slice(0, 10)}.csv`);
-const logDir = opt("logs", join(process.env.ProgramData ?? "C:\\ProgramData", "CUL VMS", "logs"));
+const logDir = opt("logs", join(process.env.ProgramData ?? "C:\\ProgramData", "Sentravue", "logs"));
 
 const COLUMNS = [
   "time",
@@ -65,7 +65,7 @@ const COLUMNS = [
   "log_panics",
 ];
 
-/** CUL-VMS.exe and its descendant processes, with memory and handles. */
+/** Sentravue.exe and its descendant processes, with memory and handles. */
 function processes() {
   const script =
     "Get-CimInstance Win32_Process | ForEach-Object { '{0}|{1}|{2}|{3}|{4}|{5}|{6}' -f " +
@@ -78,7 +78,7 @@ function processes() {
       const [pid, ppid, name, priv, ws, handles, threads] = l.split("|");
       return { pid: +pid, ppid: +ppid, name, priv: +priv, ws: +ws, handles: +handles, threads: +threads };
     });
-  const engine = all.find((p) => p.name.toLowerCase() === "cul-vms.exe");
+  const engine = all.find((p) => p.name.toLowerCase() === "sentravue.exe");
   if (!engine) return { engine: null, children: [] };
   const ids = new Set([engine.pid]);
   for (let grew = true; grew; ) {
@@ -98,7 +98,7 @@ const offsets = new Map();
 function logCounts() {
   const counts = { stream: 0, device: 0, errors: 0, panics: 0 };
   if (!existsSync(logDir)) return counts;
-  for (const name of readdirSync(logDir).filter((n) => n.startsWith("culvms") && n.endsWith(".log"))) {
+  for (const name of readdirSync(logDir).filter((n) => n.startsWith("sentravue") && n.endsWith(".log"))) {
     const path = join(logDir, name);
     const size = statSync(path).size;
     const from = offsets.get(path) ?? (first ? size : 0); // the first sample only sets the baseline
@@ -154,7 +154,7 @@ function sample() {
   first = false;
   const status = engine
     ? `engine ${row.engine_private_mb} MB, WebView ${row.webview_private_mb} MB (${webview.length} proc), handles ${row.engine_handles}+${row.webview_handles}`
-    : "CUL VMS IS NOT RUNNING";
+    : "Sentravue IS NOT RUNNING";
   console.log(`${row.time}  ${status}${restarted ? "  RESTARTED" : ""}`);
 }
 

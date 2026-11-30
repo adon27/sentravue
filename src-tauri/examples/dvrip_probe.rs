@@ -11,9 +11,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cul_vms_lib::stream::dvrip::{self, DvripState};
-use cul_vms_lib::stream::rtsp::Sink;
-use cul_vms_lib::stream::types::{Frame, StreamKey, StreamProfile, VideoConfig};
+use sentravue_lib::stream::dvrip::{self, DvripState};
+use sentravue_lib::stream::rtsp::Sink;
+use sentravue_lib::stream::types::{Frame, StreamKey, StreamProfile, VideoConfig};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
 #[derive(Default)]
@@ -48,7 +48,7 @@ async fn main() {
         if args.get(3).map(String::as_str) == Some("main") { StreamProfile::Main } else { StreamProfile::Sub };
     let secs: u64 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(15);
 
-    let path = std::env::var("CULVMS_DB").unwrap_or_else(|_| r"C:\ProgramData\CUL VMS\culvms.db".into());
+    let path = std::env::var("SENTRAVUE_DB").unwrap_or_else(|_| r"C:\ProgramData\Sentravue\sentravue.db".into());
     let db = SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(SqliteConnectOptions::new().filename(&path).read_only(true))
@@ -65,7 +65,7 @@ async fn main() {
     .expect("channel not found for that recorder");
 
     let key = StreamKey { channel_id, profile, playback: 0 };
-    let source = cul_vms_lib::app::resolve_stream(&db, key).await.expect("resolve");
+    let source = sentravue_lib::app::resolve_stream(&db, key).await.expect("resolve");
     let Some(target) = source.dvrip.clone() else {
         println!("channel {channel_id} is not on a Dahua-driver device: no private-protocol target");
         return;

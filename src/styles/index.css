@@ -10,8 +10,8 @@
 @import "@fontsource/roboto-mono/latin-500.css";
 
 /*
- * CUL VMS design tokens: Material 3 dark with an Electric Blue accent.
- * See docs/design/ for the references. Rules:
+ * Sentravue design tokens: Material 3 dark with an Electric Blue accent.
+ * Rules:
  * - Status colours (online / critical / warning / info) only convey state
  *   and are never replaced by the accent.
  * - Small text never uses a colour below 4.5:1 on its surface (WCAG 2.2

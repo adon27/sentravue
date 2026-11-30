@@ -1,4 +1,4 @@
--- CUL VMS initial schema.
+-- Sentravue initial schema.
 -- Timestamps are UTC, stored as ISO-8601 text (portable to PostgreSQL timestamptz).
 
 CREATE TABLE roles (

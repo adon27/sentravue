@@ -1,7 +1,7 @@
-# cargo-audit configuration for CUL VMS.
+# cargo-audit configuration for Sentravue.
 #
 # Every entry here is a deliberate, documented exception. Remove an entry as
-# soon as its condition no longer holds. See docs/SECURITY-ASSESSMENT.md.
+# soon as its condition no longer holds. See SECURITY.md.
 
 [advisories]
 ignore = [
@@ -10,11 +10,11 @@ ignore = [
     # crafted, mismatched -wal file. Local attack; the victim must open the
     # files. The fix needs libsqlite3-sys >= 0.39, but sqlx 0.9.0 allows only
     # < 0.38, so it cannot be applied yet.
-    # Mitigation in CUL VMS: backup verification/restore (the only place a
+    # Mitigation in Sentravue: backup verification/restore (the only place a
     # file from elsewhere is opened) refuses any backup with a -wal, -shm or
     # -journal companion (src/db.rs, tested). The live database lives in the
-    # shared "%ProgramData%/CUL VMS" folder, writable only by SYSTEM,
-    # Administrators and the CUL VMS Operators group (installer-hooks.nsh);
+    # shared "%ProgramData%/Sentravue" folder, writable only by SYSTEM,
+    # Administrators and the Sentravue Operators group (installer-hooks.nsh);
     # planting a -wal there already requires that group's write access,
     # which also allows editing the database directly.
     # REMOVE when sqlx permits libsqlite3-sys >= 0.39.

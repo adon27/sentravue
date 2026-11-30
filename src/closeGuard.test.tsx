@@ -24,19 +24,19 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("closing the window", () => {
-  it("asks first, and Cancel keeps CUL VMS open", () => {
+  it("asks first, and Cancel keeps Sentravue open", () => {
     render(<App />);
     act(() => handlers.get("vms://close-requested")!({ payload: null }));
-    expect(screen.getByText("Close CUL VMS?")).toBeTruthy();
+    expect(screen.getByText("Close Sentravue?")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByText("Close CUL VMS?")).toBeNull();
+    expect(screen.queryByText("Close Sentravue?")).toBeNull();
     expect(invoke).not.toHaveBeenCalledWith("confirm_close", undefined);
   });
 
   it("closes once confirmed", () => {
     render(<App />);
     act(() => handlers.get("vms://close-requested")!({ payload: null }));
-    fireEvent.click(screen.getByRole("button", { name: "Close CUL VMS" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close Sentravue" }));
     expect(invoke).toHaveBeenCalledWith("confirm_close", undefined);
   });
 });

@@ -572,9 +572,8 @@ pub fn ptz_code(pan: f32, tilt: f32, zoom: f32) -> Option<(&'static str, u8)> {
 /// `caps.Pan=true` and `caps.Tile=true`, because the reply describes the
 /// channel's PTZ protocol settings, not the camera. Some fixed cameras also
 /// claim presets, focus and tours. Only the two real PTZ heads (.125
-/// channels 7 and 16) reported a movement range; see
-/// `verification/reports/ptz-caps-*.txt`. Zoom alone does not count (the
-/// user, 19 Nov 2026: "Pan/tilt only"); an admin marks such a camera by hand.
+/// channels 7 and 16) reported a movement range. Zoom alone does not count;
+/// an admin marks such a camera by hand.
 /// A device (or channel) that says the request is unsupported answers
 /// `Ok(false)`.
 pub async fn ptz_caps(http: &DeviceHttp, channel: i64) -> AppResult<bool> {

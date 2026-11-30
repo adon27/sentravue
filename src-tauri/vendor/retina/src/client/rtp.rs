@@ -16,7 +16,7 @@ use crate::{
 
 use super::{SessionOptions, Timeline, UnknownRtcpSsrcPolicy};
 
-/// CUL VMS patch: within this many RTP packets of a TCP stream's start, one
+/// Sentravue patch: within this many RTP packets of a TCP stream's start, one
 /// sequence-number restart is followed instead of failing the session.
 const EARLY_RESYNC_WITHIN: u64 = 4;
 
@@ -92,10 +92,10 @@ pub struct InorderParser {
     /// first one only: a camera's audio comes fifty times a second.
     seen_other_stream: bool,
 
-    /// CUL VMS patch: one early sequence-number restart was followed.
+    /// Sentravue patch: one early sequence-number restart was followed.
     early_resync_done: bool,
 
-    /// CUL VMS patch: a packet of the stream's own payload type was taken.
+    /// Sentravue patch: a packet of the stream's own payload type was taken.
     /// After that, packets of another payload type are skipped even with the
     /// stream's ssrc (see `rtp_validate`).
     seen_own_payload_type: bool,
@@ -202,7 +202,7 @@ impl InorderParser {
             return Ok(None);
         }
 
-        // CUL VMS patch: Hikvision DVR playback (.227, DS-7A08HQHI-K1, 19 Nov
+        // Sentravue patch: Hikvision DVR playback (.227, DS-7A08HQHI-K1, 19 Nov
         // 2026) interleaves private data (payload type 112) on the video's
         // channel with the video's own ssrc but its own sequence numbers
         // (1, 2, 3, …). Taken as video, each one looked like a large loss and
@@ -222,7 +222,7 @@ impl InorderParser {
             return Ok(None);
         }
 
-        // CUL VMS patch: until the first RTP packet arrives, the ssrc and
+        // Sentravue patch: until the first RTP packet arrives, the ssrc and
         // sequence number expected come only from the PLAY response's
         // RTP-Info. Hikvision recorders' playback sends something else
         // (seen on site, .228, 18 Nov 2026: every playback ended at once
@@ -262,7 +262,7 @@ impl InorderParser {
                 ssrc,
             });
         }
-        // CUL VMS patch: Hikvision playback over TCP sends one packet
+        // Sentravue patch: Hikvision playback over TCP sends one packet
         // numbered 1, then carries on from an unrelated sequence number
         // (seen on site, .228, 18 Nov 2026). Over TCP nothing is reordered,
         // so one such jump within the first few packets is taken as the
@@ -738,7 +738,7 @@ mod tests {
             .map(|packet| packet.is_some())
     }
 
-    /// CUL VMS patch. Hikvision DVR .227 (DS-7A08HQHI-K1) playback, as logged on
+    /// Sentravue patch. Hikvision DVR .227 (DS-7A08HQHI-K1) playback, as logged on
     /// site (19 Nov 2026): H.265 video (pt 96) numbered 1, 2, 3, … with single
     /// private-data packets (pt 112, same ssrc) numbered 1, 2, 3, … in between.
     /// Before the patch the second private packet ended the session.
@@ -760,7 +760,7 @@ mod tests {
         }
     }
 
-    /// CUL VMS patch: before any packet of the declared payload type, other
+    /// Sentravue patch: before any packet of the declared payload type, other
     /// payload types are handled exactly as in the published crate (skipped
     /// by `is_other_stream`, without ending the session).
     #[test]
@@ -776,7 +776,7 @@ mod tests {
         }
     }
 
-    /// CUL VMS patch: .228 sent one packet numbered 1 and then carried on from
+    /// Sentravue patch: .228 sent one packet numbered 1 and then carried on from
     /// an unrelated number; that single early restart is still followed.
     #[test]
     fn hikvision_single_early_restart_is_still_followed() {
@@ -788,7 +788,7 @@ mod tests {
         }
     }
 
-    /// CUL VMS patch: a packet of the stream's own payload type far out of
+    /// Sentravue patch: a packet of the stream's own payload type far out of
     /// sequence (stale or corrupt data) is still an error.
     #[test]
     fn an_own_payload_type_packet_out_of_sequence_is_still_an_error() {
@@ -800,7 +800,7 @@ mod tests {
         assert!(push_rtp_tcp(&mut parser, &mut timeline, 5, 96).is_err());
     }
 
-    /// CUL VMS patch. Hikvision playback: the PLAY response's RTP-Info names
+    /// Sentravue patch. Hikvision playback: the PLAY response's RTP-Info names
     /// an ssrc and sequence number the stream then does not use. The first
     /// packet sets them; a change after that is still an error.
     #[test]

@@ -392,7 +392,7 @@ export function PlaybackPage() {
   const [toText, setToText] = useState(toLocalInput(today.to));
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [type, setType] = useState("");
-  // Recorders first, as in SmartPSS; "This computer" plays CUL VMS's own recordings.
+  // Recorders first, as in SmartPSS; "This computer" plays Sentravue's own recordings.
   const [source, setSource] = useState<"nvr" | "local">("nvr");
   const [query, setQuery] = useState<{ range: Range; ids: number[]; type: string; source: "nvr" | "local"; fresh?: boolean } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -1140,7 +1140,7 @@ export function PlaybackPage() {
                 <option value="nvr" title="Recordings stored on the NVR / DVR">
                   Recorders
                 </option>
-                <option value="local" title="Recordings made by CUL VMS on this computer">
+                <option value="local" title="Recordings made by Sentravue on this computer">
                   This computer
                 </option>
               </Select>
@@ -1361,7 +1361,7 @@ export function PlaybackPage() {
                 <Spinner label="Searching recordings" />
               ) : list.length === 0 ? (
                 <EmptyState icon={<PlaySquare size={24} />} title={`No ${typeWord}recordings on this computer`}>
-                  {query.type ? `Nothing of type ${recordTypeLabel(query.type)} in this period. Try All types.` : "CUL VMS recorded nothing for this camera in this period."}
+                  {query.type ? `Nothing of type ${recordTypeLabel(query.type)} in this period. Try All types.` : "Sentravue recorded nothing for this camera in this period."}
                 </EmptyState>
               ) : (
                 <EmptyState icon={<PlaySquare size={24} />} title="Choose a time">Click a bar on the timeline, or press Play.</EmptyState>

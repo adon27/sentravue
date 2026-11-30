@@ -7,7 +7,7 @@ labels: bug
 **Do not include passwords, device addresses, footage or network details.**
 Security problems: report privately (see SECURITY.md), not here.
 
-**CUL VMS version** (Settings → About):
+**Sentravue version** (Settings → About):
 
 **Windows version:**
 

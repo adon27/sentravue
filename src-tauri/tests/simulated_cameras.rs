@@ -9,15 +9,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use camsim::{SimConfig, Simulator};
-use cul_vms_lib::api::recording::{self, LocationInput, RecordingQuery};
-use cul_vms_lib::api::{auth, devices, live, ptz};
-use cul_vms_lib::app::{AppPaths, Core};
-use cul_vms_lib::devices::model::{ChannelInput, DeviceInput};
-use cul_vms_lib::devices::repo;
-use cul_vms_lib::error::AppError;
-use cul_vms_lib::events::EventFilter;
-use cul_vms_lib::recording::mp4;
-use cul_vms_lib::stream::types::StreamProfile;
+use sentravue_lib::api::recording::{self, LocationInput, RecordingQuery};
+use sentravue_lib::api::{auth, devices, live, ptz};
+use sentravue_lib::app::{AppPaths, Core};
+use sentravue_lib::devices::model::{ChannelInput, DeviceInput};
+use sentravue_lib::devices::repo;
+use sentravue_lib::error::AppError;
+use sentravue_lib::events::EventFilter;
+use sentravue_lib::recording::mp4;
+use sentravue_lib::stream::types::StreamProfile;
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio_tungstenite::tungstenite::Message;
@@ -34,7 +34,7 @@ struct Env {
 
 async fn env(config: SimConfig) -> Env {
     let dir = tempfile::tempdir().unwrap();
-    let db = cul_vms_lib::db::open_in_memory().await.unwrap();
+    let db = sentravue_lib::db::open_in_memory().await.unwrap();
     let core = Core::start_with_db(db, AppPaths::new(dir.path())).await.unwrap();
     let session = auth::setup_admin(&core, "admin", "Admin", ADMIN_PW).await.unwrap();
     let sim = camsim::start(config).await.unwrap();
@@ -448,7 +448,7 @@ async fn onvif_probe_registers_channels_and_ptz_works() {
     assert_eq!((again.added, again.updated), (0, 4), "probing twice must not duplicate channels");
 
     let device = repo::get_device(&e.core.db, d.id).await.unwrap();
-    assert_eq!((device.manufacturer.as_str(), device.serial_number.as_str()), ("CUL VMS Simulator", "SIM0001"));
+    assert_eq!((device.manufacturer.as_str(), device.serial_number.as_str()), ("Sentravue Simulator", "SIM0001"));
     let channels = devices::list_channels(&e.core, t, Some(d.id)).await.unwrap();
     assert_eq!(channels.len(), 4);
     assert_eq!(channels[0].main_stream_url, format!("rtsp://127.0.0.1:{}/ch1/main", e.sim.rtsp_port));
@@ -781,7 +781,7 @@ async fn local_recording_rotates_verifies_recovers_and_expires() {
 /// stops instead of reconnecting.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recorder_playback_plays_the_range_and_stops_at_its_end() {
-    use cul_vms_lib::api::device_playback::{self, PlaybackRequest};
+    use sentravue_lib::api::device_playback::{self, PlaybackRequest};
     let e = env(SimConfig::default()).await;
     let d = repo::create_device(&e.core.db, device_input(&e, "dahua", "simulator-pass-1")).await.unwrap();
     let ch = repo::create_channel(
@@ -855,8 +855,8 @@ async fn dahua_recorder_channel(e: &Env) -> i64 {
     .id
 }
 
-async fn wait_job(e: &Env, id: u32) -> cul_vms_lib::api::device_export::ExportJob {
-    use cul_vms_lib::api::device_export::{self, JobState};
+async fn wait_job(e: &Env, id: u32) -> sentravue_lib::api::device_export::ExportJob {
+    use sentravue_lib::api::device_export::{self, JobState};
     let deadline = tokio::time::Instant::now() + WAIT;
     loop {
         let job = device_export::list_device_exports(&e.core, &e.token)
@@ -877,7 +877,7 @@ async fn wait_job(e: &Env, id: u32) -> cul_vms_lib::api::device_export::ExportJo
 /// with a matching SHA-256 and a JSON report beside it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recorder_clip_is_exported_to_mp4_with_checksum_and_report() {
-    use cul_vms_lib::api::device_export::{self, ExportRequest, JobState};
+    use sentravue_lib::api::device_export::{self, ExportRequest, JobState};
     let e = env(SimConfig::default()).await;
     let ch = dahua_recorder_channel(&e).await;
     let job = device_export::export_device_clip(
@@ -922,7 +922,7 @@ async fn recorder_clip_is_exported_to_mp4_with_checksum_and_report() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelled_recorder_export_leaves_no_partial_file() {
-    use cul_vms_lib::api::device_export::{self, ExportRequest, JobState};
+    use sentravue_lib::api::device_export::{self, ExportRequest, JobState};
     let e = env(SimConfig::default()).await;
     let ch = dahua_recorder_channel(&e).await;
     let job = device_export::export_device_clip(
@@ -954,7 +954,7 @@ async fn cancelled_recorder_export_leaves_no_partial_file() {
 /// recorder, the clip arrives faster than real time, and it is complete.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recorder_export_at_four_times_speed_uses_rtsp_scale() {
-    use cul_vms_lib::api::device_export::{self, ExportRequest, JobState};
+    use sentravue_lib::api::device_export::{self, ExportRequest, JobState};
     let e = env(SimConfig::default()).await;
     let ch = dahua_recorder_channel(&e).await;
     let started = std::time::Instant::now();

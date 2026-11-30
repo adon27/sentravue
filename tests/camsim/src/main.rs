@@ -9,7 +9,7 @@ use camsim::SimConfig;
 
 fn usage() -> ! {
     eprintln!(
-        "camsim - CUL VMS camera simulator\n\n\
+        "camsim - Sentravue camera simulator\n\n\
          Options:\n  --channels N      number of channels (default 4)\n  --rtsp-port P     RTSP port (default 8554)\n  \
          --onvif-port P    ONVIF HTTP port (default 8580)\n  --fps N           frames per second (default 10)\n  \
          --user NAME       user name (default admin)\n  --pass PASSWORD   password (default simulator-pass-1)\n  \

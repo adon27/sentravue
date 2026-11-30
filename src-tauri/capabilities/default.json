@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capabilities of the main window. Only core event and window APIs are exposed; all application functions go through CUL VMS commands, which enforce their own session and permission checks.",
+  "description": "Capabilities of the main window. Only core event and window APIs are exposed; all application functions go through Sentravue commands, which enforce their own session and permission checks.",
   "windows": ["main"],
   "permissions": [
     "core:event:default",

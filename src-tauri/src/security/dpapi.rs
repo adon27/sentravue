@@ -2,8 +2,8 @@
 //!
 //! Two scopes are used:
 //!
-//! - [`Scope::Machine`] for device credentials. CUL VMS keeps one shared
-//!   database per computer (in `C:\ProgramData\CUL VMS`), so every Windows
+//! - [`Scope::Machine`] for device credentials. Sentravue keeps one shared
+//!   database per computer (in `C:\ProgramData\Sentravue`), so every Windows
 //!   account that runs it must be able to use the stored camera passwords.
 //!   The blob is bound to this computer: a copy of the database taken to
 //!   another machine cannot be decrypted. Within the machine, access is
@@ -18,7 +18,7 @@ use crate::error::{AppError, AppResult};
 /// Additional entropy, so a generic DPAPI call by another program does not
 /// decrypt the blob. It is not a secret (the source is open); with machine
 /// scope the real boundary is the data folder's access control list.
-const ENTROPY: &[u8] = b"io.github.adon27.culvms/device-credential/v1";
+const ENTROPY: &[u8] = b"io.github.adon27.sentravue/device-credential/v1";
 
 /// Who can decrypt a protected secret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,26 +62,33 @@ pub fn protect(plaintext: &str, scope: Scope) -> AppResult<Vec<u8>> {
     }
 }
 
+/// Decrypts a blob written by Sentravue or, before the rename, by CUL VMS
+/// (see [`crate::legacy::DPAPI_ENTROPY`]).
 #[cfg(windows)]
 pub fn unprotect(blob: &[u8]) -> AppResult<String> {
+    let bytes = unprotect_with(blob, ENTROPY)
+        .or_else(|| unprotect_with(blob, crate::legacy::DPAPI_ENTROPY))
+        .ok_or_else(|| {
+            AppError::internal(
+                "stored credential cannot be decrypted on this computer or by this \
+                 Windows account; re-enter the device password",
+            )
+        })?;
+    String::from_utf8(bytes).map_err(|_| AppError::internal("stored credential is corrupt"))
+}
+
+#[cfg(windows)]
+fn unprotect_with(blob: &[u8], entropy: &[u8]) -> Option<Vec<u8>> {
     use windows::Win32::Security::Cryptography::{CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
 
     let input = CRYPT_INTEGER_BLOB { cbData: blob.len() as u32, pbData: blob.as_ptr() as *mut u8 };
-    let entropy = CRYPT_INTEGER_BLOB { cbData: ENTROPY.len() as u32, pbData: ENTROPY.as_ptr() as *mut u8 };
+    let entropy = CRYPT_INTEGER_BLOB { cbData: entropy.len() as u32, pbData: entropy.as_ptr() as *mut u8 };
     let mut output = CRYPT_INTEGER_BLOB::default();
     // SAFETY: as in `protect`.
-    let bytes = unsafe {
-        CryptUnprotectData(&input, None, Some(&entropy), None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output).map_err(
-            |_| {
-                AppError::internal(
-                    "stored credential cannot be decrypted on this computer or by this \
-                 Windows account; re-enter the device password",
-                )
-            },
-        )?;
-        take_blob(output)
-    };
-    String::from_utf8(bytes).map_err(|_| AppError::internal("stored credential is corrupt"))
+    unsafe {
+        CryptUnprotectData(&input, None, Some(&entropy), None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output).ok()?;
+        Some(take_blob(output))
+    }
 }
 
 /// Copies a DPAPI output blob into a `Vec`, wipes and frees the original.
@@ -133,6 +140,35 @@ mod tests {
     fn empty_secret_round_trips() {
         let blob = protect("", Scope::Machine).unwrap();
         assert_eq!(unprotect(&blob).unwrap(), "");
+    }
+
+    #[test]
+    fn blobs_written_by_cul_vms_still_decrypt() {
+        use windows::core::PCWSTR;
+        use windows::Win32::Security::Cryptography::{
+            CryptProtectData, CRYPTPROTECT_LOCAL_MACHINE, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+        };
+        let text = "old-recorder-pw";
+        let legacy = crate::legacy::DPAPI_ENTROPY;
+        let input = CRYPT_INTEGER_BLOB { cbData: text.len() as u32, pbData: text.as_ptr() as *mut u8 };
+        let entropy = CRYPT_INTEGER_BLOB { cbData: legacy.len() as u32, pbData: legacy.as_ptr() as *mut u8 };
+        let mut output = CRYPT_INTEGER_BLOB::default();
+        // SAFETY: as in `protect`.
+        let blob = unsafe {
+            CryptProtectData(
+                &input,
+                PCWSTR::null(),
+                Some(&entropy),
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN | CRYPTPROTECT_LOCAL_MACHINE,
+                &mut output,
+            )
+            .unwrap();
+            take_blob(output)
+        };
+        assert!(unprotect_with(&blob, ENTROPY).is_none(), "the new entropy alone must not open it");
+        assert_eq!(unprotect(&blob).unwrap(), text);
     }
 
     #[test]

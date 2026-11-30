@@ -164,7 +164,7 @@ pub struct Rescoped {
     pub upgraded: u64,
     /// Passwords this Windows account could not decrypt. They stay
     /// user-scoped and are retried on every start, so they upgrade when the
-    /// account that encrypted them next runs CUL VMS.
+    /// account that encrypted them next runs Sentravue.
     pub pending: u64,
 }
 
@@ -821,7 +821,7 @@ fn yes() -> bool {
     true
 }
 
-pub const EXPORT_FORMAT: &str = "cul-vms-inventory";
+pub const EXPORT_FORMAT: &str = "sentravue-inventory";
 
 pub async fn export_config(db: &Db) -> AppResult<ConfigExport> {
     let groups = list_groups(db)
@@ -880,7 +880,7 @@ pub struct ImportResult {
 /// password until an administrator enters one.
 pub async fn import_config(db: &Db, cfg: ConfigExport) -> AppResult<ImportResult> {
     if cfg.format != EXPORT_FORMAT || cfg.version != 1 {
-        return Err(AppError::invalid("file is not a CUL VMS inventory export (version 1)"));
+        return Err(AppError::invalid("file is not a Sentravue inventory export (version 1)"));
     }
     if cfg.devices.len() > 100_000 || cfg.groups.len() > 100_000 {
         return Err(AppError::invalid("inventory file is unreasonably large"));

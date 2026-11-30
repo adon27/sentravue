@@ -73,7 +73,7 @@ pub fn init_segment(sample_entry: &[u8], width: u32, height: u32) -> Vec<u8> {
     hdlr.extend_from_slice(&[0; 4]);
     hdlr.extend_from_slice(b"vide");
     hdlr.extend_from_slice(&[0; 12]);
-    hdlr.extend_from_slice(b"CUL VMS\0");
+    hdlr.extend_from_slice(b"Sentravue\0");
 
     let vmhd = full(b"vmhd", 0, 1, &[0; 8]);
     let url = full(b"url ", 0, 1, &[]);

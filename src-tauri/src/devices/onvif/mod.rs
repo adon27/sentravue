@@ -1,6 +1,6 @@
 //! ONVIF client: device, media and PTZ services.
 //!
-//! Only operations CUL VMS uses are implemented. Devices are never assumed
+//! Only operations Sentravue uses are implemented. Devices are never assumed
 //! to support a service: every optional capability is discovered and
 //! reported.
 

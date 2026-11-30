@@ -789,7 +789,7 @@ async fn write_report(
         "exported_by": job.requested_by,
         "exported_at": crate::db::now(),
         "note": note,
-        "software": concat!("CUL VMS ", env!("CARGO_PKG_VERSION")),
+        "software": concat!("Sentravue ", env!("CARGO_PKG_VERSION")),
     });
     // Never replaces an existing file (it may be another export's report).
     let report_path = path.with_extension("json");

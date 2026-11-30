@@ -1,7 +1,6 @@
 // Device Manager: recorders and cameras, as in the SmartPSS Devices screen.
 // Every number and row comes from the backend (list_devices, list_groups,
-// list_channels); nothing is estimated. Layout reference:
-// docs/design/device-manager-reference.webp.
+// list_channels); nothing is estimated.
 
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -66,7 +65,7 @@ const DEVICE_EVENTS = new Set(["device_offline", "device_online", "device_auth_f
 
 function readColumns(): Set<OptionalColumn> {
   try {
-    const v = window.localStorage.getItem("culvms.devices.columns");
+    const v = window.localStorage.getItem("sentravue.devices.columns");
     if (v) return new Set(JSON.parse(v) as OptionalColumn[]);
   } catch {
     // Defaults below.
@@ -76,7 +75,7 @@ function readColumns(): Set<OptionalColumn> {
 
 function readPageSize(): number {
   try {
-    const n = Number(window.localStorage.getItem("culvms.devices.pageSize"));
+    const n = Number(window.localStorage.getItem("sentravue.devices.pageSize"));
     return [12, 25, 50, 100].includes(n) ? n : 25;
   } catch {
     return 25;
@@ -120,7 +119,7 @@ function DeleteMessage({ ids, all, shown }: { ids: number[]; all: Device[]; show
   return (
     <div className="space-y-2">
       <p>
-        {one ? "The device and all of its cameras are" : "These devices and all of their cameras are"} removed from CUL VMS, with their live view tiles and permissions. Local
+        {one ? "The device and all of its cameras are" : "These devices and all of their cameras are"} removed from Sentravue, with their live view tiles and permissions. Local
         recording schedules for {one ? "its" : "their"} cameras stop. Recordings on the recorder are not affected. This cannot be undone.
       </p>
       {!one && (
@@ -284,7 +283,7 @@ export function DevicesPage() {
   const exportInventory = async () => {
     const t = await attempt(() => api.exportInventory());
     if (t) {
-      downloadText(`cul-vms-inventory-${new Date().toISOString().slice(0, 10)}.json`, t);
+      downloadText(`sentravue-inventory-${new Date().toISOString().slice(0, 10)}.json`, t);
       toast("success", "Inventory exported to your Downloads folder. Passwords are not included.");
     }
   };
@@ -407,7 +406,7 @@ export function DevicesPage() {
                   Export
                 </Button>
                 {can("backup.manage") && (
-                  <Button variant="tonal" icon={<DatabaseBackup size={16} />} busy={backingUp} onClick={() => void backup()} title="Back up the CUL VMS database (devices, cameras, users, settings)">
+                  <Button variant="tonal" icon={<DatabaseBackup size={16} />} busy={backingUp} onClick={() => void backup()} title="Back up the Sentravue database (devices, cameras, users, settings)">
                     Backup
                   </Button>
                 )}
@@ -453,7 +452,7 @@ export function DevicesPage() {
                         const next = new Set(prev);
                         if (next.has(c)) next.delete(c);
                         else next.add(c);
-                        remember("culvms.devices.columns", JSON.stringify([...next]));
+                        remember("sentravue.devices.columns", JSON.stringify([...next]));
                         return next;
                       }),
                   }))}
@@ -732,7 +731,7 @@ export function DevicesPage() {
                   onPage={setPage}
                   onPageSize={(s) => {
                     setPageSize(s);
-                    remember("culvms.devices.pageSize", String(s));
+                    remember("sentravue.devices.pageSize", String(s));
                   }}
                 />
               )}

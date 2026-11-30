@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Regression tests for the video-engine findings of the audit
-// (docs/audit/DEFECT-REGISTER.md): FE-06, VID-04, VID-07, VID-10, VID-11.
+// (defect IDs): FE-06, VID-04, VID-07, VID-10, VID-11.
 
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

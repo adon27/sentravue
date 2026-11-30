@@ -1,6 +1,6 @@
 // Presentation pacer: decoded pictures are shown when their timestamps say,
 // not when they happen to arrive. Recorders send video over TCP in bursts;
-// drawing on arrival made motion jump ahead and then freeze (findings.md §1).
+// drawing on arrival made motion jump ahead and then freeze.
 //
 // A short jitter delay absorbs the bursts. It grows when a picture arrives
 // late and shrinks again after a calm spell, so a good network stays close

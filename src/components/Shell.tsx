@@ -186,7 +186,7 @@ function playAlert() {
 
 function readCollapsed(): boolean {
   try {
-    return window.localStorage.getItem("culvms.sidebar") === "collapsed";
+    return window.localStorage.getItem("sentravue.sidebar") === "collapsed";
   } catch {
     return false;
   }
@@ -194,7 +194,7 @@ function readCollapsed(): boolean {
 
 function writeCollapsed(v: boolean) {
   try {
-    window.localStorage.setItem("culvms.sidebar", v ? "collapsed" : "open");
+    window.localStorage.setItem("sentravue.sidebar", v ? "collapsed" : "open");
   } catch {
     // A per-computer convenience only.
   }
@@ -494,7 +494,7 @@ function HelpButton() {
           ))}
         </dl>
         <p className="mt-3 border-t border-line px-1 pt-2 text-[11px] text-faint">
-          {status ? `${status.product} ${status.version}` : "CUL VMS"}
+          {status ? `${status.product} ${status.version}` : "Sentravue"}
         </p>
       </Popover>
     </div>
@@ -521,13 +521,9 @@ function TopBar({ counts, onSearch, onPassword, refreshCounts }: { counts: Event
       <div className="flex w-[200px] shrink-0 items-center gap-2.5">
         <Logo size={36} />
         <div className="min-w-0 leading-tight">
-          <div className="text-[17px] font-bold tracking-[0.2px]">CUL VMS</div>
+          <div className="text-[17px] font-bold tracking-[0.2px]">Sentravue</div>
           <div className="truncate text-[11px] text-muted">Video Management System</div>
         </div>
-      </div>
-      <div className="hidden shrink-0 border-l border-line pl-4 text-xs leading-snug text-muted lg:block">
-        <div className="font-medium text-fg">the institution</div>
-        <div>Video management</div>
       </div>
       <button
         type="button"

@@ -1,8 +1,8 @@
 {
-  "name": "cul-vms",
+  "name": "sentravue",
   "private": true,
   "version": "0.1.0",
-  "description": "CUL VMS - open-source video management system",
+  "description": "Sentravue - open-source video management system for Dahua and Hikvision recorders",
   "author": "ADON DOMINIC",
   "license": "Apache-2.0",
   "type": "module",

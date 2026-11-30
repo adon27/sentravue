@@ -1,4 +1,4 @@
-// Analysis of a CUL VMS soak-test CSV (written by monitor.mjs).
+// Analysis of a Sentravue soak-test CSV (written by monitor.mjs).
 //
 // The question a soak test answers: does anything grow without bound, and
 // does the application stay up? Memory and handles are judged by their

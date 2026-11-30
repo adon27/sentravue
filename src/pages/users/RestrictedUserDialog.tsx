@@ -1,6 +1,6 @@
 // "Add restricted user": a person who may use only chosen cameras, for
 // example live view only on a guard-room PC or a TV. Camera grants belong
-// to roles in CUL VMS, so this creates a role for the person (or reuses an
+// to roles in Sentravue, so this creates a role for the person (or reuses an
 // existing one with exactly the same rights) and then the user. Success is
 // shown only after both are saved; if the user cannot be created, the new
 // role is removed again.

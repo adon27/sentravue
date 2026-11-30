@@ -264,7 +264,7 @@ export function CameraList({
                 // double-click it, to open all its cameras.
                 draggable={variant === "drag" && ids.length > 0}
                 onDragStart={(e) => {
-                  e.dataTransfer.setData("application/x-culvms-channels", JSON.stringify(ids));
+                  e.dataTransfer.setData("application/x-sentravue-channels", JSON.stringify(ids));
                   e.dataTransfer.effectAllowed = "copy";
                 }}
                 onDoubleClick={() => {
@@ -326,7 +326,7 @@ export function CameraList({
                         tabIndex={c.enabled ? 0 : -1}
                         draggable={c.enabled}
                         onDragStart={(e) => {
-                          e.dataTransfer.setData("application/x-culvms-channel", String(c.id));
+                          e.dataTransfer.setData("application/x-sentravue-channel", String(c.id));
                           e.dataTransfer.effectAllowed = "copy";
                         }}
                         onDoubleClick={() => c.enabled && onActivate?.(c.id)}
@@ -353,7 +353,7 @@ export function CameraList({
                           className="flex min-w-0 flex-1 items-baseline gap-1.5"
                           draggable={c.enabled}
                           onDragStart={(e) => {
-                            e.dataTransfer.setData("application/x-culvms-channel", String(c.id));
+                            e.dataTransfer.setData("application/x-sentravue-channel", String(c.id));
                             e.dataTransfer.effectAllowed = "copy";
                           }}
                         >

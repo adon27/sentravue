@@ -133,7 +133,7 @@ export function eventPeriod(e: { kind: string; occurred_at: string; details: str
   if (d.started_at) return span(d.started_at, e.occurred_at);
   if (!LASTING_KINDS.has(e.kind)) return null;
   if (d.ended_at) return span(e.occurred_at, d.ended_at);
-  // "Still" only where CUL VMS keeps checking; a camera's video loss is seen
+  // "Still" only where Sentravue keeps checking; a camera's video loss is seen
   // only while it is shown, so its end may simply not have been watched.
   if (!WATCHED_KINDS.has(e.kind)) return `from ${formatDateTime(e.occurred_at)}`;
   return `since ${formatDateTime(e.occurred_at)} (still ${humanDuration(Date.now() - Date.parse(e.occurred_at))})`;

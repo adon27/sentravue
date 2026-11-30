@@ -218,7 +218,7 @@ impl Depacketizer {
         if let Some(ref p) = self.pending.front() {
             panic!("push with data already pending: {p:?}");
         }
-        // CUL VMS: Hikvision DS-7A08HQHI-K1 DVRs (.227/.228, 17 Nov 2026) send
+        // Sentravue: Hikvision DS-7A08HQHI-K1 DVRs (.227/.228, 17 Nov 2026) send
         // RTP packets whose payload is shorter than a NAL header. They carry
         // no video; skipping them keeps the stream instead of ending the
         // session with "Short NAL" every few seconds.
@@ -380,7 +380,7 @@ impl Depacketizer {
                         ));
                     }
                     if nal_len < 2 {
-                        // CUL VMS: an aggregated unit too short for a NAL
+                        // Sentravue: an aggregated unit too short for a NAL
                         // header carries nothing; skip it (see above).
                         payload.advance(usize::from(nal_len));
                         pos += u64::from(nal_len);
@@ -455,7 +455,7 @@ impl Depacketizer {
                         access_unit.in_fu = !end;
                     }
                     (false, true) => {
-                        // CUL VMS: some Dahua recorders (seen 17 Nov 2026) send filler
+                        // Sentravue: some Dahua recorders (seen 17 Nov 2026) send filler
                         // data (FD_NUT, all 0xFF) as continuation fragments of an IDR
                         // FU. Appending those bytes corrupts the key frame and the
                         // hardware decoder rejects it, leaving the tile black. Drop a
@@ -844,7 +844,7 @@ fn validate_order(nals: &[Nal], errs: &mut String) {
 /// (without start codes), as [`super::h264::parameters_from_sps_and_pps`]
 /// does for H.264.
 ///
-/// CUL VMS patch: used for video that does not come over RTSP (the Dahua
+/// Sentravue patch: used for video that does not come over RTSP (the Dahua
 /// private protocol on TCP 37777), whose parameter sets arrive in-band.
 pub fn parameters_from_vps_sps_pps(
     vps_nal: &[u8],
@@ -1566,7 +1566,7 @@ mod tests {
         assert_eq_hex!(frame.data(), b"\x00\x00\x00\x12\x28\x01fu start, fu end");
         assert!(d.seen_inconsistent_fu_nal_hdr);
     }
-    /// CUL VMS: packets too short for a NAL header (Hikvision DVRs) are
+    /// Sentravue: packets too short for a NAL header (Hikvision DVRs) are
     /// skipped instead of ending the stream with "Short NAL".
     #[test]
     fn short_packets_are_skipped() {
@@ -1927,7 +1927,7 @@ mod tests {
 
 /// True if bytes `from..len` of a packet are H.265 filler data: all 0xFF,
 /// optionally ending with the 0x80 trailing byte (ITU-T H.265 7.3.2.8).
-/// Empty fragments count as filler. Added for CUL VMS (see the FU branch).
+/// Empty fragments count as filler. Added for Sentravue (see the FU branch).
 fn is_filler<'i, I: crate::inputs::Input<'i>>(p: &I, from: usize, len: usize) -> bool {
     (from..len).all(|i| {
         let b = p.byte_at(i);
@@ -1936,7 +1936,7 @@ fn is_filler<'i, I: crate::inputs::Input<'i>>(p: &I, from: usize, len: usize) ->
 }
 
 #[cfg(test)]
-mod cul_vms_filler_tests {
+mod sentravue_filler_tests {
     #[test]
     fn filler_bytes_are_recognised() {
         let f: &[u8] = &[0x4c, 0x01, 0x26, 0xff, 0xff, 0xff, 0x80];

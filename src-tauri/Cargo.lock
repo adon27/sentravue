@@ -812,7 +812,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "cul-vms"
+name = "sentravue"
 version = "0.1.0"
 dependencies = [
  "argon2",

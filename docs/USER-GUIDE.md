@@ -1,11 +1,11 @@
 # User guide
 
-For operators. Applies to CUL VMS 0.1.0 (development preview). What you
+For operators. Applies to Sentravue 0.1.0 (development preview). What you
 can see and do depends on the role your administrator gave you.
 
 ## Signing in and locking
 
-Sign in with your CUL VMS user name and password. After five wrong
+Sign in with your Sentravue user name and password. After five wrong
 passwords the account is locked for 15 minutes.
 
 Lock the screen with the padlock button at the bottom left whenever you
@@ -17,12 +17,12 @@ Change your password with the key button at the bottom left.
 ### Signing in automatically
 
 If your administrator allows it, the sign-in screen has a tick box
-**Sign in automatically on this computer**. With it ticked, CUL VMS opens
+**Sign in automatically on this computer**. With it ticked, Sentravue opens
 signed in as you the next time it starts on this computer, under the same
 Windows account, without asking for a password.
 
 Use it only on a computer and Windows account that nobody else uses:
-**anyone who can use that Windows account gets your CUL VMS access**.
+**anyone who can use that Windows account gets your Sentravue access**.
 The idle lock still applies, and unlocking still needs your password.
 
 Automatic sign-in ends when you sign out with the sign-out button, when
@@ -87,7 +87,7 @@ shows codec, resolution, displayed frame rate and stream.
 | Message | Meaning |
 |---|---|
 | Connecting | Contacting the camera. |
-| Reconnecting | The picture was lost; CUL VMS retries automatically, with growing pauses. The reason is shown. |
+| Reconnecting | The picture was lost; Sentravue retries automatically, with growing pauses. The reason is shown. |
 | Device rejected the credentials | Tell an administrator; the stored camera password is wrong. Retries are slow on purpose. |
 | Cannot decode this stream | The computer lacks a decoder for this video format (usually H.265). |
 | Stream unavailable | The address or format is unusable; the reason is shown. |
@@ -175,7 +175,7 @@ Controls: Play/Pause (Space), back/forward 10 seconds (Shift+Left/Right),
 previous/next frame (`,` and `.`), speed from 0.25× to 16×.
 With the "Export video and snapshots" permission, **Snapshot** saves the
 current picture to your Downloads folder and **Export file** copies the
-whole recording file into the CUL VMS exports folder (the message shows
+whole recording file into the Sentravue exports folder (the message shows
 where); exports are audited.
 
 Playing a file needs the matching Windows video codec. H.264 is built

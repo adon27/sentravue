@@ -1,6 +1,6 @@
-# Contributing to CUL VMS
+# Contributing to Sentravue
 
-Thank you for helping. CUL VMS is maintained by ADON DOMINIC.
+Thank you for helping. Sentravue is maintained by ADON DOMINIC.
 
 ## Ground rules
 
@@ -53,6 +53,6 @@ validated if you tested that function on that hardware.
 
 ## Reporting bugs
 
-Include the CUL VMS version, Windows version, device make/model/firmware
+Include the Sentravue version, Windows version, device make/model/firmware
 (no addresses or passwords), what you expected, what happened, and the
 relevant lines from the log folder shown in Settings → Diagnostics.

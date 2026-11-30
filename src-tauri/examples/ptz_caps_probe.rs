@@ -15,8 +15,8 @@
 //!
 //! With `PTZ_PROBE_CAPS_ONLY=1`, only the capability request is sent.
 
-use cul_vms_lib::devices::drivers::{dahua, http::DeviceHttp};
-use cul_vms_lib::devices::repo;
+use sentravue_lib::devices::drivers::{dahua, http::DeviceHttp};
+use sentravue_lib::devices::repo;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
 #[tokio::main]
@@ -25,7 +25,7 @@ async fn main() {
     let host = args.next().expect("recorder host");
     let channels: Vec<i64> = args.map(|a| a.parse().expect("channel number")).collect();
     assert!(!channels.is_empty(), "give at least one channel number");
-    let path = std::env::var("CULVMS_DB").unwrap_or_else(|_| r"C:\ProgramData\CUL VMS\culvms.db".into());
+    let path = std::env::var("SENTRAVUE_DB").unwrap_or_else(|_| r"C:\ProgramData\Sentravue\sentravue.db".into());
     let db = SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(SqliteConnectOptions::new().filename(&path).read_only(true))
@@ -69,7 +69,7 @@ async fn main() {
                 }
                 Err(e) => {
                     println!("request failed: {e}");
-                    if matches!(e, cul_vms_lib::error::AppError::DeviceAuth) {
+                    if matches!(e, sentravue_lib::error::AppError::DeviceAuth) {
                         println!("REFUSED: stop; do not repeat");
                     }
                     return;

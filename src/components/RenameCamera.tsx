@@ -1,5 +1,5 @@
 // Rename a camera (SmartPSS: right-click > Rename). The name changes on the
-// recorder too where it allows it; CUL VMS always takes the new name.
+// recorder too where it allows it; Sentravue always takes the new name.
 
 import { useState } from "react";
 import { api, errorMessage } from "../services/api";
@@ -22,7 +22,7 @@ export function RenameCameraDialog({ id, name, recorder, onDone, onClose }: { id
       const r = await api.renameChannel(id, trimmed);
       const toast = useApp.getState().toast;
       if (r.on_device) toast("success", `Renamed to "${r.channel.name}", on the recorder too.`);
-      else toast("warning", `Renamed to "${r.channel.name}" in CUL VMS. The recorder kept its name: ${r.device_message}`);
+      else toast("warning", `Renamed to "${r.channel.name}" in Sentravue. The recorder kept its name: ${r.device_message}`);
       onDone();
       onClose();
     } catch (e) {

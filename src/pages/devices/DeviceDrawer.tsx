@@ -398,7 +398,7 @@ function fileKind(name: string): "smartpss" | "ivms" | "inventory" | "unknown" {
 const KIND_LABEL = {
   smartpss: "SmartPSS / KVMS Pro export (XML)",
   ivms: "iVMS-4200 device list (CSV)",
-  inventory: "CUL VMS inventory (JSON)",
+  inventory: "Sentravue inventory (JSON)",
   unknown: "Unrecognised file type",
 };
 
@@ -535,7 +535,7 @@ function BatchImport({ groups, onImported, onClose }: { groups: DeviceGroup[]; o
 
   return (
     <div className="grid gap-3">
-      <p className="text-[13px] text-muted">Add many recorders at once from a SmartPSS or iVMS-4200 export, or restore a CUL VMS inventory file.</p>
+      <p className="text-[13px] text-muted">Add many recorders at once from a SmartPSS or iVMS-4200 export, or restore a Sentravue inventory file.</p>
       <input
         ref={input}
         type="file"
@@ -556,7 +556,7 @@ function BatchImport({ groups, onImported, onClose }: { groups: DeviceGroup[]; o
       >
         <FileUp size={22} className="text-accent" aria-hidden />
         <span className="text-[13px] font-medium">{file ? file.name : "Choose a file"}</span>
-        <span className="text-[11px] text-faint">{file ? `${KIND_LABEL[kind!]} · ${(file.size / 1024).toFixed(1)} KB` : ".xml (SmartPSS) · .csv (iVMS-4200) · .json (CUL VMS)"}</span>
+        <span className="text-[11px] text-faint">{file ? `${KIND_LABEL[kind!]} · ${(file.size / 1024).toFixed(1)} KB` : ".xml (SmartPSS) · .csv (iVMS-4200) · .json (Sentravue)"}</span>
       </button>
       {kind === "unknown" && <Notice tone="crit">Choose a .xml, .csv or .json file.</Notice>}
 
@@ -625,7 +625,7 @@ function BatchImport({ groups, onImported, onClose }: { groups: DeviceGroup[]; o
           </Field>
         </>
       )}
-      {kind === "inventory" && <Notice tone="info">A CUL VMS inventory contains no passwords. Enter each device's password afterwards with Edit credentials.</Notice>}
+      {kind === "inventory" && <Notice tone="info">A Sentravue inventory contains no passwords. Enter each device's password afterwards with Edit credentials.</Notice>}
       {error && <Notice tone="crit">Not imported: {error}</Notice>}
       <Button variant="filled" className="!h-10" busy={busy} disabled={!canImport} icon={<Upload size={15} />} onClick={() => void run()}>
         Import

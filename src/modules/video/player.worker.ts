@@ -113,7 +113,7 @@ export class Player {
     // Recorder playback follows the speed the recorder really plays at; live video is 1x.
     this.pacer = new Pacer<Pic>(rate === undefined ? {} : { rate, followRate: true });
     // Synced with the compositor: steady pictures matter more here than the
-    // last few ms of latency (findings.md §1, item D).
+    // last few ms of latency.
     this.ctx = canvas.getContext("2d", { alpha: false, desynchronized: false });
     this.statsTimer = self.setInterval(() => this.reportStats(), 2000);
     this.connect(url);

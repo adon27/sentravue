@@ -9,7 +9,7 @@ import { api, errorMessage, type Device, type NtpOutcome, type TimeSyncReport } 
 import { Button, cx, Field, Input, Modal, Notice, SegmentedControl, Spinner, Status, Table, Td, Th } from "../../components/ui";
 import { formatSkew, validHost } from "./model";
 
-/** Devices whose clock CUL VMS can set (Dahua and Hikvision, enabled). */
+/** Devices whose clock Sentravue can set (Dahua and Hikvision, enabled). */
 export function timeCapable(d: Pick<Device, "driver" | "enabled">): boolean {
   return d.enabled && (d.driver === "dahua" || d.driver === "hikvision");
 }

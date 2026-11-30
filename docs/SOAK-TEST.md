@@ -1,6 +1,6 @@
-# Soak test: will CUL VMS run unattended for weeks?
+# Soak test: will Sentravue run unattended for weeks?
 
-A soak test runs CUL VMS the way the CCTV desk uses it, for days, and
+A soak test runs Sentravue the way the CCTV desk uses it, for days, and
 checks that nothing grows without limit and that it stays up. Unit and
 simulator tests cannot answer this; only a long run on the real
 workstation with real cameras can.
@@ -9,7 +9,7 @@ workstation with real cameras can.
 
 ## What is needed
 
-- The workstation that will run CUL VMS (or one like it), on the campus
+- The workstation that will run Sentravue (or one like it), on the campus
   network, with the installed release build.
 - Real recorders: at least 16 cameras, mixing Dahua and Hikvision.
 - Node.js on the workstation, only for the monitor script (it reads
@@ -19,13 +19,13 @@ workstation with real cameras can.
 
 ## Set-up
 
-1. Install CUL VMS (choose "anyone using this computer"), sign in, and
+1. Install Sentravue (choose "anyone using this computer"), sign in, and
    import the recorders (SmartPSS / iVMS lists, or add them by hand).
 2. Open Live View with a 16-tile grid of cameras from several recorders
    (sub streams, as in normal use). Leave it on screen.
 3. Optional, to cover more: enable continuous local recording for two
    cameras, and leave the Events page open in a second window if used.
-4. In a terminal on the workstation, from the CUL VMS source folder:
+4. In a terminal on the workstation, from the Sentravue source folder:
 
    ```
    node scripts/soak/monitor.mjs --hours 72 --interval 300 --out soak-72h.csv
@@ -61,7 +61,7 @@ Also look at:
 
 - **stream_reconnections**: should rise only when cameras or the network
   actually dropped, not steadily.
-- **log_errors**: each one deserves a look in `%ProgramData%\CUL VMS\logs`.
+- **log_errors**: each one deserves a look in `%ProgramData%\Sentravue\logs`.
 - **Your eyes**: are all 16 tiles still playing at the end? Is the
   picture still current (clock in the camera's on-screen time)?
 

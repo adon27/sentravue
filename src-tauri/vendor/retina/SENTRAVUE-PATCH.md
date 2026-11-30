@@ -1,12 +1,12 @@
-# retina 0.4.22, patched for CUL VMS
+# retina 0.4.22, patched for Sentravue
 
 Source: the `retina` crate, version 0.4.22, exactly as published on
 crates.io (<https://crates.io/crates/retina>, repository
 <https://github.com/scottlamb/retina>), copied unchanged except for the
-lines marked `CUL VMS patch`.
+lines marked `Sentravue patch`.
 
 Licence: `MIT OR Apache-2.0`, as stated in this crate's `Cargo.toml` and
-`README.md`. CUL VMS uses it under those terms. The crates.io package does
+`README.md`. Sentravue uses it under those terms. The crates.io package does
 not include the licence files themselves; the full texts are in the
 upstream repository (`LICENSE-MIT.txt`, `LICENSE-APACHE.txt`).
 
@@ -32,7 +32,7 @@ playback.
 - `Cargo.toml` and `src/client/mod.rs` (18 Nov 2026): `basic-scheme` is
   built too, but a `Basic` challenge is answered only when the session sets
   `SessionOptions::allow_basic_auth(true)` (off by default; see
-  `password_client`). CUL VMS sets it only for a device whose HTTP API was
+  `password_client`). Sentravue sets it only for a device whose HTTP API was
   seen offering nothing but Basic (very old Dahua firmware: .63 on site
   refuses Digest on HTTP and RTSP alike, so its recordings could not be
   played). Every other device still gets Digest only.
@@ -83,7 +83,7 @@ here does not build as published. To run the tests, temporarily make
 `init_logging` in `src/testutil.rs` a no-op, run `cargo test --lib`, and put
 the file back. On 19 Nov 2026 that gave 207 passed and 50 failed; the same 50
 fail on the unmodified copy (their fixtures do not parse as stored here), so
-they say nothing about the CUL VMS edits.
+they say nothing about the Sentravue edits.
 
 ## Keeping it current
 

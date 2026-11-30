@@ -1,4 +1,4 @@
-//! Lists the channels CUL VMS has for one recorder (database read-only).
+//! Lists the channels Sentravue has for one recorder (database read-only).
 //! cargo run --example list_channels -- <host> [database file]
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -8,7 +8,7 @@ use sqlx::Row;
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
     let host = args.get(1).expect("host").clone();
-    let path = args.get(2).cloned().unwrap_or_else(|| r"C:\ProgramData\CUL VMS\culvms.db".into());
+    let path = args.get(2).cloned().unwrap_or_else(|| r"C:\ProgramData\Sentravue\sentravue.db".into());
     let db = SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(SqliteConnectOptions::new().filename(&path).read_only(true))

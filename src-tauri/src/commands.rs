@@ -27,7 +27,7 @@ type Ctx<'a> = State<'a, Arc<Core>>;
 #[tauri::command]
 fn confirm_close(app: tauri::AppHandle) {
     crate::close_guard::confirm();
-    tracing::info!("closing CUL VMS (confirmed by the user)");
+    tracing::info!("closing Sentravue (confirmed by the user)");
     app.exit(0);
 }
 

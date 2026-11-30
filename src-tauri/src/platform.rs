@@ -1,10 +1,10 @@
-//! Keeping CUL VMS running unattended on a Windows CCTV desk.
+//! Keeping Sentravue running unattended on a Windows CCTV desk.
 //!
 //! - [`set_start_with_windows`]: an entry under the signed-in Windows
-//!   user's `Run` key, so CUL VMS starts after sign-in (including after a
+//!   user's `Run` key, so Sentravue starts after sign-in (including after a
 //!   Windows Update reboot). Controlled by the setting
 //!   `system.start_with_windows`.
-//! - [`register_restart`]: Windows Application Restart. After CUL VMS has
+//! - [`register_restart`]: Windows Application Restart. After Sentravue has
 //!   run for 60 seconds, Windows relaunches it if it crashes or hangs, and
 //!   after an update reboot.
 //! - [`watch_webview`]: reacts to WebView2 process failures. A crashed or
@@ -17,7 +17,7 @@
 use crate::error::AppResult;
 
 /// Name of the value under the `Run` key.
-pub const RUN_VALUE: &str = "CUL VMS";
+pub const RUN_VALUE: &str = "Sentravue";
 /// Argument added when started by Windows at sign-in.
 pub const AUTOSTART_ARG: &str = "--autostart";
 /// Argument added when Windows restarts the application.
@@ -57,6 +57,10 @@ fn imp_set_run(enabled: bool) -> AppResult<()> {
 
     let key = wide(RUN_KEY);
     let name = wide(RUN_VALUE);
+    // The entry CUL VMS made would start the old program at sign-in.
+    let old = wide(crate::legacy::RUN_VALUE);
+    // SAFETY: NUL-terminated buffers valid for the call; a missing value is fine.
+    let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(old.as_ptr())) };
     // SAFETY: all strings are NUL-terminated UTF-16 buffers that outlive
     // the calls; the data length is given in bytes including the NUL.
     let status = unsafe {
@@ -88,7 +92,7 @@ fn imp_set_run(_enabled: bool) -> AppResult<()> {
     Ok(())
 }
 
-/// Asks Windows to restart CUL VMS after a crash, a hang or an update
+/// Asks Windows to restart Sentravue after a crash, a hang or an update
 /// reboot (Windows only does so once the process has run for 60 s).
 pub fn register_restart() {
     if !installed_build() {
@@ -167,8 +171,8 @@ mod tests {
 
     #[test]
     fn run_command_quotes_the_path() {
-        let exe = std::path::Path::new(r"C:\Program Files\CUL VMS\CUL-VMS.exe");
-        assert_eq!(run_command(exe), r#""C:\Program Files\CUL VMS\CUL-VMS.exe" --autostart"#);
+        let exe = std::path::Path::new(r"C:\Program Files\Sentravue\Sentravue.exe");
+        assert_eq!(run_command(exe), r#""C:\Program Files\Sentravue\Sentravue.exe" --autostart"#);
     }
 
     #[test]

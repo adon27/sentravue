@@ -1,4 +1,4 @@
-// CUL VMS design system: shared, accessible building blocks.
+// Sentravue design system: shared, accessible building blocks.
 //
 // Material 3 dark with an Electric Blue accent (tokens in styles/index.css).
 // Desktop density: controls are 28 to 36 px tall. Every interactive element

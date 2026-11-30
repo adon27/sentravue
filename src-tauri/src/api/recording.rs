@@ -80,7 +80,7 @@ fn prepare_folder(raw: &str) -> AppResult<PathBuf> {
         return Err(AppError::invalid("enter a full folder path such as D:\\CCTV or \\\\server\\share\\cctv"));
     }
     std::fs::create_dir_all(&path).map_err(|e| AppError::Storage(format!("the folder cannot be created: {e}")))?;
-    let probe = path.join(format!(".culvms-write-test-{}", crate::util::random_hex(4)));
+    let probe = path.join(format!(".sentravue-write-test-{}", crate::util::random_hex(4)));
     std::fs::write(&probe, b"ok").map_err(|e| AppError::Storage(format!("the folder is not writable: {e}")))?;
     let _ = std::fs::remove_file(&probe);
     Ok(path)
@@ -188,7 +188,7 @@ pub async fn update_location(core: &Core, token: &str, id: i64, input: LocationI
     Ok(())
 }
 
-/// Removes a location from CUL VMS. Its recordings must be deleted first,
+/// Removes a location from Sentravue. Its recordings must be deleted first,
 /// so video never becomes unreachable by accident. Files are not touched.
 pub async fn remove_location(core: &Core, token: &str, id: i64) -> AppResult<()> {
     let s = session(core, token)?;
@@ -545,7 +545,7 @@ pub async fn export_recording(core: &Core, token: &str, id: i64) -> AppResult<Ex
     }
     let stamp: String = rec.recording.started_at.chars().filter(|c| c.is_ascii_digit()).take(14).collect();
     let name = format!(
-        "culvms_channel-{}_{}_{}.mp4",
+        "sentravue_channel-{}_{}_{}.mp4",
         rec.recording.channel_id.map(|c| c.to_string()).unwrap_or_else(|| "deleted".into()),
         stamp,
         crate::util::random_hex(3)

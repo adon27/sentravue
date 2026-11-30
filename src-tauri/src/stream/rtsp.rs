@@ -159,7 +159,7 @@ pub async fn run(
     };
     let options = SessionOptions::default()
         .creds(creds)
-        .user_agent(concat!("CUL-VMS/", env!("CARGO_PKG_VERSION")).to_string())
+        .user_agent(concat!("Sentravue/", env!("CARGO_PKG_VERSION")).to_string())
         .session_group(group)
         .allow_basic_auth(source.basic_auth);
 

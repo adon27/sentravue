@@ -170,7 +170,7 @@ async fn verify_blocking(pw: String, hash: String) -> AppResult<bool> {
 async fn dummy_hash() -> &'static str {
     static DUMMY: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
     DUMMY
-        .get_or_init(|| async { hash_blocking("cul-vms-timing-equaliser-0".to_string()).await.unwrap_or_default() })
+        .get_or_init(|| async { hash_blocking("sentravue-timing-equaliser-0".to_string()).await.unwrap_or_default() })
         .await
 }
 

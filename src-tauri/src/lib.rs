@@ -1,6 +1,6 @@
-//! CUL VMS core engine.
+//! Sentravue core engine.
 //!
-//! open-source video management system.
+//! Open-source video management for Dahua and Hikvision recorders.
 //! Developed by ADON DOMINIC. Licensed under the Apache License 2.0.
 
 pub mod api;
@@ -12,6 +12,7 @@ pub mod db;
 pub mod device_events;
 pub mod devices;
 pub mod error;
+pub mod legacy;
 pub mod events;
 pub mod platform;
 pub mod recording;
@@ -101,7 +102,7 @@ fn watch_main_webview(app: &tauri::App, core: Arc<Core>) {
             tracing::error!(?action, kind, "WebView2 process failed");
             let message = match action {
                 platform::WebviewFailure::Reload => "The display stopped working and was reloaded.",
-                platform::WebviewFailure::Restart => "The display process was lost; CUL VMS is restarting.",
+                platform::WebviewFailure::Restart => "The display process was lost; Sentravue is restarting.",
                 platform::WebviewFailure::Ignore => return,
             };
             let core = core.clone();
@@ -138,7 +139,7 @@ fn watch_main_webview(app: &tauri::App, core: Arc<Core>) {
 /// Held in managed state: the data-folder lock lives as long as the app.
 struct DataLock(#[allow(dead_code)] std::fs::File);
 
-/// Tells the operator why CUL VMS could not start. Release builds have no
+/// Tells the operator why Sentravue could not start. Release builds have no
 /// console, so without this a failed start is invisible.
 fn show_start_error(message: &str) {
     #[cfg(windows)]
@@ -146,11 +147,11 @@ fn show_start_error(message: &str) {
         use windows::core::PCWSTR;
         use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
         let body = format!(
-            "CUL VMS could not start.\n\n{message}\n\nDetails are in the log folder: {}",
+            "Sentravue could not start.\n\n{message}\n\nDetails are in the log folder: {}",
             app::machine_data_dir().join("logs").display()
         );
         let text: Vec<u16> = body.encode_utf16().chain(std::iter::once(0)).collect();
-        let title: Vec<u16> = "CUL VMS".encode_utf16().chain(std::iter::once(0)).collect();
+        let title: Vec<u16> = "Sentravue".encode_utf16().chain(std::iter::once(0)).collect();
         // SAFETY: both buffers are NUL-terminated and outlive the call.
         unsafe {
             MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONERROR);
@@ -164,15 +165,29 @@ fn show_start_error(message: &str) {
 /// reports them: Tauri would otherwise turn a setup error into a panic
 /// with no message for the operator (C6).
 fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    // CULVMS_DATA_DIR selects another data folder (portable use and
+    // SENTRAVUE_DATA_DIR selects another data folder (portable use and
     // automated tests). It is read from the launching user's own
     // environment, so it grants nothing that user does not have.
-    let (paths, shared) = match std::env::var_os("CULVMS_DATA_DIR") {
+    let (paths, shared) = match std::env::var_os("SENTRAVUE_DATA_DIR") {
         Some(dir) if !dir.is_empty() => (AppPaths::new(std::path::Path::new(&dir)), false),
         // One shared folder per computer, so every Windows account
         // sees the same devices, users and recordings; per-account
         // files (automatic sign-in) stay in the account's profile.
         _ => (AppPaths::with_user_dir(&app::machine_data_dir(), &app.path().app_local_data_dir()?), true),
+    };
+    // A computer upgraded from CUL VMS: take over its data folder before
+    // anything creates a new, empty one. Failing here is better than
+    // starting with no devices or users.
+    let renamed = if shared {
+        legacy::migrate_machine_folder(&paths.data_dir).map_err(|e| {
+            format!(
+                "The data of CUL VMS could not be moved to {}: {e}\n\n\
+                 Close CUL VMS if it is still running, then start Sentravue again.",
+                paths.data_dir.display()
+            )
+        })?
+    } else {
+        legacy::FolderMigration::None
     };
     // Normally the installer creates the shared folder with
     // restricted permissions; this covers a copy run without
@@ -206,18 +221,31 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(guard) = app::init_logging(&paths.log_dir) {
         app.manage(guard);
     }
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), data_dir = %paths.data_dir.display(), "CUL VMS starting");
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), data_dir = %paths.data_dir.display(), "Sentravue starting");
     match secured {
         Some(Ok(())) => tracing::info!("shared data folder created with restricted permissions"),
         Some(Err(e)) => tracing::warn!(error = %e, "shared data folder permissions not set"),
         None => {}
     }
+    if let legacy::FolderMigration::Moved { from } = &renamed {
+        tracing::info!(from = %from.display(), "data of CUL VMS taken over");
+        match tauri::async_runtime::block_on(legacy::rewrite_stored_paths(&paths.db_file, from, &paths.data_dir)) {
+            Ok(n) => tracing::info!(rows = n, "stored paths moved to the Sentravue folder"),
+            Err(e) => tracing::error!(error = %e, "stored paths inside the CUL VMS folder not updated"),
+        }
+    }
     if shared {
-        let legacy = app.path().app_data_dir()?;
-        match tauri::async_runtime::block_on(app::migrate_legacy_data(&legacy, &paths)) {
-            Ok(true) => tracing::info!(from = %legacy.display(), "data of version 0.1 moved to the shared folder"),
+        match legacy::migrate_user_secret(&paths.user_dir) {
+            Ok(true) => tracing::info!("automatic sign-in of CUL VMS kept"),
             Ok(false) => {}
-            Err(e) => tracing::error!(error = %e, from = %legacy.display(), "moving data of version 0.1 failed"),
+            Err(e) => tracing::warn!(error = %e, "automatic sign-in of CUL VMS not kept"),
+        }
+        if let Some(old) = legacy::per_user_data_dir(&app.path().app_data_dir()?) {
+            match tauri::async_runtime::block_on(app::migrate_legacy_data(&old, &paths)) {
+                Ok(true) => tracing::info!(from = %old.display(), "data of version 0.1 moved to the shared folder"),
+                Ok(false) => {}
+                Err(e) => tracing::error!(error = %e, from = %old.display(), "moving data of version 0.1 failed"),
+            }
         }
     }
     let core = tauri::async_runtime::block_on(Core::start(paths))?;
@@ -321,7 +349,7 @@ pub fn run() {
         }))
         .setup(|app| {
             if let Err(e) = setup_app(app) {
-                tracing::error!(error = %e, "CUL VMS failed to start");
+                tracing::error!(error = %e, "Sentravue failed to start");
                 show_start_error(&e.to_string());
                 // The operating system releases the data-folder lock.
                 std::process::exit(1);
@@ -334,8 +362,8 @@ pub fn run() {
         Ok(app) => app,
         Err(e) => {
             // Without a console in release builds this is the only trace.
-            tracing::error!(error = %e, "CUL VMS failed to start");
-            eprintln!("CUL VMS failed to start: {e}");
+            tracing::error!(error = %e, "Sentravue failed to start");
+            eprintln!("Sentravue failed to start: {e}");
             show_start_error(&e.to_string());
             std::process::exit(1);
         }

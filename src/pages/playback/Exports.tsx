@@ -175,7 +175,7 @@ export function ExportsPanel({ jobs, error, onCancel, onClose }: { jobs: DeviceE
     <Modal title="Exports" icon={<Download size={20} className="text-accent" aria-hidden />} onClose={onClose} width={760}>
       <div className="grid gap-2">
         {error && <Notice tone="crit">{error}</Notice>}
-        {jobs && jobs.length === 0 && <EmptyState title="No exports">Clips you export are listed here until CUL VMS is closed.</EmptyState>}
+        {jobs && jobs.length === 0 && <EmptyState title="No exports">Clips you export are listed here until Sentravue is closed.</EmptyState>}
         <ul className="grid gap-2" aria-live="polite">
           {(jobs ?? []).map((j) => {
             const gaps = hasGaps(j);

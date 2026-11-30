@@ -306,7 +306,7 @@ pub async fn list_backups(core: &Core, token: &str) -> AppResult<Vec<BackupFile>
 
 /// Name of a manual backup taken at local time `at`.
 fn backup_file_name(at: chrono::NaiveDateTime) -> String {
-    format!("culvms-{}.db", at.format("%Y%m%d-%H%M%S"))
+    format!("sentravue-{}.db", at.format("%Y%m%d-%H%M%S"))
 }
 
 /// Creates a backup in the application's backup folder. The file name is
@@ -334,13 +334,13 @@ pub async fn stage_restore(core: &Core, token: &str, name: &str, password: &str)
     permit(core, &s, permissions::BACKUP_MANAGE).await?;
     // Restoring replaces users, roles, passwords and the audit trail with
     // the snapshot's, so it is Administrator authority whatever role holds
-    // backup.manage (audit lead culvms/restore-reinstates-revoked-authority).
+    // backup.manage (audit lead sentravue/restore-reinstates-revoked-authority).
     if !s.is_admin {
         return Err(AppError::Forbidden("only an administrator can restore a backup".into()));
     }
     // The operator re-enters their password; wrong guesses count towards
     // the account lockout like sign-in, unlock and password change
-    // (audit lead culvms/stage-restore-password-reentry-without-lockout).
+    // (audit lead sentravue/stage-restore-password-reentry-without-lockout).
     if let Err(e) = users::confirm_password(&core.db, s.user_id, password).await {
         core.audit
             .record_best_effort(
@@ -601,19 +601,19 @@ mod tests {
         // create_backup passes local time (D-10); the in-memory test database
         // writes no file, so the real-app run (T-M15-04) checks the clock.
         let at = chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap().and_hms_opt(23, 5, 9).unwrap();
-        assert_eq!(backup_file_name(at), "culvms-20261119-230509.db");
+        assert_eq!(backup_file_name(at), "sentravue-20261119-230509.db");
     }
 
     #[tokio::test]
     async fn backup_names_cannot_escape_the_backup_folder() {
         let f = fixture().await;
         let t = &f.admin.token;
-        for bad in ["../culvms.db", "..\\..\\x.db", "C:\\Windows\\x.db", "/etc/passwd", "a/b.db", "x.txt", ""] {
+        for bad in ["../sentravue.db", "..\\..\\x.db", "C:\\Windows\\x.db", "/etc/passwd", "a/b.db", "x.txt", ""] {
             assert!(stage_restore(&f.core, t, bad, ADMIN_PW).await.is_err(), "{bad:?}");
             assert!(delete_backup(&f.core, t, bad).await.is_err(), "{bad:?}");
         }
         assert!(!valid_backup_name("..db"));
-        assert!(valid_backup_name("culvms-20260101-000000.db"));
+        assert!(valid_backup_name("sentravue-20260101-000000.db"));
     }
 
     #[tokio::test]
@@ -622,7 +622,7 @@ mod tests {
         // In-memory databases cannot be backed up with VACUUM INTO reliably
         // across connections, so stage with a syntactically valid name and
         // check that the password gate comes first.
-        let r = stage_restore(&f.core, &f.admin.token, "culvms-x.db", "wrong-password").await;
+        let r = stage_restore(&f.core, &f.admin.token, "sentravue-x.db", "wrong-password").await;
         assert!(matches!(r, Err(AppError::BadCredentials)));
     }
 
@@ -702,17 +702,17 @@ mod tests {
         update_user(&f.core, &f.admin.token, help.user_id, user_input("helpdesk", admin_role, None)).await.unwrap();
     }
 
-    // Audit leads culvms/restore-reinstates-revoked-authority and
-    // culvms/stage-restore-password-reentry-without-lockout.
+    // Audit leads sentravue/restore-reinstates-revoked-authority and
+    // sentravue/stage-restore-password-reentry-without-lockout.
     #[tokio::test]
     async fn restore_needs_an_administrator_and_wrong_passwords_lock_the_account() {
         let f = fixture().await;
         let backup_only = f.user_with("backups", &[p::BACKUP_MANAGE], &[]).await;
-        let r = stage_restore(&f.core, &backup_only.token, "culvms-x.db", USER_PW).await;
+        let r = stage_restore(&f.core, &backup_only.token, "sentravue-x.db", USER_PW).await;
         assert!(matches!(r, Err(AppError::Forbidden(_))), "{r:?}");
         let mut last = Ok(());
         for _ in 0..5 {
-            last = stage_restore(&f.core, &f.admin.token, "culvms-x.db", "wrong-password").await;
+            last = stage_restore(&f.core, &f.admin.token, "sentravue-x.db", "wrong-password").await;
         }
         assert!(matches!(last, Err(AppError::Locked(_))), "the fifth wrong password locks the account: {last:?}");
         let locked: Option<String> = sqlx::query_scalar("SELECT locked_until FROM users WHERE id = ?")

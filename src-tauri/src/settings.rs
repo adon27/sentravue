@@ -146,7 +146,7 @@ pub const DEFINITIONS: &[Definition] = &[
         key: START_WITH_WINDOWS,
         default: "true",
         kind: Kind::Bool,
-        label: "Start CUL VMS when Windows starts",
+        label: "Start Sentravue when Windows starts",
         help: "",
         category: "System",
     },

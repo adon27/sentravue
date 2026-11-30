@@ -11,14 +11,14 @@
 //!
 //! cargo run --example camera_state_probe -- <recorder host>
 
-use cul_vms_lib::devices::drivers::{dahua, http::DeviceHttp};
-use cul_vms_lib::devices::repo;
+use sentravue_lib::devices::drivers::{dahua, http::DeviceHttp};
+use sentravue_lib::devices::repo;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
 #[tokio::main]
 async fn main() {
     let host = std::env::args().nth(1).expect("recorder host");
-    let path = std::env::var("CULVMS_DB").unwrap_or_else(|_| r"C:\ProgramData\CUL VMS\culvms.db".into());
+    let path = std::env::var("SENTRAVUE_DB").unwrap_or_else(|_| r"C:\ProgramData\Sentravue\sentravue.db".into());
     let db = SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(SqliteConnectOptions::new().filename(&path).read_only(true))

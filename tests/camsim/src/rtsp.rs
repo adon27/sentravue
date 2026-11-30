@@ -269,7 +269,7 @@ fn playback_target(url: &str, channels: u32) -> Option<Target> {
 fn sdp(media: Option<&Media>) -> String {
     let b64 = base64::engine::general_purpose::STANDARD;
     let mut s =
-        String::from("v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=CUL VMS camera simulator\r\nt=0 0\r\na=control:*\r\n");
+        String::from("v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=Sentravue camera simulator\r\nt=0 0\r\na=control:*\r\n");
     match media {
         Some(m) => s.push_str(&format!(
             "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n\

@@ -741,9 +741,9 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   const onDrop = (e: DragEvent, index: number) => {
     e.preventDefault();
     setDragOver(null);
-    const fromTree = e.dataTransfer.getData("application/x-culvms-channel");
-    const fromTile = e.dataTransfer.getData("application/x-culvms-tile");
-    const fromRecorder = e.dataTransfer.getData("application/x-culvms-channels");
+    const fromTree = e.dataTransfer.getData("application/x-sentravue-channel");
+    const fromTile = e.dataTransfer.getData("application/x-sentravue-tile");
+    const fromRecorder = e.dataTransfer.getData("application/x-sentravue-channels");
     if (fromRecorder) {
       let ids: number[] = [];
       try {
@@ -1040,7 +1040,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
                 }}
                 draggable={id !== null && maximised === null}
                 onDragStart={(e) => {
-                  e.dataTransfer.setData("application/x-culvms-tile", String(index));
+                  e.dataTransfer.setData("application/x-sentravue-tile", String(index));
                   e.dataTransfer.effectAllowed = "move";
                 }}
                 onDragOver={(e) => {

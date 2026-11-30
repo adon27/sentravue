@@ -1,5 +1,5 @@
 //! Vendor drivers: open HTTP APIs used instead of the manufacturers'
-//! closed SDKs (see `AD-ASSETS/CUL-VMS-Handover.md`, sections 8 and 10).
+//! closed SDKs (see `AD-ASSETS/Sentravue-Handover.md`, sections 8 and 10).
 //!
 //! - Dahua recorders and cameras: CGI over HTTP with Digest
 //!   (`/cgi-bin/magicBox.cgi`, `configManager.cgi`, `global.cgi`).

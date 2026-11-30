@@ -28,7 +28,7 @@ describe("cameras without a sub stream", () => {
   });
 
   it("survives damaged storage", () => {
-    window.localStorage.setItem("culvms.noSubStream", "[1,2");
+    window.localStorage.setItem("sentravue.noSubStream", "[1,2");
     expect(loadNoSub().size).toBe(0);
   });
 });

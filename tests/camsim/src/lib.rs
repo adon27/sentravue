@@ -1,4 +1,4 @@
-//! Camera simulator for CUL VMS.
+//! Camera simulator for Sentravue.
 //!
 //! Provides repeatable, hardware-free test infrastructure:
 //! - an RTSP server streaming a real H.264 elementary stream over RTP,

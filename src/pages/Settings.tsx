@@ -22,13 +22,13 @@ const LABEL: Record<string, string> = {
   "stream.main_stream_max_tiles": "High-quality stream up to this many tiles",
 };
 
-/** Settings that take effect only after CUL VMS restarts. */
+/** Settings that take effect only after Sentravue restarts. */
 const RESTART_ONLY = new Set(["stream.max_connecting"]);
 
 /** Switches that ask before turning off, with what stops. */
 const CONFIRM_OFF: Record<string, string> = {
   "events.device_alarms": "Recorder alarms stop: no alerts for recorder disks, tampering, alarm inputs or motion.",
-  "recording.health_check": "CUL VMS stops checking that recorders are recording. You are not told when a camera stops recording.",
+  "recording.health_check": "Sentravue stops checking that recorders are recording. You are not told when a camera stops recording.",
 };
 
 /** Words for choice values. Exported for tests. */
@@ -54,7 +54,7 @@ function SettingRow({ def, value, editable, onSaved }: { def: SettingDefinition;
   const label = LABEL[def.key] ?? def.label;
   const save = async (v: string) => {
     setBusy(true);
-    const stored = await attempt(() => api.setSetting(def.key, v), RESTART_ONLY.has(def.key) ? `${label} saved. It applies after CUL VMS restarts.` : `${label} updated.`);
+    const stored = await attempt(() => api.setSetting(def.key, v), RESTART_ONLY.has(def.key) ? `${label} saved. It applies after Sentravue restarts.` : `${label} updated.`);
     setBusy(false);
     if (stored !== undefined) {
       setDraft(stored);
@@ -284,8 +284,8 @@ function NetworkTab() {
 // ---- backup --------------------------------------------------------------------
 
 /**
- * The restore scheduled in this run of CUL VMS. A staged restore is applied
- * when CUL VMS next starts, so it can only be pending within this run;
+ * The restore scheduled in this run of Sentravue. A staged restore is applied
+ * when Sentravue next starts, so it can only be pending within this run;
  * there is no backend call to ask, so this is kept here.
  */
 let pendingRestore: string | null = null;
@@ -313,7 +313,7 @@ function BackupTab() {
         <Notice tone="warn">
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="flex-1">
-              Restore of <span className="tabular">{pending}</span> scheduled – restart CUL VMS to apply.
+              Restore of <span className="tabular">{pending}</span> scheduled – restart Sentravue to apply.
             </span>
             <Button size="sm" variant="tonal" onClick={() => void cancelRestore()}>
               Cancel restore
@@ -376,7 +376,7 @@ function BackupTab() {
         )}
       </Card>
       {!pending && (
-        // A restore scheduled before CUL VMS was last opened is not known here.
+        // A restore scheduled before Sentravue was last opened is not known here.
         <Button variant="ghost" onClick={() => void cancelRestore()}>
           Cancel a scheduled restore, if any
         </Button>
@@ -402,7 +402,7 @@ function BackupTab() {
                     setPendingRestore(restore.name);
                     setRestore(null);
                     setPassword("");
-                    useApp.getState().toast("warning", "Restore scheduled. Close and reopen CUL VMS to apply it. The current database will be kept beside the restored one.");
+                    useApp.getState().toast("warning", "Restore scheduled. Close and reopen Sentravue to apply it. The current database will be kept beside the restored one.");
                   }
                 }}
               >
@@ -414,7 +414,7 @@ function BackupTab() {
           <div className="space-y-3">
             <Notice tone="warn">
               Restoring <span className="tabular">{restore.name}</span> replaces all current devices, users, permissions, events and audit records with the
-              contents of the backup. It takes effect the next time CUL VMS starts.
+              contents of the backup. It takes effect the next time Sentravue starts.
             </Notice>
             <Field label="Confirm with your password">
               <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
@@ -649,7 +649,7 @@ function DiagnosticsTab() {
     ["Uptime", formatDuration(h.uptime_secs)],
     ["CPU load (whole computer)", h.cpu_percent === null ? "Measuring" : `${h.cpu_percent.toFixed(0)}% of ${h.logical_cpus} logical processors`],
     ["Memory available", h.memory_available_bytes === null ? "Not available" : `${formatBytes(h.memory_available_bytes)} of ${formatBytes(h.memory_total_bytes)}`],
-    ["CUL VMS engine memory", formatBytes(h.process_memory_bytes)],
+    ["Sentravue engine memory", formatBytes(h.process_memory_bytes)],
     ["Database", `${h.database_ok ? "Healthy" : "Not responding"} · ${formatBytes(d.database_size_bytes)}`],
     ["Audit log", `${d.audit_chain_intact ? "Intact" : "ALTERED"} · ${d.audit_records} record(s)`],
     ["Signed-in sessions", String(h.signed_in_users)],
@@ -769,8 +769,8 @@ function AboutTab() {
       <Card className="mx-auto max-w-xl">
         <div className="flex flex-col items-center gap-2 px-6 py-8 text-center">
           <Logo size={64} />
-          <h2 className="mt-2 text-xl font-semibold">CUL VMS</h2>
-          <p className="text-sm text-muted">open-source video management system</p>
+          <h2 className="mt-2 text-xl font-semibold">Sentravue</h2>
+          <p className="text-sm text-muted">Open-source video management for Dahua and Hikvision recorders</p>
           <div className="mt-2 flex gap-2">
             <Badge tone="info">Version {status?.version ?? "unknown"}</Badge>
             <Badge>Apache License 2.0</Badge>

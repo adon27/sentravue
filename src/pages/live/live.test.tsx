@@ -130,7 +130,7 @@ describe("CameraList", () => {
     const row = [...container.querySelectorAll("[draggable=true]")].find((el) => el.textContent?.includes("Reading Hall"))!;
     const data = new Map<string, string>();
     fireEvent.dragStart(row, { dataTransfer: { setData: (k: string, v: string) => data.set(k, v), effectAllowed: "" } });
-    expect(data.get("application/x-culvms-channel")).toBe("100");
+    expect(data.get("application/x-sentravue-channel")).toBe("100");
   });
   it("adds a camera on double-click", () => {
     const onActivate = vi.fn();

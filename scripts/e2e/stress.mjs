@@ -1,14 +1,14 @@
-// Stress measurement for CUL VMS live view against the camera simulator.
+// Stress measurement for Sentravue live view against the camera simulator.
 //
 // For each stage (number of simultaneous cameras) it launches a fresh
 // simulator and application, fills a grid, lets it run, and records:
 //   - tiles rendering video, and the rendered frame rate per tile (as
 //     reported by the render workers in each tile's overlay),
 //   - whole-computer CPU load (measured by this script),
-//   - memory of the CUL VMS engine process and of its WebView2 processes.
+//   - memory of the Sentravue engine process and of its WebView2 processes.
 //
 // Usage:  node scripts/e2e/stress.mjs [stages...]      e.g. 4 16 64
-//         CULVMS_EXE=<path> selects the binary (default: release build).
+//         SENTRAVUE_EXE=<path> selects the binary (default: release build).
 //
 // The simulator sends uncompressed (I_PCM) 320x240 pictures at 10 fps:
 // high bitrate, trivial decode. Results show how the pipeline scales; they
@@ -21,8 +21,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const release = join(root, "src-tauri", "target", "release", "CUL-VMS.exe");
-const exe = process.env.CULVMS_EXE ?? (existsSync(release) ? release : join(root, "src-tauri", "target", "debug", "CUL-VMS.exe"));
+const release = join(root, "src-tauri", "target", "release", "Sentravue.exe");
+const exe = process.env.SENTRAVUE_EXE ?? (existsSync(release) ? release : join(root, "src-tauri", "target", "debug", "Sentravue.exe"));
 const simExe = join(root, "tests", "camsim", "target", "release", "camsim.exe");
 const stages = process.argv.slice(2).map(Number).filter((n) => n > 0);
 if (stages.length === 0) stages.push(4, 16, 64);
@@ -73,7 +73,7 @@ function memoryMb(rootPid) {
 }
 
 async function runStage(n) {
-  const dataDir = mkdtempSync(join(os.tmpdir(), "culvms-stress-"));
+  const dataDir = mkdtempSync(join(os.tmpdir(), "sentravue-stress-"));
   const procs = [];
   const start = (path, argv, env = {}) => {
     const c = spawn(path, argv, { env: { ...process.env, ...env }, stdio: "ignore" });
@@ -83,7 +83,7 @@ async function runStage(n) {
   let ws;
   try {
     start(simExe, ["--channels", String(n), "--rtsp-port", String(RTSP_PORT), "--onvif-port", String(ONVIF_PORT), "--pass", CAMERA_PASSWORD]);
-    const app = start(exe, [], { CULVMS_DATA_DIR: dataDir, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG_PORT}` });
+    const app = start(exe, [], { SENTRAVUE_DATA_DIR: dataDir, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG_PORT}` });
 
     const deadline = Date.now() + 40_000;
     while (!ws && Date.now() < deadline) {
@@ -262,7 +262,7 @@ async function runStage(n) {
       fps_min_tile: Math.min(...samples.map((s) => s.min)),
       system_cpu_percent_avg: Math.round(avg((s) => s.cpu)),
       system_cpu_percent_max: Math.round(Math.max(...samples.map((s) => s.cpu))),
-      engine_memory_mb: mem["CUL-VMS.exe"] ?? null,
+      engine_memory_mb: mem["Sentravue.exe"] ?? null,
       webview_memory_mb: mem["msedgewebview2.exe"] ?? null,
     };
   } finally {

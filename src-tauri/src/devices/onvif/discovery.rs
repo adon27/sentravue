@@ -229,7 +229,7 @@ impl Cidr {
     }
 
     /// Only private (RFC 1918), link-local and loopback ranges may be
-    /// authorised; CUL VMS never scans public address space.
+    /// authorised; Sentravue never scans public address space.
     pub fn is_private(&self) -> bool {
         const ALLOWED: &[(u32, u8)] = &[
             (0x0A00_0000, 8),  // 10.0.0.0/8

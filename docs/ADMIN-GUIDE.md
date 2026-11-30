@@ -1,39 +1,39 @@
 # Administrator guide
 
-Applies to CUL VMS 0.1.0 (development preview). Features marked "not
+Applies to Sentravue 0.1.0 (development preview). Features marked "not
 implemented" in the README are not covered.
 
 ## Installation
 
-1. Run `CUL-VMS-Setup.exe` on Windows 10/11 x64. It asks whether to
+1. Run `Sentravue-Setup.exe` on Windows 10/11 x64. It asks whether to
    install for **anyone using this computer** (into Program Files; needs
-   administrator rights) or **only for me** (into `%LOCALAPPDATA%\CUL VMS`;
+   administrator rights) or **only for me** (into `%LOCALAPPDATA%\Sentravue`;
    no administrator rights). Choose *anyone* on a shared CCTV desk.
-   Silent install: `CUL-VMS-Setup.exe /S`. If version 0.1 was installed
+   Silent install: `Sentravue-Setup.exe /S`. If version 0.1 was installed
    for one user, uninstall it first.
    Either way, all Windows accounts share one data folder,
-   `%ProgramData%\CUL VMS` (devices, users, recordings index, logs,
+   `%ProgramData%\Sentravue` (devices, users, recordings index, logs,
    backups). It holds the recorder passwords, so only members of the local
-   Windows group **CUL VMS Operators** (plus Administrators and SYSTEM) may
+   Windows group **Sentravue Operators** (plus Administrators and SYSTEM) may
    use it. The installer (choose *anyone*, which runs with administrator
    rights) creates the group, adds the account that ran the installer, and
    sets the folder's permissions on every install and upgrade (see
    SECURITY.md).
-   To let another Windows account use CUL VMS on this PC, as an
+   To let another Windows account use Sentravue on this PC, as an
    administrator run:
 
    ```
-   net localgroup "CUL VMS Operators" <account> /add
+   net localgroup "Sentravue Operators" <account> /add
    ```
 
    That account must then sign out of Windows and back in. Until then
-   CUL VMS shows a message naming the group and this command.
+   Sentravue shows a message naming the group and this command.
 2. The installer adds a Start menu entry and an uninstaller. It carries
    Microsoft's WebView2 runtime installer and installs the runtime if it is
    missing (Windows 10); no internet access is needed. Windows 11 already
    includes the runtime.
-3. CUL VMS starts by itself when a Windows user signs in (Settings,
-   "Start CUL VMS when Windows starts"), and Windows restarts it after a
+3. Sentravue starts by itself when a Windows user signs in (Settings,
+   "Start Sentravue when Windows starts"), and Windows restarts it after a
    crash or an update reboot. For an unattended CCTV desk, also set the PC
    to sign in automatically or keep a user signed in, and stop it from
    sleeping. See docs/SOAK-TEST.md before relying on unattended running.
@@ -43,7 +43,19 @@ implemented" in the README are not covered.
 Upgrading: run the newer installer over the existing installation. Data is
 kept (it lives outside the program folder). Uninstalling removes the
 program but leaves the data folder; delete
-`%ProgramData%\CUL VMS` yourself for a clean removal.
+`%ProgramData%\Sentravue` yourself for a clean removal.
+
+Upgrading from CUL VMS (this project's former name): run the Sentravue
+installer, choosing *anyone using this computer*. It uninstalls CUL VMS
+(keeping its data), renames `%ProgramData%\CUL VMS` to
+`%ProgramData%\Sentravue` and renames the group "CUL VMS Operators" to
+"Sentravue Operators", so every existing operator keeps access. Devices,
+users, layouts, recordings and saved recorder passwords carry over; nothing
+has to be re-entered. If the installer could not do a step (for example an
+*only for me* install without administrator rights), Sentravue completes the
+move at its first start; close CUL VMS first. Afterwards, an administrator
+can rename the group by hand if needed:
+`Rename-LocalGroup -Name "CUL VMS Operators" -NewName "Sentravue Operators"`.
 
 Upgrading from 0.1: on first start, the database of the Windows account
 that used 0.1 is moved to the shared folder, and its camera passwords are
@@ -52,7 +64,7 @@ with that same account; a note is left in the old folder. Passwords that
 cannot be re-encrypted keep working for their own account only, until
 they are re-entered.
 
-Recommendation: run CUL VMS under a dedicated Windows account on monitoring
+Recommendation: run Sentravue under a dedicated Windows account on monitoring
 workstations (camera passwords are encrypted for the Windows account).
 
 ## First start
@@ -84,7 +96,7 @@ Devices → **Add device**.
 Device-side checklist: enable ONVIF (and create an ONVIF user where the
 device requires one); enable RTSP; give the camera user only the rights it
 needs (live view, PTZ). If a device locks accounts after failed logins,
-note that CUL VMS retries a rejected login only every 5 minutes.
+note that Sentravue retries a rejected login only every 5 minutes.
 
 ### Groups
 
@@ -136,7 +148,7 @@ Settings → General. Notable items:
 - **Retention** for events and audit records.
 - **Allow automatic sign-in** — on by default. When on, users may tick
   "Sign in automatically on this computer". Anyone who can use that
-  Windows account then has that CUL VMS user's access. Turn it off on
+  Windows account then has that Sentravue user's access. Turn it off on
   shared, public or unattended computers, and do not use automatic
   sign-in for administrator accounts. Turning it off cancels every
   automatic sign-in at once. The stored secret is encrypted with DPAPI for
@@ -185,7 +197,7 @@ Settings → Backup & Restore.
   folder while the application runs.
 - **Restore** requires your password, verifies the file, and takes effect
   at the next start. The database it replaces is kept beside it
-  (`culvms.db.before-restore-<time>`).
+  (`sentravue.db.before-restore-<time>`).
 - To restore a backup from another computer, copy the `.db` file into the
   backups folder first (path under Settings → Diagnostics → Data folder).
   Device passwords from another Windows account cannot be decrypted; enter
@@ -218,5 +230,5 @@ reconnect counts.
 | ONVIF discovery finds nothing | Devices are on another VLAN (multicast does not cross routers), or a firewall blocks UDP 3702. |
 
 Logs are in the log folder shown in Diagnostics (14 daily files kept).
-They never contain passwords. Set `CULVMS_LOG=debug` before starting for
+They never contain passwords. Set `SENTRAVUE_LOG=debug` before starting for
 more detail.

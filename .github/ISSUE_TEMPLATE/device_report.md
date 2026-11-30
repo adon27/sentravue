@@ -12,7 +12,7 @@ labels: compatibility
 
 **Integration used:** ONVIF / Hikvision / Dahua / Generic RTSP
 
-**CUL VMS version:**
+**Sentravue version:**
 
 | Function | Result (works / fails / not tried) | Notes |
 |---|---|---|

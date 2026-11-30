@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Regression tests for the front-end findings of the audit
-// (docs/audit/DEFECT-REGISTER.md): FE-01 to FE-05, FE-07 to FE-10.
+// (defect IDs): FE-01 to FE-05, FE-07 to FE-10.
 // Backend responses are mocked fixtures.
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";

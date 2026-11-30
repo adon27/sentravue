@@ -24,9 +24,9 @@ export function App() {
         // locked, and a dialog hidden behind it made the first X look ignored (D-12).
         <div data-close-confirm className="relative z-[200]">
           <Confirm
-            title="Close CUL VMS?"
-            message="Live view, alarms and recordings stop until CUL VMS is opened again."
-            confirmLabel="Close CUL VMS"
+            title="Close Sentravue?"
+            message="Live view, alarms and recordings stop until Sentravue is opened again."
+            confirmLabel="Close Sentravue"
             danger
             onCancel={() => setAskClose(false)}
             onConfirm={() => void invoke("confirm_close").catch(() => setAskClose(false))}
@@ -50,13 +50,13 @@ function Screen() {
     case "loading":
       return (
         <div className="flex h-full items-center justify-center">
-          <Spinner label="Starting CUL VMS" />
+          <Spinner label="Starting Sentravue" />
         </div>
       );
     case "fatal":
       return (
         <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center">
-          <div className="text-base font-semibold text-crit">CUL VMS could not start</div>
+          <div className="text-base font-semibold text-crit">Sentravue could not start</div>
           <div data-selectable className="max-w-xl text-xs text-muted">
             {fatal}
           </div>

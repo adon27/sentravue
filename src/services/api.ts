@@ -1,4 +1,4 @@
-// Typed client for the CUL VMS backend. Every call goes through `call`,
+// Typed client for the Sentravue backend. Every call goes through `call`,
 // which attaches the session token and normalises errors.
 
 import { invoke } from "@tauri-apps/api/core";
@@ -123,7 +123,7 @@ export interface PermissionInfo {
 }
 
 export type DeviceKind = "ip_camera" | "nvr" | "dvr" | "hybrid_dvr";
-/** "auto": only when adding; CUL VMS asks the device what it is. */
+/** "auto": only when adding; Sentravue asks the device what it is. */
 export type DeviceDriver = "auto" | "onvif" | "rtsp" | "dahua" | "hikvision";
 
 export interface Device {

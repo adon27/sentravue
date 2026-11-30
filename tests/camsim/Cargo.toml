@@ -1,7 +1,7 @@
 [package]
 name = "camsim"
 version = "0.1.0"
-description = "Camera simulator for CUL VMS testing: RTSP server with a real H.264 stream and an ONVIF device service"
+description = "Camera simulator for Sentravue testing: RTSP server with a real H.264 stream and an ONVIF device service"
 authors = ["ADON DOMINIC"]
 license = "Apache-2.0"
 edition = "2021"

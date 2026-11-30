@@ -8,7 +8,7 @@ import type { Device, DeviceGroup, DeviceInput } from "../../services/api";
 export type Bucket = "online" | "offline" | "unknown" | "disabled";
 
 /**
- * Online: the device answered (for Dahua / Hikvision: accepted CUL VMS's
+ * Online: the device answered (for Dahua / Hikvision: accepted Sentravue's
  * login). Offline: offline, login rejected or error, each with its reason
  * in status_detail. Not checked: never reached yet. Disabled: switched off
  * by an operator.

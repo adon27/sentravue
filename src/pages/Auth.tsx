@@ -15,7 +15,7 @@ function AuthFrame({ title, subtitle, children }: { title: string; subtitle: str
         <div className="mb-7 flex items-center gap-3">
           <Logo size={44} />
           <div>
-            <div className="text-xl font-bold leading-tight tracking-[0.2px]">CUL VMS</div>
+            <div className="text-xl font-bold leading-tight tracking-[0.2px]">Sentravue</div>
             <div className="text-xs text-muted">Video Management System</div>
           </div>
         </div>
@@ -23,7 +23,7 @@ function AuthFrame({ title, subtitle, children }: { title: string; subtitle: str
         <p className="mb-5 mt-1 text-[13px] text-muted">{subtitle}</p>
         {children}
         <div className="mt-7 border-t border-line pt-3 text-center text-[11px] text-faint">
-          Video management for CCTV recorders
+          Open-source video management for Dahua and Hikvision recorders
           {status ? ` · v${status.version}` : ""}
         </div>
       </div>
@@ -79,7 +79,7 @@ export function SetupScreen() {
   return (
     <AuthFrame
       title="Create the administrator account"
-      subtitle="This account has full control of CUL VMS. There is no default password, so choose one now and keep it safe."
+      subtitle="This account has full control of Sentravue. There is no default password, so choose one now and keep it safe."
     >
       <form onSubmit={submit} className="space-y-3">
         <Field label="User name">
@@ -127,7 +127,7 @@ export function LoginScreen() {
   };
 
   return (
-    <AuthFrame title="Sign in" subtitle="Enter your CUL VMS user name and password.">
+    <AuthFrame title="Sign in" subtitle="Enter your Sentravue user name and password.">
       <form onSubmit={submit} className="space-y-3">
         <Field label="User name">
           <Input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoFocus required />
@@ -140,7 +140,7 @@ export function LoginScreen() {
             <Checkbox label="Sign in automatically on this computer" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
             {remember && (
               <p className="mt-1 text-[11px] text-faint">
-                CUL VMS will open without asking for a password for anyone using this Windows account. Use "Sign out" to turn this off.
+                Sentravue will open without asking for a password for anyone using this Windows account. Use "Sign out" to turn this off.
               </p>
             )}
           </div>

@@ -1,10 +1,10 @@
-// Interface size (Settings > Display): how large CUL VMS draws its interface,
+// Interface size (Settings > Display): how large Sentravue draws its interface,
 // from 90% to 200%. "auto" picks a size from the screen, so the same
 // install is readable from a 1080p monitor to a 4K screen left at 100%
 // Windows scaling. The choice belongs to the screen, so it is kept per
 // computer (browser storage), not per user.
 
-const KEY = "culvms.interfaceSize";
+const KEY = "sentravue.interfaceSize";
 
 export type InterfaceSize = "auto" | 0.9 | 1 | 1.1 | 1.15 | 1.25 | 1.5 | 1.75 | 2;
 export const INTERFACE_SIZES: InterfaceSize[] = ["auto", 0.9, 1, 1.1, 1.15, 1.25, 1.5, 1.75, 2];

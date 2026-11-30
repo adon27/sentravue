@@ -200,7 +200,7 @@ fn handle(body: &str, own_port: u16, state: &OnvifState, config: &OnvifConfig) -
             }
         )
     } else if has("GetDeviceInformation") {
-        "<tds:GetDeviceInformationResponse><tds:Manufacturer>CUL VMS Simulator</tds:Manufacturer>\
+        "<tds:GetDeviceInformationResponse><tds:Manufacturer>Sentravue Simulator</tds:Manufacturer>\
          <tds:Model>SIM-NVR &amp; Test</tds:Model><tds:FirmwareVersion>1.0.0</tds:FirmwareVersion>\
          <tds:SerialNumber>SIM0001</tds:SerialNumber><tds:HardwareId>sim</tds:HardwareId></tds:GetDeviceInformationResponse>"
             .to_string()

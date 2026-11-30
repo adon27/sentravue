@@ -5,7 +5,7 @@
 // Each entry expires after a week, so a sub stream that is switched on again
 // at the recorder is used again.
 
-const KEY = "culvms.noSubStream";
+const KEY = "sentravue.noSubStream";
 const KEEP_MS = 7 * 24 * 3600 * 1000;
 /** A stored entry younger than this is not rewritten. */
 const REFRESH_MS = 24 * 3600 * 1000;

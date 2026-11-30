@@ -40,7 +40,7 @@ pub enum AppError {
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
     /// The database (or a backup) has a schema this build cannot use,
-    /// usually because a newer CUL VMS version created or upgraded it.
+    /// usually because a newer Sentravue version created or upgraded it.
     #[error("incompatible database: {0}")]
     IncompatibleDatabase(String),
     #[error("migration error: {0}")]

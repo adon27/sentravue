@@ -89,9 +89,8 @@ describe("navigation model", () => {
 describe("Shell", () => {
   it("renders the top bar and the main navigation", () => {
     render(<Shell locked={false} />);
-    expect(screen.getByText("CUL VMS")).toBeTruthy();
+    expect(screen.getByText("Sentravue")).toBeTruthy();
     expect(screen.getByText("Video Management System")).toBeTruthy();
-    expect(screen.getByText("the institution")).toBeTruthy();
     const nav = screen.getByRole("navigation", { name: "Main" });
     expect(within(nav).getByRole("button", { name: "Devices" })).toBeTruthy();
     expect(within(nav).getByRole("button", { name: "Home" }).getAttribute("aria-current")).toBe("page");

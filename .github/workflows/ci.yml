@@ -33,7 +33,7 @@ jobs:
       # for compiling and testing the backend.
       - name: Placeholder frontend output
         shell: bash
-        run: mkdir -p dist && echo "<!doctype html><title>CUL VMS</title>" > dist/index.html
+        run: mkdir -p dist && echo "<!doctype html><title>Sentravue</title>" > dist/index.html
       - name: Format
         run: cargo fmt --check
         working-directory: src-tauri

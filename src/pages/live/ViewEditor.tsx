@@ -239,15 +239,15 @@ export function ViewEditor({
                 draggable={id !== null}
                 onDragStart={(e) => {
                   setDragFrom(i);
-                  e.dataTransfer.setData("application/x-culvms-slot", String(i));
+                  e.dataTransfer.setData("application/x-sentravue-slot", String(i));
                   e.dataTransfer.effectAllowed = "move";
                 }}
                 onDragEnd={() => setDragFrom(null)}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => {
                   e.preventDefault();
-                  const ch = e.dataTransfer.getData("application/x-culvms-channel");
-                  const slot = e.dataTransfer.getData("application/x-culvms-slot");
+                  const ch = e.dataTransfer.getData("application/x-sentravue-channel");
+                  const slot = e.dataTransfer.getData("application/x-sentravue-slot");
                   if (ch) dropOn(i, { channel: Number(ch) });
                   else if (slot !== "") dropOn(i, { tile: Number(slot) });
                 }}

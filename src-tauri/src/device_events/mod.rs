@@ -10,7 +10,7 @@
 //! smart events) are mapped to the event kinds in [`crate::events::kind`]
 //! and recorded through the event engine, which forwards them to the
 //! window. Each alarm is tied to the device and, when it concerns a camera,
-//! to the CUL VMS channel with the same `channel_number`. Repeats of the
+//! to the Sentravue channel with the same `channel_number`. Repeats of the
 //! same alarm on the same channel within a few seconds are folded into
 //! one event; the end of a condition (Stop / inactive) is not recorded.
 //!
@@ -478,7 +478,7 @@ impl Dedup {
     }
 }
 
-/// A CUL VMS channel of the device.
+/// A Sentravue channel of the device.
 async fn find_channel(db: &Db, device_id: i64, candidates: &[i64]) -> Option<(i64, String, i64)> {
     for n in candidates {
         let row: Option<(i64, String)> =

@@ -2,7 +2,7 @@
 
 ## Read this first
 
-**No physical camera, NVR or DVR has been tested with CUL VMS yet.** Every
+**No physical camera, NVR or DVR has been tested with Sentravue yet.** Every
 entry below is "implemented, hardware validation pending": the code exists
 and passes tests against the project's simulator, which is not evidence
 that a given product works. Do not treat this page as a compatibility
@@ -96,5 +96,4 @@ credentials. No discovery, identity or PTZ.
 | – | (none yet) | | | | | |
 
 Simulator (`tests/camsim`, not a real device): H.264 live main/sub, Digest
-authentication, reconnection, ONVIF probe, PTZ commands — pass (see
-docs/PROGRESS.md).
+authentication, reconnection, ONVIF probe, PTZ commands — pass.

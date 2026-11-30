@@ -87,7 +87,7 @@ export function ConfigureDrawer({
           )}
           {device.status === "auth_failed" && canManage && (
             <div className="mt-2.5 flex items-center gap-2">
-              <span className="flex-1 text-xs text-muted">CUL VMS will not try again until the credentials are changed, so the account is not locked.</span>
+              <span className="flex-1 text-xs text-muted">Sentravue will not try again until the credentials are changed, so the account is not locked.</span>
               <Button size="sm" variant="filled" icon={<KeyRound size={13} />} onClick={onEditCredentials}>
                 Edit credentials
               </Button>

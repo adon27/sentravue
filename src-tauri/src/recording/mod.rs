@@ -239,7 +239,7 @@ impl RecordingManager {
     /// or if no storage location can take data.
     pub async fn start(self: &Arc<Self>, channel_id: i64, profile: StreamProfile, trigger: Trigger) -> AppResult<()> {
         if self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(AppError::invalid("CUL VMS is shutting down"));
+            return Err(AppError::invalid("Sentravue is shutting down"));
         }
         usable_location(&self.db).await?;
         let mut active = self.active();

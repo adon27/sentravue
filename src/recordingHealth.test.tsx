@@ -135,8 +135,8 @@ describe("Diagnostics backup card", () => {
     signIn([], true);
     const diag: Diagnostics = {
       health: dashboard.health as Diagnostics["health"],
-      data_dir: "D:\\CULVMS",
-      log_dir: "D:\\CULVMS\\logs",
+      data_dir: "D:\\Sentravue",
+      log_dir: "D:\\Sentravue\\logs",
       database_size_bytes: 1e6,
       media_port: 8899,
       engine: { sessions: 0, viewers: 0, max_viewers: 64, total_bitrate_kbps: 0, streams: [] } as unknown as Diagnostics["engine"],

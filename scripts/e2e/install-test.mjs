@@ -1,4 +1,4 @@
-// Installer validation for CUL VMS (per-user, silent).
+// Installer validation for Sentravue (per-user, silent).
 //
 // Usage: node scripts/e2e/install-test.mjs <installer.exe> [<newer-installer.exe>]
 //
@@ -14,8 +14,8 @@
 //      are gone and that user data was not deleted.
 //
 // The application data for the test lives in a temporary folder
-// (CULVMS_DATA_DIR), so a real installation's data is never touched.
-// Refuses to run if CUL VMS is already installed for this user.
+// (SENTRAVUE_DATA_DIR), so a real installation's data is never touched.
+// Refuses to run if Sentravue is already installed for this user.
 
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
@@ -27,11 +27,11 @@ if (!first || !existsSync(first) || (second && !existsSync(second))) {
   console.error("usage: node scripts/e2e/install-test.mjs <installer.exe> [<newer-installer.exe>]");
   process.exit(2);
 }
-const installDir = join(process.env.LOCALAPPDATA, "CUL VMS");
-const exe = join(installDir, "CUL-VMS.exe");
+const installDir = join(process.env.LOCALAPPDATA, "Sentravue");
+const exe = join(installDir, "Sentravue.exe");
 const uninstaller = join(installDir, "uninstall.exe");
-const shortcut = join(process.env.APPDATA, "Microsoft", "Windows", "Start Menu", "Programs", "CUL VMS", "CUL VMS.lnk");
-const shortcutFlat = join(process.env.APPDATA, "Microsoft", "Windows", "Start Menu", "Programs", "CUL VMS.lnk");
+const shortcut = join(process.env.APPDATA, "Microsoft", "Windows", "Start Menu", "Programs", "Sentravue", "Sentravue.lnk");
+const shortcutFlat = join(process.env.APPDATA, "Microsoft", "Windows", "Start Menu", "Programs", "Sentravue.lnk");
 const DEBUG_PORT = 9335;
 const PASSWORD = "install-test-password-1";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -39,10 +39,10 @@ const results = [];
 let failed = false;
 
 function registered() {
-  const r = spawnSync("reg", ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", "/s", "/f", "CUL VMS", "/d"], { encoding: "utf8" });
+  const r = spawnSync("reg", ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", "/s", "/f", "Sentravue", "/d"], { encoding: "utf8" });
   const text = r.stdout ?? "";
   const version = /DisplayVersion\s+REG_SZ\s+(\S+)/.exec(text)?.[1] ?? null;
-  return { present: /DisplayName\s+REG_SZ\s+CUL VMS/.test(text), version };
+  return { present: /DisplayName\s+REG_SZ\s+Sentravue/.test(text), version };
 }
 
 function check(name, ok, detail = "") {
@@ -60,7 +60,7 @@ function runInstaller(path) {
 
 async function withApp(dataDir, fn) {
   const app = spawn(exe, [], {
-    env: { ...process.env, CULVMS_DATA_DIR: dataDir, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG_PORT}` },
+    env: { ...process.env, SENTRAVUE_DATA_DIR: dataDir, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG_PORT}` },
     stdio: "ignore",
   });
   let ws;
@@ -179,10 +179,10 @@ async function loginAndSeeDevice(dataDir, label) {
 
 async function main() {
   if (existsSync(exe) || registered().present) {
-    console.error("CUL VMS is already installed for this user; refusing to run the install test over it.");
+    console.error("Sentravue is already installed for this user; refusing to run the install test over it.");
     process.exit(2);
   }
-  const dataDir = mkdtempSync(join(os.tmpdir(), "culvms-install-"));
+  const dataDir = mkdtempSync(join(os.tmpdir(), "sentravue-install-"));
   console.log(`installer test\n  first:  ${first}\n  second: ${second ?? "(none)"}\n  data:   ${dataDir}`);
   try {
     // 1. Fresh install.
@@ -212,7 +212,7 @@ async function main() {
       await page.see("Persistence NVR");
       check("installed application starts and accepts configuration", true);
     });
-    check("database created in the data folder", existsSync(join(dataDir, "culvms.db")));
+    check("database created in the data folder", existsSync(join(dataDir, "sentravue.db")));
     check("log file written", existsSync(join(dataDir, "logs")));
 
     // 3. Restart.
@@ -263,13 +263,13 @@ async function main() {
     check("install folder removed", !existsSync(installDir));
     check("Start menu shortcut removed", !existsSync(shortcut) && !existsSync(shortcutFlat));
     check("registration removed", !registered().present);
-    check("user data kept by uninstall", existsSync(join(dataDir, "culvms.db")));
+    check("user data kept by uninstall", existsSync(join(dataDir, "sentravue.db")));
   } catch (e) {
     failed = true;
     console.log(`  FAIL  ${e.message ?? e}`);
     // Never leave a half-tested installation behind.
     if (existsSync(uninstaller)) {
-      spawnSync("taskkill", ["/IM", "CUL-VMS.exe", "/T", "/F"], { stdio: "ignore" });
+      spawnSync("taskkill", ["/IM", "Sentravue.exe", "/T", "/F"], { stdio: "ignore" });
       spawnSync(uninstaller, ["/S"], { stdio: "ignore" });
       await sleep(5000);
     }

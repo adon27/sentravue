@@ -1,9 +1,9 @@
 # Network requirements
 
-## Connections CUL VMS makes
+## Connections Sentravue makes
 
-All connections are **outbound from the CUL VMS workstation** to devices.
-CUL VMS does not accept connections from the network.
+All connections are **outbound from the Sentravue workstation** to devices.
+Sentravue does not accept connections from the network.
 
 | Purpose | Protocol / port (device side) | Notes |
 |---|---|---|
@@ -20,7 +20,7 @@ Local only:
 |---|---|---|
 | Media plane between engine and UI | 127.0.0.1, random TCP port | Loopback only; ticket-protected; no firewall rule needed |
 
-CUL VMS makes no connection to the internet. (On Windows 10 without the
+Sentravue makes no connection to the internet. (On Windows 10 without the
 WebView2 runtime, the installer's Microsoft bootstrapper downloads it from
 Microsoft once.)
 
@@ -46,11 +46,11 @@ discovery or UDP transport is used.
   other subnets, add devices by address, or authorise the subnet in
   Settings → Network and use "Scan range".
 - Which network interface is used is decided by Windows routing. Selecting
-  an interface inside CUL VMS is not implemented.
+  an interface inside Sentravue is not implemented.
 
 ## Bandwidth planning
 
-Bandwidth is set by the cameras, not by CUL VMS: roughly the sum of the
+Bandwidth is set by the cameras, not by Sentravue: roughly the sum of the
 bitrates of the streams on screen. Grids larger than the configured
 threshold use sub streams (typically 0.25–1 Mbps each); a maximised camera
 uses its main stream (typically 2–8 Mbps for 1080p–4K H.264/H.265). One
@@ -60,9 +60,9 @@ Measured bitrate per stream is shown in Settings → Diagnostics.
 ## Remote access
 
 Use the organisation's VPN to place the remote workstation on a network
-that can reach the camera VLANs, then use CUL VMS normally. Do not forward
+that can reach the camera VLANs, then use Sentravue normally. Do not forward
 RTSP, HTTP or SDK ports of cameras or recorders to the internet, and do
-not use manufacturer cloud/P2P relays for this purpose. CUL VMS has no
+not use manufacturer cloud/P2P relays for this purpose. Sentravue has no
 built-in remote server or web client.
 
 ## Scanning policy

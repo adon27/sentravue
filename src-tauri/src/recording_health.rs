@@ -579,7 +579,7 @@ pub async fn pass(core: &Arc<Core>, force: bool) -> AppResult<usize> {
 
 /// Once per device after start: what is still reported (open alerts in the
 /// database), so a camera that records again, or disks that recover while
-/// CUL VMS was closed, close their alert instead of leaving it open.
+/// Sentravue was closed, close their alert instead of leaving it open.
 async fn seed_reported(core: &Core, device_id: i64) {
     if core.recording_health.lock().get(&device_id).is_some_and(|e| e.seeded) {
         return;
@@ -697,7 +697,7 @@ pub struct DeviceHealth {
     pub device_status: String,
     /// "ok", "problem" (a channel not recording or a disk problem),
     /// "unknown" (checked, but some answers are missing), "pending" (not reached
-    /// yet since CUL VMS started), "not_checked" (skipped: offline, password refused).
+    /// yet since Sentravue started), "not_checked" (skipped: offline, password refused).
     pub state: &'static str,
     pub detail: String,
     pub checked_at: Option<String>,

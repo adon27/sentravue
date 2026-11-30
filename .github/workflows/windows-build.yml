@@ -32,8 +32,8 @@ jobs:
           $out = "release"
           New-Item -ItemType Directory -Force $out | Out-Null
           $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
-          Copy-Item $setup.FullName "$out/CUL-VMS-Setup.exe"
-          Copy-Item src-tauri/target/release/CUL-VMS.exe "$out/CUL-VMS.exe"
+          Copy-Item $setup.FullName "$out/Sentravue-Setup.exe"
+          Copy-Item src-tauri/target/release/Sentravue.exe "$out/Sentravue.exe"
           Get-ChildItem $out | ForEach-Object {
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
           } | Set-Content "$out/SHA256SUMS.txt"
@@ -42,7 +42,7 @@ jobs:
       # made after the checks in docs/RELEASE-CHECKLIST.md.
       - uses: actions/upload-artifact@v4
         with:
-          name: cul-vms-windows-x64
+          name: sentravue-windows-x64
           path: release/
           if-no-files-found: error
       # A version tag also prepares a DRAFT release with the installer and
@@ -54,6 +54,6 @@ jobs:
         with:
           draft: true
           prerelease: ${{ contains(github.ref_name, '-rc') }}
-          name: CUL VMS ${{ github.ref_name }}
+          name: Sentravue ${{ github.ref_name }}
           files: release/*
           fail_on_unmatched_files: true

@@ -24,7 +24,7 @@ pub async fn list_devices(core: &Core, token: &str) -> AppResult<Vec<Device>> {
     repo::list_devices(&core.db).await
 }
 
-/// Fills in the driver when the form left it to CUL VMS (`"auto"`), by
+/// Fills in the driver when the form left it to Sentravue (`"auto"`), by
 /// asking the device without logging in. The type (NVR, DVR...) is then
 /// read from the device after the first login, as SmartPSS does.
 async fn resolve_driver(input: &mut DeviceInput) -> AppResult<()> {
@@ -526,7 +526,7 @@ pub struct RenameResult {
 }
 
 /// Renames a camera, on its recorder too where possible (SmartPSS "Rename").
-/// The name in CUL VMS changes even when the device refuses.
+/// The name in Sentravue changes even when the device refuses.
 pub async fn rename_channel(core: &Core, token: &str, id: i64, name: &str) -> AppResult<RenameResult> {
     let s = session(core, token)?;
     permit(core, &s, p::DEVICES_MANAGE).await?;
@@ -545,7 +545,7 @@ pub async fn rename_channel(core: &Core, token: &str, id: i64, name: &str) -> Ap
             Err(e) => (false, e.to_string()),
         }
     } else {
-        (false, "this device type is renamed in CUL VMS only".to_string())
+        (false, "this device type is renamed in Sentravue only".to_string())
     };
     sqlx::query("UPDATE channels SET name = ?, updated_at = ? WHERE id = ?")
         .bind(name)
@@ -746,7 +746,7 @@ pub async fn test_connection(core: &Core, token: &str, mut req: TestRequest) -> 
         rtsp_reachable: probe_reachable(&creds.host, creds.rtsp_port).await,
         ..Default::default()
     };
-    // Dahua and Hikvision: test the recorder's own API, which is what CUL VMS
+    // Dahua and Hikvision: test the recorder's own API, which is what Sentravue
     // uses (as SmartPSS uses its own protocol). ONVIF has separate accounts on
     // many of these recorders, or is switched off, so an ONVIF rejection said
     // "wrong password" for logins that work.
@@ -1412,7 +1412,7 @@ pub(crate) mod tests {
     }
 
     /// NVR .52 on 17 Nov 2026: titles for channels 13-16 but no camera
-    /// behind them; CUL VMS listed and dialled them, SmartPSS did not.
+    /// behind them; Sentravue listed and dialled them, SmartPSS did not.
     #[tokio::test]
     async fn empty_recorder_slots_are_imported_marked_and_not_dialled() {
         let f = fixture().await;

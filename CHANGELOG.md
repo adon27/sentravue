@@ -1,13 +1,35 @@
 # Changelog
 
-All notable changes to CUL VMS are recorded here. Versions follow
+All notable changes to Sentravue are recorded here. Versions follow
 [Semantic Versioning](https://semver.org). Pre-1.0 versions may change
 behaviour and data formats between releases.
 
-## [0.1.0] - unreleased (development preview)
+## [Unreleased]
 
-First development build. **Not a stable release**: no real camera or
-recorder has been tested, and several modules are missing.
+### Changed
+
+- The project is renamed from **CUL VMS** to **Sentravue** and published as
+  an open-source alternative to SmartPSS, KVMS Pro and iVMS-4200.
+  Application identifier `io.github.adon27.sentravue`, data folder
+  `%ProgramData%\Sentravue`, database `sentravue.db`, Windows group
+  `Sentravue Operators`, environment variable `SENTRAVUE_DATA_DIR`.
+
+### Upgrading from CUL VMS
+
+- The installer uninstalls CUL VMS (keeping its data), renames
+  `%ProgramData%\CUL VMS` to `%ProgramData%\Sentravue` and renames the group
+  `CUL VMS Operators` to `Sentravue Operators`. The group keeps its SID, so
+  existing members and folder permissions keep working.
+- At first start Sentravue takes over any CUL VMS data the installer could
+  not move, renames `culvms.db`, rewrites stored paths that pointed inside the
+  old folder, keeps the automatic sign-in and removes the old start-up entry.
+- Recorder passwords saved by CUL VMS are still decrypted; nothing has to be
+  re-entered. The compatibility code is in `src-tauri/src/legacy.rs`.
+
+## [0.1.0] - development preview
+
+First development build. **Not a stable release**; several modules are
+missing (see the README status table).
 
 ### Added
 
@@ -58,16 +80,16 @@ recorder has been tested, and several modules are missing.
 - The installer contains Microsoft's WebView2 offline installer, so it
   installs without internet access (the installer grows from about 7 MB
   to about 213 MB).
-- Unattended operation: CUL VMS starts when a Windows user signs in
-  (setting "Start CUL VMS when Windows starts", on by default; the
+- Unattended operation: Sentravue starts when a Windows user signs in
+  (setting "Start Sentravue when Windows starts", on by default; the
   uninstaller removes the entry), and Windows restarts it after a crash,
   a hang or an update reboot (Application Restart). If the WebView2
   display process crashes or hangs, the window reloads; if the WebView2
-  browser process is lost, CUL VMS restarts. Each recovery is recorded
+  browser process is lost, Sentravue restarts. Each recovery is recorded
   as an event.
 - Soak-test monitor (`scripts/soak/monitor.mjs`) and procedure
   (`docs/SOAK-TEST.md`) for multi-day runs on the real workstation.
-- Single running copy: starting CUL VMS again focuses the open window
+- Single running copy: starting Sentravue again focuses the open window
   instead of opening a second copy that would double every camera stream.
 - Orderly shutdown: on exit, open recordings are finalised, stream pulls
   stopped, the database write-ahead log merged into the main file, and
@@ -86,7 +108,7 @@ recorder has been tested, and several modules are missing.
 - Panics are written to the log file with their location and thread.
 - Device and channel status changes are written to the log.
 - Shared data per computer: the database, logs and backups live in
-  `%ProgramData%\CUL VMS` for every Windows account, with restricted
+  `%ProgramData%\Sentravue` for every Windows account, with restricted
   folder permissions. Version 0.1 data is moved there on first start.
 - Device passwords use DPAPI machine scope and are re-encrypted from user
   scope at start-up; the automatic sign-in secret stays per account.
@@ -167,12 +189,12 @@ recorder has been tested, and several modules are missing.
   time export (2x to 8x), sent to the recorder as the RTSP `Scale`
   header. This needs a patched copy of retina 0.4.22 in
   `src-tauri/vendor/retina` (MIT OR Apache-2.0; change described in
-  `CUL-VMS-PATCH.md`). Normal speed sends no `Scale`, so live video and
+  `SENTRAVUE-PATCH.md`). Normal speed sends no `Scale`, so live video and
   1x playback are unchanged. Recorders that ignore `Scale` play at
   normal speed.
 - Database safety: a copy is saved in `backups` before each schema
   upgrade (`pre-migration-<from>-to-<to>-<time>.db`); a database or
-  backup made by a newer CUL VMS is refused with a clear message instead
+  backup made by a newer Sentravue is refused with a clear message instead
   of failing silently; a daily automatic backup (setting
   `backup.daily_at`, default 02:00) keeps the newest 14 automatic
   backups (setting `backup.keep`); Diagnostics shows the last backup.
@@ -196,12 +218,12 @@ recorder has been tested, and several modules are missing.
 
 ### Security
 
-- The shared data folder `%ProgramData%\CUL VMS` is limited to the new
-  local Windows group **CUL VMS Operators** (plus Administrators and
+- The shared data folder `%ProgramData%\Sentravue` is limited to the new
+  local Windows group **Sentravue Operators** (plus Administrators and
   SYSTEM). The installer creates the group, adds the installing account,
   and applies the permissions on every install and upgrade, including when
   the folder already exists. Other Windows accounts can no longer read the
-  recorder passwords or change CUL VMS users. A Windows account outside
+  recorder passwords or change Sentravue users. A Windows account outside
   the group sees a message telling the administrator what to run.
 - A non-Administrator holding `users.manage` can grant only permissions
   and cameras it holds itself, and cannot assign, edit or remove the

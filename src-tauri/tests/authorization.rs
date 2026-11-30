@@ -23,17 +23,17 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use cul_vms_lib::api::recording::{LocationInput, RecordingQuery, ScheduleInput};
-use cul_vms_lib::api::{admin, auth, device_export, device_playback, devices, events, live, ptz, recording, system};
-use cul_vms_lib::app::{AppPaths, Core};
-use cul_vms_lib::devices::model::{ChannelInput, DeviceInput, GroupInput};
-use cul_vms_lib::devices::repo;
-use cul_vms_lib::error::{AppError, AppResult};
-use cul_vms_lib::events::{EventFilter, NewEvent};
-use cul_vms_lib::security::permissions as p;
-use cul_vms_lib::security::session::SessionInfo;
-use cul_vms_lib::security::users::{self, RoleInput, UserInput};
-use cul_vms_lib::stream::types::StreamProfile;
+use sentravue_lib::api::recording::{LocationInput, RecordingQuery, ScheduleInput};
+use sentravue_lib::api::{admin, auth, device_export, device_playback, devices, events, live, ptz, recording, system};
+use sentravue_lib::app::{AppPaths, Core};
+use sentravue_lib::devices::model::{ChannelInput, DeviceInput, GroupInput};
+use sentravue_lib::devices::repo;
+use sentravue_lib::error::{AppError, AppResult};
+use sentravue_lib::events::{EventFilter, NewEvent};
+use sentravue_lib::security::permissions as p;
+use sentravue_lib::security::session::SessionInfo;
+use sentravue_lib::security::users::{self, RoleInput, UserInput};
+use sentravue_lib::stream::types::StreamProfile;
 
 const ADMIN_PW: &str = "authz-admin-password-1";
 const USER_PW: &str = "authz-user-password-1";
@@ -319,7 +319,7 @@ fn layout_input(shared: bool, channel: Option<i64>) -> live::LayoutInput {
 async fn fixture() -> Fx {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().to_path_buf();
-    let db = cul_vms_lib::db::open_in_memory().await.unwrap();
+    let db = sentravue_lib::db::open_in_memory().await.unwrap();
     let core = Core::start_with_db(db, AppPaths::new(&dir)).await.unwrap();
     let admin = auth::setup_admin(&core, "admin", "Admin", ADMIN_PW).await.unwrap();
 
@@ -346,7 +346,7 @@ async fn fixture() -> Fx {
         .record(NewEvent {
             // Motion is off by default (Settings > Alerts) and hidden from lists;
             // a device event is always kept.
-            kind: cul_vms_lib::events::kind::DEVICE_EVENT,
+            kind: sentravue_lib::events::kind::DEVICE_EVENT,
             severity: "critical",
             source: "system",
             device_id: Some(device_id),
@@ -432,14 +432,14 @@ async fn call(fx: &Fx, cmd: &str, t: &str) -> AppResult<()> {
         "update_role" => ok(admin::update_role(c, t, fx.nobody_role, new_role()).await),
         "delete_role" => ok(admin::delete_role(c, t, fx.nobody_role).await),
         "get_settings" => ok(admin::get_settings(c, t).await),
-        "set_setting" => ok(admin::set_setting(c, t, cul_vms_lib::settings::MAX_VIEWERS, "8").await),
+        "set_setting" => ok(admin::set_setting(c, t, sentravue_lib::settings::MAX_VIEWERS, "8").await),
         "list_audit" => ok(admin::list_audit(c, t, admin::AuditQuery::default()).await),
         "verify_audit" => ok(admin::verify_audit(c, t).await),
         "list_backups" => ok(admin::list_backups(c, t).await),
         "create_backup" => ok(admin::create_backup(c, t).await),
-        "stage_restore" => ok(admin::stage_restore(c, t, "culvms-20260101-000000.db", USER_PW).await),
+        "stage_restore" => ok(admin::stage_restore(c, t, "sentravue-20260101-000000.db", USER_PW).await),
         "cancel_restore" => ok(admin::cancel_restore(c, t).await),
-        "delete_backup" => ok(admin::delete_backup(c, t, "culvms-20260101-000000.db").await),
+        "delete_backup" => ok(admin::delete_backup(c, t, "sentravue-20260101-000000.db").await),
         "list_networks" => ok(admin::list_networks(c, t).await),
         "add_network" => ok(admin::add_network(c, t, "192.168.50.0/24", "lab").await),
         "remove_network" => ok(admin::remove_network(c, t, 1).await),
@@ -494,11 +494,11 @@ async fn call(fx: &Fx, cmd: &str, t: &str) -> AppResult<()> {
             },
         )
         .await),
-        "sync_device_time" => ok(cul_vms_lib::api::timesync::sync_device_time(c, t, vec![dev]).await),
-        "enable_device_ntp" => ok(cul_vms_lib::api::timesync::enable_device_ntp(
+        "sync_device_time" => ok(sentravue_lib::api::timesync::sync_device_time(c, t, vec![dev]).await),
+        "enable_device_ntp" => ok(sentravue_lib::api::timesync::enable_device_ntp(
             c,
             t,
-            cul_vms_lib::api::timesync::NtpRequest {
+            sentravue_lib::api::timesync::NtpRequest {
                 ids: vec![dev],
                 server: "192.0.2.1".into(),
                 interval_minutes: None,
@@ -539,13 +539,13 @@ async fn call(fx: &Fx, cmd: &str, t: &str) -> AppResult<()> {
         "cancel_device_export" => ok(device_export::cancel_device_export(c, t, 1).await),
         // No job 1 exists: past the permission check this is "not found", so no Explorer window opens.
         "reveal_device_export" => ok(device_export::reveal_device_export(c, t, 1).await),
-        "save_snapshot" => ok(cul_vms_lib::api::files::save_snapshot(c, t, "test.jpg", "/9j/2w==").await),
-        "file_folders" => ok(cul_vms_lib::api::files::folders(c, t).await),
+        "save_snapshot" => ok(sentravue_lib::api::files::save_snapshot(c, t, "test.jpg", "/9j/2w==").await),
+        "file_folders" => ok(sentravue_lib::api::files::folders(c, t).await),
         // An unknown folder name: past the session check this is refused, so no Explorer window opens.
-        "open_folder" => ok(cul_vms_lib::api::files::open_folder(c, t, "neither").await),
-        // Same name as before; the fixture's RTSP device is renamed in CUL VMS only (no network).
+        "open_folder" => ok(sentravue_lib::api::files::open_folder(c, t, "neither").await),
+        // Same name as before; the fixture's RTSP device is renamed in Sentravue only (no network).
         "rename_channel" => ok(devices::rename_channel(c, t, ch, "Camera 1").await),
-        "recording_health" => ok(cul_vms_lib::api::recording_health::recording_health(c, t).await),
+        "recording_health" => ok(sentravue_lib::api::recording_health::recording_health(c, t).await),
         "decoder_capability" => ok(system::decoder_capability(c, t).await),
         // ---- live view ----
         "camera_tree" => ok(live::camera_tree(c, t).await),
@@ -780,8 +780,8 @@ async fn recording_health_leaves_out_the_out_of_scope_camera() {
     let cam = repo::create_channel(&c.db, hik.id, channel_input(1)).await.unwrap().id;
     let (hik_viewer, _) = user(c, "hik-viewer", vec![p::LIVE_VIEW.into()], vec![cam]).await;
 
-    let health = |t: String| async move { cul_vms_lib::api::recording_health::recording_health(c, &t).await.unwrap() };
-    let sees = |r: &cul_vms_lib::recording_health::HealthReport| {
+    let health = |t: String| async move { sentravue_lib::api::recording_health::recording_health(c, &t).await.unwrap() };
+    let sees = |r: &sentravue_lib::recording_health::HealthReport| {
         r.devices.iter().any(|d| d.device_id == hik.id && d.channels.iter().any(|ch| ch.channel_id == cam))
     };
     let admin = health(fx.admin.token.clone()).await;

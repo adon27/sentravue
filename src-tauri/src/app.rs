@@ -32,13 +32,13 @@ pub struct AppPaths {
     pub backup_dir: PathBuf,
     pub snapshot_dir: PathBuf,
     pub export_dir: PathBuf,
-    /// Private to the Windows account running CUL VMS (automatic sign-in).
+    /// Private to the Windows account running Sentravue (automatic sign-in).
     pub user_dir: PathBuf,
 }
 
 impl AppPaths {
     /// Paths with everything, including the per-account files, under one
-    /// folder (tests and `CULVMS_DATA_DIR`).
+    /// folder (tests and `SENTRAVUE_DATA_DIR`).
     pub fn new(data_dir: &Path) -> AppPaths {
         AppPaths::with_user_dir(data_dir, data_dir)
     }
@@ -46,7 +46,7 @@ impl AppPaths {
     pub fn with_user_dir(data_dir: &Path, user_dir: &Path) -> AppPaths {
         AppPaths {
             data_dir: data_dir.to_path_buf(),
-            db_file: data_dir.join("culvms.db"),
+            db_file: data_dir.join("sentravue.db"),
             log_dir: data_dir.join("logs"),
             backup_dir: data_dir.join("backups"),
             snapshot_dir: data_dir.join("snapshots"),
@@ -134,7 +134,7 @@ pub fn lock_data_dir(dir: &Path) -> AppResult<std::fs::File> {
     lock_data_dir_waiting(dir, LOCK_WAIT)
 }
 
-/// How long a starting copy waits for the lock. A copy restarted by CUL VMS
+/// How long a starting copy waits for the lock. A copy restarted by Sentravue
 /// itself (after a WebView2 failure) or by Windows starts while the old
 /// process is still exiting and releasing it.
 const LOCK_WAIT: Duration = Duration::from_secs(5);
@@ -152,7 +152,7 @@ pub fn lock_data_dir_waiting(dir: &Path, wait: Duration) -> AppResult<std::fs::F
         const FILE_SHARE_WRITE: u32 = 2;
         options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     }
-    let file = options.open(dir.join("culvms.lock")).map_err(|e| {
+    let file = options.open(dir.join("sentravue.lock")).map_err(|e| {
         if e.kind() == std::io::ErrorKind::PermissionDenied {
             AppError::Storage(format!(
                 "this Windows account cannot use the data folder {} (check its permissions)",
@@ -171,7 +171,7 @@ pub fn lock_data_dir_waiting(dir: &Path, wait: Duration) -> AppResult<std::fs::F
             }
             Err(std::fs::TryLockError::WouldBlock) => {
                 return Err(AppError::Conflict(
-                    "CUL VMS is already running on this computer, possibly in another Windows session. \
+                    "Sentravue is already running on this computer, possibly in another Windows session. \
                      Close it there first: only one copy may use the shared data folder."
                         .into(),
                 ))
@@ -181,28 +181,28 @@ pub fn lock_data_dir_waiting(dir: &Path, wait: Duration) -> AppResult<std::fs::F
     }
 }
 
-/// The shared per-computer data folder, `%ProgramData%\CUL VMS`.
+/// The shared per-computer data folder, `%ProgramData%\Sentravue`.
 pub fn machine_data_dir() -> PathBuf {
     let base = std::env::var_os("ProgramData")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-    base.join("CUL VMS")
+    base.join("Sentravue")
 }
 
-/// Local Windows group whose members may use CUL VMS on this computer. The
+/// Local Windows group whose members may use Sentravue on this computer. The
 /// installer creates it and adds the installing account; an administrator
 /// adds further operators with
-/// `net localgroup "CUL VMS Operators" <account> /add`.
-pub const OPERATORS_GROUP: &str = "CUL VMS Operators";
+/// `net localgroup "Sentravue Operators" <account> /add`.
+pub const OPERATORS_GROUP: &str = "Sentravue Operators";
 
-/// Access control for the shared data folder, applied when CUL VMS has to
+/// Access control for the shared data folder, applied when Sentravue has to
 /// create it itself (normally the installer does): SYSTEM and
 /// Administrators full control, the account creating it and the operators
 /// group read and write, nobody else, no inherited entries. Other Windows
 /// accounts on the computer get no access, because the folder holds the
 /// recorder passwords (DPAPI machine scope) and the user database (SEC-03,
-/// audit lead culvms:programdata-acl-...).
+/// audit lead sentravue:programdata-acl-...).
 #[cfg(windows)]
 pub fn secure_shared_dir(dir: &Path) -> AppResult<()> {
     let account = current_account().ok_or_else(|| AppError::internal("the signed-in Windows account is unknown"))?;
@@ -254,7 +254,7 @@ fn icacls(dir: &Path, args: &[String]) -> AppResult<()> {
 /// folder (it is not in the operators group).
 pub fn access_denied_message(dir: &Path) -> String {
     format!(
-        "This Windows account is not allowed to use CUL VMS on this computer.\n\n\
+        "This Windows account is not allowed to use Sentravue on this computer.\n\n\
          The data folder {} is limited to the local group \"{OPERATORS_GROUP}\". \
          Ask an administrator to run:\n\n  net localgroup \"{OPERATORS_GROUP}\" {} /add\n\n\
          then sign out of Windows and back in.",
@@ -271,8 +271,9 @@ pub fn secure_shared_dir(_dir: &Path) -> AppResult<()> {
 /// Name of the note left in the old per-user folder after migration.
 pub const MIGRATED_NOTE: &str = "MOVED-TO-PROGRAMDATA.txt";
 
-/// Moves the database of version 0.1 (kept per Windows account in
-/// `%APPDATA%\io.github.adon27.culvms`) to the shared folder.
+/// Moves the database of CUL VMS 0.1 (kept per Windows account in
+/// `%APPDATA%\<CUL VMS identifier>`, see [`crate::legacy`]) to the shared
+/// folder.
 ///
 /// Runs only when the shared folder has no database yet. The copy is made
 /// with `VACUUM INTO`, which includes anything still in the old
@@ -281,7 +282,7 @@ pub const MIGRATED_NOTE: &str = "MOVED-TO-PROGRAMDATA.txt";
 /// for machine scope afterwards by [`Core::start`], which must run as the
 /// same Windows account. Returns true when a database was migrated.
 pub async fn migrate_legacy_data(legacy_dir: &Path, paths: &AppPaths) -> AppResult<bool> {
-    let legacy_db = legacy_dir.join("culvms.db");
+    let legacy_db = legacy_dir.join(crate::legacy::DB_FILE);
     if paths.db_file.exists() || !legacy_db.is_file() || legacy_dir == paths.data_dir {
         return Ok(false);
     }
@@ -319,7 +320,7 @@ pub async fn migrate_legacy_data(legacy_dir: &Path, paths: &AppPaths) -> AppResu
         }
     }
     let note = format!(
-        "CUL VMS data moved to {} on {}.\r\nThis folder is no longer used. Snapshots and exports \
+        "Sentravue data moved to {} on {}.\r\nThis folder is no longer used. Snapshots and exports \
          that were here were not moved; copy any you need, then this folder can be deleted.\r\n",
         paths.data_dir.display(),
         chrono::Local::now().format("%Y-%m-%d %H:%M"),
@@ -642,7 +643,7 @@ impl Core {
     /// closes the pool. Safe to call more than once.
     pub async fn shutdown(&self) {
         let recordings = self.recorder.list_active().len();
-        tracing::info!(recordings, streams = self.streams.session_count(), "CUL VMS shutting down");
+        tracing::info!(recordings, streams = self.streams.session_count(), "Sentravue shutting down");
         // First, so no PTZ camera is left turning once the safety timers are gone.
         self.ptz_stops.flush().await;
         self.recorder.shut_down().await;
@@ -656,7 +657,7 @@ impl Core {
             }
             self.db.close().await;
         }
-        tracing::info!("CUL VMS stopped cleanly");
+        tracing::info!("Sentravue stopped cleanly");
     }
 
     /// A shared handle to this core, for background tasks started by a
@@ -855,13 +856,13 @@ pub fn init_logging(log_dir: &Path) -> Option<tracing_appender::non_blocking::Wo
     std::fs::create_dir_all(log_dir).ok()?;
     let appender = tracing_appender::rolling::Builder::new()
         .rotation(tracing_appender::rolling::Rotation::DAILY)
-        .filename_prefix("culvms")
+        .filename_prefix("sentravue")
         .filename_suffix("log")
         .max_log_files(14)
         .build(log_dir)
         .ok()?;
     let (writer, guard) = tracing_appender::non_blocking(appender);
-    let filter = EnvFilter::try_from_env("CULVMS_LOG").unwrap_or_else(|_| EnvFilter::new("info,cul_vms_lib=info"));
+    let filter = EnvFilter::try_from_env("SENTRAVUE_LOG").unwrap_or_else(|_| EnvFilter::new("info,sentravue_lib=info"));
     let file_layer = tracing_subscriber::fmt::layer().with_writer(writer).with_ansi(false).with_target(true);
     let registry = tracing_subscriber::registry().with(filter).with(file_layer);
     #[cfg(debug_assertions)]
@@ -1071,7 +1072,7 @@ mod tests {
         #[cfg(windows)]
         {
             let _held = lock_data_dir(dir.path()).unwrap();
-            assert!(std::fs::remove_file(dir.path().join("culvms.lock")).is_err());
+            assert!(std::fs::remove_file(dir.path().join("sentravue.lock")).is_err());
         }
     }
 
@@ -1079,7 +1080,7 @@ mod tests {
     #[test]
     fn shared_dir_permissions_are_explicit_and_not_inherited() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("CUL VMS");
+        let dir = root.path().join("Sentravue");
         std::fs::create_dir(&dir).unwrap();
         secure_shared_dir(&dir).unwrap();
         let out = std::process::Command::new("icacls").arg(&dir).output().unwrap();
@@ -1104,7 +1105,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let legacy = root.path().join("legacy");
         // A 0.1 database left with uncheckpointed writes in its WAL.
-        let old = db::open(&legacy.join("culvms.db")).await.unwrap();
+        let old = db::open(&legacy.join(crate::legacy::DB_FILE)).await.unwrap();
         repo::create_device(&old, device("192.0.2.40", 554)).await.unwrap();
         std::fs::write(legacy.join("autologin.bin"), b"secret-blob").unwrap();
         std::fs::create_dir_all(legacy.join("backups")).unwrap();
@@ -1121,7 +1122,7 @@ mod tests {
         assert!(paths.backup_dir.join("b1.db").is_file());
         assert!(!paths.backup_dir.join("notes.txt").exists());
         assert!(legacy.join(MIGRATED_NOTE).is_file());
-        assert!(legacy.join("culvms.db").is_file(), "the old database is left in place");
+        assert!(legacy.join(crate::legacy::DB_FILE).is_file(), "the old database is left in place");
         assert!(!paths.db_file.with_extension("db.migrating").exists());
 
         // Never overwrites a shared database that already exists.

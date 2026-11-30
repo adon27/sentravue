@@ -1,4 +1,4 @@
-// UI end-to-end test for CUL VMS.
+// UI end-to-end test for Sentravue.
 //
 // Launches the camera simulator and the real desktop application with a
 // throw-away data folder, then drives the application window through the
@@ -8,7 +8,7 @@
 // Usage:  node scripts/e2e/ui-e2e.mjs [--keep-open] [--shots <dir>]
 //
 // Requires: `cargo build` in tests/camsim and `npx tauri build --debug
-// --no-bundle` (or a release build; set CULVMS_EXE to its path).
+// --no-bundle` (or a release build; set SENTRAVUE_EXE to its path).
 
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
@@ -20,7 +20,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const args = process.argv.slice(2);
 const keepOpen = args.includes("--keep-open");
 const shotsDir = args.includes("--shots") ? resolve(args[args.indexOf("--shots") + 1]) : join(root, "scripts", "e2e", "out");
-const exe = process.env.CULVMS_EXE ?? join(root, "src-tauri", "target", "debug", "CUL-VMS.exe");
+const exe = process.env.SENTRAVUE_EXE ?? join(root, "src-tauri", "target", "debug", "Sentravue.exe");
 const simExe = join(root, "tests", "camsim", "target", "debug", "camsim.exe");
 const DEBUG_PORT = 9333;
 const RTSP_PORT = 18554;
@@ -36,7 +36,7 @@ for (const f of [exe, simExe]) {
   }
 }
 mkdirSync(shotsDir, { recursive: true });
-const dataDir = mkdtempSync(join(tmpdir(), "culvms-e2e-"));
+const dataDir = mkdtempSync(join(tmpdir(), "sentravue-e2e-"));
 const children = [];
 const results = [];
 let failed = false;
@@ -181,10 +181,10 @@ async function step(name, fn) {
 // ---- scenario --------------------------------------------------------------------
 
 async function main() {
-  console.log(`CUL VMS UI end-to-end test\n  data: ${dataDir}\n  shots: ${shotsDir}`);
+  console.log(`Sentravue UI end-to-end test\n  data: ${dataDir}\n  shots: ${shotsDir}`);
   start(simExe, ["--channels", String(CHANNELS), "--rtsp-port", String(RTSP_PORT), "--onvif-port", String(ONVIF_PORT), "--pass", CAMERA_PASSWORD]);
   start(exe, [], {
-    CULVMS_DATA_DIR: dataDir,
+    SENTRAVUE_DATA_DIR: dataDir,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG_PORT}`,
   });
 
@@ -238,7 +238,7 @@ async function main() {
     await seeText("Read channels from device");
     await click("Read channels from device");
     await seeText(`Channels (${CHANNELS})`);
-    await seeText("CUL VMS Simulator");
+    await seeText("Sentravue Simulator");
     await screenshot("03-devices");
     // Device list with all columns (no drawer), then the Batch Import tab.
     await click("Close", "[role=dialog] button");
@@ -398,7 +398,7 @@ async function main() {
   await step("playback decodes the recording, steps frames and exports", async () => {
     await click("Playback", "nav button");
     // Recorder playback is the default source; this step plays a recording
-    // made by CUL VMS itself.
+    // made by Sentravue itself.
     await fill("Source", "local");
     await click("Search");
     await seeText("1 recording(s) on this day", 15_000);

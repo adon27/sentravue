@@ -28,8 +28,8 @@ pub async fn app_status(core: &Core) -> AppResult<AppStatus> {
     Ok(AppStatus {
         needs_setup: users::needs_setup(&core.db).await?,
         version: env!("CARGO_PKG_VERSION"),
-        product: "CUL VMS",
-        full_name: "open-source video management system",
+        product: "Sentravue",
+        full_name: "Sentravue Video Management System",
         developer: "ADON DOMINIC",
         license: "Apache-2.0",
         allow_auto_login: auto_login_allowed(core).await,

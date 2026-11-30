@@ -1,7 +1,7 @@
 [package]
-name = "cul-vms"
+name = "sentravue"
 version = "0.1.0"
-description = "CUL VMS - open-source video management system"
+description = "Sentravue - open-source video management system for Dahua and Hikvision recorders"
 authors = ["ADON DOMINIC"]
 license = "Apache-2.0"
 edition = "2021"
@@ -9,11 +9,11 @@ rust-version = "1.96"
 publish = false
 
 [lib]
-name = "cul_vms_lib"
+name = "sentravue_lib"
 crate-type = ["rlib"]
 
 [[bin]]
-name = "CUL-VMS"
+name = "Sentravue"
 path = "src/main.rs"
 
 [profile.release]
@@ -64,7 +64,7 @@ camsim = { path = "../tests/camsim" }
 tempfile = "3.27.0"
 
 # retina 0.4.22 with one addition: the RTSP `Scale` header for recorder
-# playback speed. See vendor/retina/CUL-VMS-PATCH.md. Remove this once an
+# playback speed. See vendor/retina/SENTRAVUE-PATCH.md. Remove this once an
 # upstream release offers it.
 [patch.crates-io]
 retina = { path = "vendor/retina" }

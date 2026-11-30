@@ -492,13 +492,13 @@ pub struct SessionOptions {
     receiver_reports: ReceiverReportPolicy,
     bind_addr: Option<std::net::IpAddr>,
     backchannel: bool,
-    /// CUL VMS patch: answer a `Basic` challenge (password sent base64,
+    /// Sentravue patch: answer a `Basic` challenge (password sent base64,
     /// not hashed). Off by default; set only for a device known to offer
     /// nothing else.
     allow_basic: bool,
 }
 
-/// CUL VMS patch: the client for a challenge, refusing `Basic` unless the
+/// Sentravue patch: the client for a challenge, refusing `Basic` unless the
 /// session allows it.
 fn password_client(www_authenticate: &str, allow_basic: bool) -> Result<http_auth::PasswordClient, String> {
     let c = http_auth::PasswordClient::try_from(www_authenticate).map_err(|e| e.to_string())?;
@@ -708,7 +708,7 @@ pub struct TcpTransportOptions;
 pub struct UdpTransportOptions;
 
 impl SessionOptions {
-    /// CUL VMS patch: answers a `Basic` challenge too (see [`SessionOptions`]).
+    /// Sentravue patch: answers a `Basic` challenge too (see [`SessionOptions`]).
     pub fn allow_basic_auth(mut self, allow: bool) -> Self {
         self.allow_basic = allow;
         self
@@ -851,10 +851,10 @@ impl SetupOptions {
 /// See also [`SessionOptions`] for options which must be decided earlier.
 #[derive(Default)]
 pub struct PlayOptions {
-    /// CUL VMS patch: value of the RTSP `Scale` header (playback speed;
+    /// Sentravue patch: value of the RTSP `Scale` header (playback speed;
     /// 2.0 is double speed). Not sent when `None`.
     scale: Option<f32>,
-    /// CUL VMS patch: send `Rate-Control: no` (Dahua): every frame, as fast
+    /// Sentravue patch: send `Rate-Control: no` (Dahua): every frame, as fast
     /// as the connection allows, for downloads. Others ignore it.
     no_rate_control: bool,
     initial_timestamp: InitialTimestampPolicy,
@@ -864,10 +864,10 @@ pub struct PlayOptions {
 }
 
 impl PlayOptions {
-    /// CUL VMS patch: requests playback at `scale` times normal speed with
+    /// Sentravue patch: requests playback at `scale` times normal speed with
     /// the RTSP `Scale` header. Servers may ignore it or answer with the
     /// scale they actually use.
-    /// CUL VMS patch: asks the server to send without real-time pacing
+    /// Sentravue patch: asks the server to send without real-time pacing
     /// (`Rate-Control: no`), keeping every frame. For downloads.
     pub fn no_rate_control(self) -> Self {
         Self {
@@ -2147,7 +2147,7 @@ impl Session<Described> {
             ),
         ]
         .into();
-        // CUL VMS patch: playback speed.
+        // Sentravue patch: playback speed.
         if let Some(scale) = policy.scale {
             headers.insert(
                 msg::HeaderName::SCALE,

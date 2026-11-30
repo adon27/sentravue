@@ -1,4 +1,4 @@
-"""Generates the CUL VMS application icon source (assets/icon-source.png).
+"""Generates the Sentravue application icon source (assets/icon-source.png).
 
 Pure standard library so that it runs without extra packages. The result is
 fed to `npx tauri icon` to produce every required size.

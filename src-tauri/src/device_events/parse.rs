@@ -320,7 +320,7 @@ pub fn hikvision(body: &str) -> Option<RawAlarm> {
     })
 }
 
-/// How an alarm is recorded in CUL VMS.
+/// How an alarm is recorded in Sentravue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Class {
     pub kind: &'static str,
@@ -336,7 +336,7 @@ const fn class(kind: &'static str, severity: &'static str, label: &'static str, 
     Class { kind, severity, label, per_channel }
 }
 
-/// Maps a vendor code to a CUL VMS event class. `None` for codes that are
+/// Maps a vendor code to a Sentravue event class. `None` for codes that are
 /// not alarms (Dahua's `[All]` also reports file writes, time changes and
 /// similar housekeeping), which are dropped.
 pub fn classify(vendor: &str, code: &str) -> Option<Class> {

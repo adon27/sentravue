@@ -1,4 +1,4 @@
-# Building CUL VMS
+# Building Sentravue
 
 Target: Windows 10/11 x64. The application is not built for other systems.
 
@@ -33,9 +33,9 @@ npm run tauri build
 
 Outputs:
 
-- `src-tauri/target/release/CUL-VMS.exe` — the application.
-- `src-tauri/target/release/bundle/nsis/CUL VMS_<version>_x64-setup.exe` —
-  the installer (rename to `CUL-VMS-Setup.exe` for distribution).
+- `src-tauri/target/release/Sentravue.exe` — the application.
+- `src-tauri/target/release/bundle/nsis/Sentravue_<version>_x64-setup.exe` —
+  the installer (rename to `Sentravue-Setup.exe` for distribution).
 
 The first build downloads NSIS (the installer builder) through the Tauri
 CLI. The installed application needs neither Rust nor Node.js.
@@ -73,8 +73,8 @@ python scripts/licenses.py     # THIRD_PARTY_LICENSES.md and SBOM.md
 
 | Item | Location |
 |---|---|
-| Database, backups, logs (shared by all Windows accounts) | `%ProgramData%\CUL VMS\` |
-| Automatic sign-in secret (per Windows account) | `%LOCALAPPDATA%\io.github.adon27.culvms\` |
-| Version 0.1 data (moved automatically on first start) | `%APPDATA%\io.github.adon27.culvms\` |
-| Override (portable use, tests) | environment variable `CULVMS_DATA_DIR` |
-| Log level | environment variable `CULVMS_LOG` (e.g. `debug`) |
+| Database, backups, logs (shared by all Windows accounts) | `%ProgramData%\Sentravue\` |
+| Automatic sign-in secret (per Windows account) | `%LOCALAPPDATA%\io.github.adon27.sentravue\` |
+| Data of CUL VMS, the former name (taken over automatically) | `%ProgramData%\CUL VMS\`, see `src-tauri/src/legacy.rs` |
+| Override (portable use, tests) | environment variable `SENTRAVUE_DATA_DIR` |
+| Log level | environment variable `SENTRAVUE_LOG` (e.g. `debug`) |
