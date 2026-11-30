@@ -6,6 +6,12 @@ behaviour and data formats between releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- Playback: on 1366×768 screens the Exports and Full screen buttons were
+  pushed off the right edge. The header now shortens the result count and
+  shows Exports as an icon when space is short.
+
 ### Changed
 
 - The project is renamed from **CUL VMS** to **Sentravue** and published as

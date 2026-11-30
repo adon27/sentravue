@@ -1168,9 +1168,14 @@ export function PlaybackPage() {
             Exit full screen (Esc)
           </button>
         )}
-        <div className={cx("flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3", fullscreen && "hidden")}>
+        {/* @container: on a narrow pane (1366 px screens with the camera list
+            open) the count shortens and Exports shows its icon only, so the
+            controls on the right always stay inside the window. */}
+        <div className={cx("@container flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3", fullscreen && "hidden")}>
           {/* One line: the camera chips beside it scroll instead (it wrapped and was cut off). */}
-          <span className="tabular shrink-0 whitespace-nowrap text-xs text-muted">{countText}</span>
+          <span className="tabular min-w-0 truncate text-xs text-muted" title={countText}>
+            {countText}
+          </span>
           {tabs.length > 1 && (
             <div role="tablist" aria-label="Camera to play" className="ml-2 flex min-w-0 gap-1 overflow-x-auto">
               {tabs.map((g) => (
@@ -1209,7 +1214,7 @@ export function PlaybackPage() {
             </Badge>
           )}
           {shownSource === "nvr" ? (
-            <div role="group" aria-label="Playback windows" className="ml-auto flex items-center gap-0.5 rounded-lg border border-line p-0.5">
+            <div role="group" aria-label="Playback windows" className="ml-auto flex shrink-0 items-center gap-0.5 rounded-lg border border-line p-0.5">
               {([1, 4, 9, 16] as const).map((n) => (
                 <button
                   key={n}
@@ -1236,14 +1241,21 @@ export function PlaybackPage() {
               ))}
             </div>
           ) : (
-            <span className="ml-auto text-[11px] text-faint">This computer · one camera at a time</span>
+            <span className="ml-auto min-w-0 truncate text-[11px] text-faint @max-[40rem]:hidden">This computer · one camera at a time</span>
           )}
           {can("export.video") && (
-            <Button size="sm" variant="tonal" icon={<Download size={13} />} onClick={() => setExportsOpen(true)}>
-              Exports{activeExports > 0 ? ` (${activeExports})` : ""}
+            <Button
+              size="sm"
+              variant="tonal"
+              icon={<Download size={13} />}
+              className={cx("shrink-0", shownSource !== "nvr" && "@max-[40rem]:ml-auto")}
+              title={`Exports${activeExports > 0 ? ` (${activeExports})` : ""}`}
+              onClick={() => setExportsOpen(true)}
+            >
+              <span className="@max-[40rem]:sr-only">Exports{activeExports > 0 ? ` (${activeExports})` : ""}</span>
             </Button>
           )}
-          <IconButton label="Full screen (F)" onClick={() => void setFull(true)}>
+          <IconButton label="Full screen (F)" className="shrink-0" onClick={() => void setFull(true)}>
             <Expand size={15} />
           </IconButton>
         </div>

@@ -420,6 +420,20 @@ async function main() {
     // Recorder playback is the default source; this step plays a recording
     // made by Sentravue itself.
     await fill("Source", "local");
+    // Nothing is chosen for the operator: open the recorder (the camera list
+    // starts collapsed) and tick the camera recorded in the step before.
+    await waitFor("recorder in the camera list", `document.querySelector('[role=treeitem] button[aria-label^="Expand "], [role=treeitem] button[aria-label^="Collapse "]') !== null`);
+    await evaluate(`[...document.querySelectorAll('[role=treeitem] button[aria-label^="Expand "]')].forEach((b) => b.click()); true`);
+    await waitFor(
+      "Channel 01 ticked",
+      `(() => {
+        const row = [...document.querySelectorAll("label")].find((l) => l.textContent.trim().startsWith("Channel 01"));
+        const box = row?.querySelector("input[type=checkbox]");
+        if (!box) return false;
+        if (!box.checked) box.click();
+        return box.checked;
+      })()`,
+    );
     await click("Search");
     await seeText("1 recording(s) on this day", 15_000);
     await click("Play (Space)");
@@ -448,18 +462,23 @@ async function main() {
     const before = await evaluate(`document.querySelector("video").currentTime`);
     await click("Next frame (.)");
     await waitFor("one frame forward", `document.querySelector("video").currentTime > ${before}`);
-    await click("Export file");
+    await click("Export clip");
     await seeText("Exported to", 15_000);
   });
 
   // ---- QA: window sizes, reduced motion, keyboard ------------------------------
 
-  // Controls cut off by the window edge (content inside its own scrolling
-  // area, such as a wide table, does not count).
+  // Controls cut off by the window edge. Content the user can scroll to does
+  // not count: past the right edge inside an area that scrolls sideways (a
+  // wide table), or below the bottom edge inside one that scrolls down (Home).
   const CUT_OFF = `(() => {
-    const scrollable = (el) => { for (let p = el.parentElement; p; p = p.parentElement) { const s = getComputedStyle(p); if (/(auto|scroll)/.test(s.overflowX)) return true; } return false; };
+    const scrolls = (el, axis) => { for (let p = el.parentElement; p; p = p.parentElement) { if (/(auto|scroll)/.test(getComputedStyle(p)[axis])) return true; } return false; };
     return [...document.querySelectorAll("button, input, select, h1, h2, [role=tab]")]
-      .filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (r.right > innerWidth + 1 || r.bottom > innerHeight + 1) && !scrollable(e); })
+      .filter((e) => {
+        const r = e.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return false;
+        return (r.right > innerWidth + 1 && !scrolls(e, "overflowX")) || (r.bottom > innerHeight + 1 && !scrolls(e, "overflowY"));
+      })
       .map((e) => (e.getAttribute("aria-label") || e.textContent || e.tagName).trim().slice(0, 40));
   })()`;
 
@@ -481,9 +500,10 @@ async function main() {
         for (const [label, id] of pages) {
           await click(label, "nav[aria-label=Main] button");
           await sleep(900);
+          // Taken first, so a failure leaves the picture of what was cut off.
+          await screenshot(`20-${tag}-${id}`);
           const cut = await evaluate(CUT_OFF);
           if (cut.length > 0) throw new Error(`${label} at ${tag}: cut off: ${cut.slice(0, 5).join(" | ")}`);
-          await screenshot(`20-${tag}-${id}`);
         }
       }
     } finally {
