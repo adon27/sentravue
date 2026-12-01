@@ -3,13 +3,18 @@ name: Website
 # Publishes site/ to GitHub Pages. The version shown on the page is the
 # latest published release, filled in here, so the page follows releases
 # without editing the HTML.
+#
+# Runs only on main: the github-pages environment accepts deployments from
+# the default branch, so a release-triggered run (which runs on the tag)
+# would be refused. The daily run picks up a newly published release; run
+# the workflow by hand to show it at once.
 
 on:
   push:
     branches: [main]
     paths: ["site/**", ".github/workflows/pages.yml"]
-  release:
-    types: [published]
+  schedule:
+    - cron: "17 3 * * *"
   workflow_dispatch:
 
 permissions:

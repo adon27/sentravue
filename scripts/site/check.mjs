@@ -102,6 +102,72 @@ async function checkWidth(browser, base, size) {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   if (overflow > 0) fail(`${tag}: page scrolls sideways by ${overflow}px`);
 
+  // The page clips sideways overflow, which would hide it from scrollWidth:
+  // also measure elements, skipping those inside a deliberate overflow box.
+  const wide = await page.evaluate(() => {
+    const W = document.documentElement.clientWidth;
+    const clipped = (el) => {
+      for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+        const o = getComputedStyle(p).overflowX;
+        if (o === "hidden" || o === "clip" || o === "auto" || o === "scroll") return true;
+      }
+      return false;
+    };
+    return [...document.body.querySelectorAll("*")]
+      .filter((e) => e.getBoundingClientRect().right > W + 0.5 && !clipped(e))
+      .slice(0, 5)
+      .map((e) => `${e.tagName.toLowerCase()}.${e.className}`);
+  });
+  for (const w of wide) fail(`${tag}: ${w} sticks out past the right edge`);
+
+  // Small text must reach 4.5:1 against the background it sits on.
+  const lowContrast = await page.evaluate(() => {
+    const rgb = (c) => (c.match(/[\d.]+/g) || []).map(Number);
+    const lum = ([r, g, b]) => {
+      const f = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+    };
+    const ratio = (a, b) => {
+      const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+      return (x + 0.05) / (y + 0.05);
+    };
+    const bg = (el) => {
+      for (let p = el; p; p = p.parentElement) {
+        const c = rgb(getComputedStyle(p).backgroundColor);
+        if (c.length === 3 || (c.length === 4 && c[3] === 1)) return c.slice(0, 3);
+      }
+      return [4, 6, 12];
+    };
+    const bad = [];
+    for (const el of document.body.querySelectorAll("*")) {
+      if (el.closest("[aria-hidden='true'], .tiles, .focus-line")) continue;
+      const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+      if (!own) continue;
+      const cs = getComputedStyle(el);
+      if (parseFloat(cs.fontSize) >= 24 || cs.visibility === "hidden" || el.getClientRects().length === 0) continue;
+      const r = ratio(rgb(cs.color).slice(0, 3), bg(el));
+      if (r < 4.5) bad.push(`${el.tagName.toLowerCase()}.${el.className} "${el.textContent.trim().slice(0, 30)}" ${r.toFixed(2)}:1`);
+    }
+    return bad.slice(0, 10);
+  });
+  for (const b of lowContrast) fail(`${tag}: low contrast: ${b}`);
+
+  // The focus ring must show on the blue download band (3:1).
+  await page.keyboard.press("Tab");
+  await page.focus("#download .btn");
+  const ring = await page.$eval("#download .btn", (el) => {
+    const rgb = (c) => (c.match(/[\d.]+/g) || []).map(Number);
+    const lum = ([r, g, b]) => {
+      const f = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+    };
+    const a = lum(rgb(getComputedStyle(el).outlineColor));
+    const b = lum(rgb(getComputedStyle(el.closest("#download")).backgroundColor));
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  });
+  if (ring < 3) fail(`${tag}: focus ring on the download band is only ${ring.toFixed(2)}:1`);
+  await page.evaluate(() => document.activeElement?.blur());
+
   for (const check of extraChecks) await check(page, size, tag);
 
   mkdirSync(out, { recursive: true });

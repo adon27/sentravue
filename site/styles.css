@@ -34,7 +34,7 @@
   --fg: #f2f5ff;
   --fg-2: #aeb9d2;
   --fg-3: #8d99b6;
-  --fg-4: #5e6b88;
+  --fg-4: #7c89a8;
   --line: #16213a;
   --line-2: #1a2742;
   --amber: #f2b84b;
@@ -699,13 +699,16 @@ p {
   line-height: 0.92;
   color: #fff;
 }
+.download :focus-visible {
+  outline-color: #ffffff;
+}
 .download .cta {
   margin-top: 40px;
   gap: 16px;
 }
 .download .cta .mono {
   font-size: 13px;
-  color: #e3eaff;
+  color: #ffffff;
 }
 .steps {
   flex: 1 1 360px;
@@ -717,7 +720,7 @@ p {
 .steps li {
   padding: 18px 0;
   border-top: 1px solid rgba(255, 255, 255, 0.35);
-  color: #e3eaff;
+  color: #ffffff;
 }
 .steps li:last-of-type {
   border-bottom: 1px solid rgba(255, 255, 255, 0.35);
@@ -730,7 +733,7 @@ p {
 .download .note {
   margin-top: 14px;
   font-size: 14px;
-  color: #e3eaff;
+  color: #ffffff;
   max-width: 48ch;
 }
 
@@ -1008,6 +1011,9 @@ p {
     display: block;
     padding: 14px 0;
     font-size: 17px;
+  }
+  .drift {
+    animation: none !important;
   }
   .kv > div {
     grid-template-columns: minmax(0, 1fr);
