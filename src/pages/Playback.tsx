@@ -29,6 +29,7 @@ import {
   recordTypeLabel,
   recordTypesFor,
   ticks,
+  tickTarget,
   timeOnDay,
   toLocalInput,
   validRange,
@@ -132,6 +133,17 @@ function Timeline({
 }) {
   const [goTo, setGoTo] = useState("");
   const bar = useRef<HTMLDivElement>(null);
+  // Width of the bar, so the time labels below it never run into each other
+  // (9 fixed labels overlapped on 1366 px screens).
+  const [barWidth, setBarWidth] = useState(0);
+  useEffect(() => {
+    const el = bar.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setBarWidth(el.clientWidth));
+    ro.observe(el);
+    setBarWidth(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
   const [hover, setHover] = useState<number | null>(null);
   const drag = useRef<{ x: number; t: number; moved: boolean } | null>(null);
   /** Right-button drag pans the zoomed timeline. */
@@ -172,7 +184,7 @@ function Timeline({
     return view.from + Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * len;
   };
   const pct = (t: number) => `${((t - view.from) / len) * 100}%`;
-  const marks = ticks(view, 9);
+  const marks = ticks(view, tickTarget(barWidth));
   const multiDay = range.to - range.from > 86_400_000;
   const zoomTo = (span: number | null) => {
     const center = playhead !== null && playhead >= range.from && playhead < range.to ? playhead : (view.from + view.to) / 2;

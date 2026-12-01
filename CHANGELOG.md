@@ -11,6 +11,9 @@ behaviour and data formats between releases.
 - Playback: on 1366×768 screens the Exports and Full screen buttons were
   pushed off the right edge. The header now shortens the result count and
   shows Exports as an icon when space is short.
+- Playback: the hour labels under the timeline overlapped on narrow screens
+  ("00:0003:00"). The number of labels now follows the timeline's width, at
+  least 72 px apart.
 
 ### Changed
 

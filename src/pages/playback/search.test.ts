@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { periodLabel, rangeFromText, recorderKindType, recorderKindWanted, recordTypesFor, timeOnDay } from "./search";
+import { MIN_TICK_SPACING, periodLabel, rangeFromText, recorderKindType, recorderKindWanted, recordTypesFor, tickTarget, ticks, timeOnDay } from "./search";
 
 describe("search helpers", () => {
   it("B1: builds the search range from the Start and End fields", () => {
@@ -36,5 +36,30 @@ describe("search helpers", () => {
     expect(timeOnDay(day, "23:05:09")).toBe(new Date(2026, 10, 17, 23, 5, 9).getTime());
     expect(Number.isNaN(timeOnDay(day, "25:00"))).toBe(true);
     expect(Number.isNaN(timeOnDay(day, "noon"))).toBe(true);
+  });
+});
+
+describe("timeline labels", () => {
+  const day = { from: new Date(2026, 10, 30).getTime(), to: new Date(2026, 11, 1).getTime() };
+
+  it("keeps 9 labels while the width is unknown", () => {
+    expect(tickTarget(0)).toBe(9);
+    expect(tickTarget(Number.NaN)).toBe(9);
+  });
+
+  it("chooses the label count from the width, between 2 and 12", () => {
+    expect(tickTarget(100)).toBe(2);
+    expect(tickTarget(500)).toBe(6);
+    expect(tickTarget(5000)).toBe(12);
+  });
+
+  it("never puts two labels closer than the minimum gap (1366 px screen: 500 px bar)", () => {
+    for (const width of [300, 500, 700, 1000, 1600, 3000]) {
+      const marks = ticks(day, tickTarget(width));
+      const gap = (width * (marks[1] - marks[0])) / (day.to - day.from);
+      expect(gap, `width ${width}`).toBeGreaterThanOrEqual(MIN_TICK_SPACING);
+    }
+    // The 500 px bar of a 1366x768 screen: every 6 hours, not every 3.
+    expect(ticks(day, tickTarget(500)).map((t) => new Date(t).getHours())).toEqual([0, 6, 12, 18, 0]);
   });
 });

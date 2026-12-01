@@ -129,6 +129,19 @@ export function groupByCamera(recordings: Recording[], type: string, names: Map<
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 }
 
+/** Narrowest gap between two time labels on the timeline, in pixels. */
+export const MIN_TICK_SPACING = 72;
+
+/**
+ * How many time labels a timeline `width` pixels wide has room for: one per
+ * {@link MIN_TICK_SPACING}, between 2 and 12. While the width is not known
+ * yet (0), 9, as before.
+ */
+export function tickTarget(width: number): number {
+  if (!(width > 0)) return 9;
+  return Math.min(12, Math.max(2, Math.floor(width / MIN_TICK_SPACING)));
+}
+
 /** Evenly spaced tick times for a timeline over `r`, about `target` of them. */
 export function ticks(r: Range, target = 12): number[] {
   const steps = [60_000, 300_000, 600_000, 1_800_000, 3_600_000, 7_200_000, 10_800_000, 21_600_000, 43_200_000, 86_400_000];
