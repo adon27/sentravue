@@ -14,6 +14,10 @@ behaviour and data formats between releases.
 - Playback: the hour labels under the timeline overlapped on narrow screens
   ("00:0003:00"). The number of labels now follows the timeline's width, at
   least 72 px apart.
+- Live View and Playback on 21:9 and 32:9 ultrawide screens: "Stretch to
+  fill" pulled camera pictures far out of shape in wide tiles. Stretching now
+  stops at 16:9 (or the camera's own shape, if wider); beyond that the picture
+  is centred with dark bands. 16:9 screens and TVs are unchanged.
 
 ### Changed
 

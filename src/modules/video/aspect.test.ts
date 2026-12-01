@@ -1,5 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { ASPECT_LABELS, canvasFit, DEFAULT_ASPECT, fitBox, isAspectMode, pictureShapeFor } from "./aspect";
+import { ASPECT_LABELS, canvasFit, DEFAULT_ASPECT, fitBox, isAspectMode, MAX_STRETCH_RATIO, pictureShapeFor, stretchCap } from "./aspect";
+
+describe("stretch on very wide tiles (ultrawide screens)", () => {
+  it("fills the tile as before up to 16:9, the shape of a normal screen or TV", () => {
+    expect(stretchCap(640, 360, 704, 576)).toBeNull(); // 16:9 tile, squeezed 16:9 sub stream
+    expect(stretchCap(640, 480, 1920, 1080)).toBeNull(); // 4:3 tile
+    expect(stretchCap(500, 700, 1280, 720)).toBeNull(); // tall tile: unchanged
+    expect(stretchCap(1500, 1300, 320, 240)).toBeNull(); // 2x2 grid beside the camera list
+  });
+  it("stops at 16:9 on a wider tile, so a 4:3 camera is not pulled out of shape", () => {
+    // 4x4 grid on a 5120x1440 (32:9) screen: about 1180 x 345 per tile.
+    expect(stretchCap(1180, 345, 320, 240)).toBe(MAX_STRETCH_RATIO);
+    const box = fitBox(1180, 345, stretchCap(1180, 345, 320, 240)!);
+    expect(box.height).toBe(345);
+    expect(box.width).toBeCloseTo(613.3, 1);
+    expect(box.left).toBeCloseTo(283.3, 1);
+  });
+  it("lets a panoramic camera keep its own wider shape", () => {
+    expect(stretchCap(1180, 345, 3840, 1080)).toBeNull(); // 32:9 camera in a 3.4:1 tile: fills
+    expect(stretchCap(3000, 500, 3840, 1080)).toBeCloseTo(3840 / 1080); // 6:1 tile: capped at the camera's 32:9
+  });
+  it("uses 16:9 while the picture size is not known yet", () => {
+    expect(stretchCap(1180, 345, 0, 0)).toBe(MAX_STRETCH_RATIO);
+    expect(stretchCap(0, 345, 320, 240)).toBeNull();
+  });
+});
 
 describe("window scale", () => {
   it("fits a 4:3 box in a wide tile, centred", () => {

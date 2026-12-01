@@ -39,7 +39,9 @@ export const RecorderPlayer = forwardRef<
   /** Holds the picture; scaled and moved by the digital zoom. */
   const layer = useRef<HTMLDivElement>(null);
   const zoom = useDigitalZoom();
-  useAspect(host, layer, aspect);
+  /** Decoded picture size: caps stretching on very wide tiles (ultrawide screens). */
+  const [picture, setPicture] = useState({ width: 0, height: 0 });
+  useAspect(host, layer, aspect, picture);
   const stream = useRef<number | null>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const generation = useRef(0);
@@ -119,6 +121,7 @@ export const RecorderPlayer = forwardRef<
           stepped.current = null;
         } else if (m.type === "info") {
           setInfo(`${m.codec} ${m.width}×${m.height}`);
+          setPicture((p) => (p.width === m.width && p.height === m.height ? p : { width: m.width, height: m.height }));
         } else if (m.type === "closed") {
           // Paused: the recorder may end the period; the frozen picture stays.
           if (stateRef.current === "paused") return;

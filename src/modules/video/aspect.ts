@@ -7,6 +7,8 @@
 // does: no black bands, and nothing (such as the time burned into the
 // picture) is cut off. Sub streams of 16:9 cameras (704x576, 352x288) are
 // squeezed pictures, so stretching them to a 16:9 tile shows their real shape.
+// Stretching stops at 16:9 (or the picture's own shape, if wider): on
+// ultrawide screens a tile can be 3:1 or more, see stretchCap.
 
 import { useEffect, type RefObject } from "react";
 
@@ -50,14 +52,43 @@ export function fitBox(w: number, h: number, ratio: number): { left: number; top
   return { left: (w - width) / 2, top: (h - height) / 2, width, height };
 }
 
-/** Applies `mode` to every canvas in `layer`, inside `host`, and keeps it applied on resize. */
-export function useAspect(host: RefObject<HTMLElement | null>, layer: RefObject<HTMLElement | null>, mode: AspectMode) {
+/** No camera picture is stretched wider than this (unless it is wider itself). */
+export const MAX_STRETCH_RATIO = 16 / 9;
+
+/**
+ * "Stretch to fill" on a tile much wider than any camera (a 4x4 grid on a
+ * 21:9 or 32:9 ultrawide is about 3.4:1) would pull pictures far out of
+ * shape. Up to 16:9, or the picture's own shape if it is wider (a panoramic
+ * camera), the picture still fills the tile as before; past that it fills
+ * the widest allowed box, centred, with dark bands at the sides. Returns
+ * that box's ratio, or null when the tile is filled as before. Exported for
+ * tests.
+ */
+export function stretchCap(tileW: number, tileH: number, picW: number, picH: number): number | null {
+  if (tileW <= 0 || tileH <= 0) return null;
+  const own = picW > 0 && picH > 0 ? picW / picH : 0;
+  const cap = Math.max(MAX_STRETCH_RATIO, own);
+  return tileW / tileH > cap ? cap : null;
+}
+
+/**
+ * Applies `mode` to every canvas in `layer`, inside `host`, and keeps it
+ * applied on resize. `picture` is the decoded size (0 x 0 until known),
+ * used to cap stretching on very wide tiles.
+ */
+export function useAspect(
+  host: RefObject<HTMLElement | null>,
+  layer: RefObject<HTMLElement | null>,
+  mode: AspectMode,
+  picture: { width: number; height: number } = { width: 0, height: 0 },
+) {
+  const { width: picW, height: picH } = picture;
   useEffect(() => {
     const apply = () => {
       const h = host.current;
       const l = layer.current;
       if (!h || !l) return;
-      const ratio = RATIO[mode];
+      const ratio = RATIO[mode] ?? (mode === "stretch" ? stretchCap(h.clientWidth, h.clientHeight, picW, picH) : null);
       l.querySelectorAll("canvas").forEach((c) => {
         if (ratio) {
           const b = fitBox(h.clientWidth, h.clientHeight, ratio);
@@ -79,5 +110,5 @@ export function useAspect(host: RefObject<HTMLElement | null>, layer: RefObject<
       ro?.disconnect();
       mo?.disconnect();
     };
-  }, [host, layer, mode]);
+  }, [host, layer, mode, picW, picH]);
 }

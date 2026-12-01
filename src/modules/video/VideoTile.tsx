@@ -61,12 +61,13 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
   /** Holds the picture; scaled and moved by the digital zoom. */
   const layer = useRef<HTMLDivElement>(null);
   const zoom = useDigitalZoom();
-  // Window scale: applied to the picture showing and to every new one.
-  useAspect(host, layer, aspect);
   const streamId = useRef<number | null>(null);
   const [state, setState] = useState("connecting");
   const [message, setMessage] = useState("");
   const [info, setInfo] = useState({ codec: "", width: 0, height: 0, hardware: "" });
+  // Window scale: applied to the picture showing and to every new one; the
+  // picture's size caps stretching on very wide tiles (ultrawide screens).
+  useAspect(host, layer, aspect, info);
   const [fps, setFps] = useState(0);
   /** Pictures skipped as late in the last stats period (shown only when not 0). */
   const [late, setLate] = useState(0);
