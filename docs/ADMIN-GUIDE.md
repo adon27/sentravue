@@ -157,6 +157,31 @@ Settings → General. Notable items:
 - **Recording file length** — 30 to 600 seconds (default 120). Applies to
   the next file each recorder starts.
 
+### Large TVs, video walls and ultrawide screens
+
+A screen's size in inches does not matter to Sentravue; its resolution and
+Windows display scaling do. A 32", 55" or 72" TV is 1920×1080 (Full HD),
+3840×2160 (4K) or 7680×4320 (8K).
+
+Settings → Display → **Interface size** is "Automatic" by default and
+enlarges the interface to suit the screen, even when Windows scaling is left
+at 100%:
+
+| Screen at 100% Windows scaling | Automatic size | Looks like |
+|---|---|---|
+| 1920×1080 (Full HD TV) | 115% | 1670×940 |
+| 2560×1440 | 150% | 1710×960 |
+| 3840×2160 (4K TV) | 200% | 1920×1080 |
+| 5120×2880 (5K) | 250% | 2050×1150 |
+| 7680×4320 (8K TV) | 400% | 1920×1080 |
+| 2560×1080, 3440×1440, 5120×1440 (ultrawide) | sized by height | 940 to 960 px tall |
+
+For a wall-mounted TV watched from a few metres away, choose a larger size
+by hand (up to 400%) until the camera names are easy to read from the desk,
+or raise Windows scaling instead. Live View video always fills its tiles.
+On ultrawide screens, "Stretch to fill" stops at 16:9, so pictures keep
+their shape with dark bands at the sides.
+
 ## Storage and recording
 
 Local recording needs at least one storage location: **Storage → Add

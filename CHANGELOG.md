@@ -18,6 +18,11 @@ behaviour and data formats between releases.
   fill" pulled camera pictures far out of shape in wide tiles. Stretching now
   stops at 16:9 (or the camera's own shape, if wider); beyond that the picture
   is centred with dark bands. 16:9 screens and TVs are unchanged.
+- Interface size "Automatic": ultrawide screens were enlarged as if they
+  were 4K TVs (a 3440×1440 screen got 200% and only 720 px of height). The
+  size now follows the screen's 16:9-equivalent width, and 8K and 5K screens
+  left at 100% Windows scaling get 400% and 250%. New manual sizes: 250%,
+  300% and 400%, for TVs watched from across a room.
 
 ### Changed
 

@@ -493,7 +493,7 @@ async function main() {
     ];
     try {
       // CSS pixels, i.e. after Windows display scaling. Screen size in inches
-      // does not matter: a 32" or 55" TV is 1920x1080 or 3840x2160.
+      // does not matter: a 32", 55" or 72" TV is 1920x1080, 3840x2160 or 7680x4320.
       for (const [w, h, tag] of [
         [1366, 768, "1366x768"], // small laptop
         [1920, 1080, "1920x1080"], // Full HD TV or monitor; 4K TV at 200 %
@@ -502,6 +502,7 @@ async function main() {
         [3440, 1440, "3440x1440"], // 34" 21:9 ultrawide
         [5120, 1440, "5120x1440"], // 49" 32:9 super-ultrawide
         [3840, 2160, "3840x2160"], // 4K TV or monitor at 100 %
+        [7680, 4320, "7680x4320"], // 8K TV at 100 %
       ]) {
         await send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });
         for (const [label, id] of pages) {
