@@ -1,6 +1,6 @@
 //! Start-up check: can this computer decode H.265 (HEVC)?
 //!
-//! Every camera tested on site sends H.265 only, sub streams included.
+//! Many cameras send H.265 only, sub streams included.
 //! Sentravue decodes in WebView2, which decodes H.265 only with the graphics
 //! hardware's decoder (there is no software H.265 decoder in WebView2). A
 //! computer without one shows "cannot decode" on every tile, so this check

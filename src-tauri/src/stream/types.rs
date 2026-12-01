@@ -153,10 +153,10 @@ pub struct StreamSource {
     pub dvrip: Option<super::dvrip::DvripTarget>,
     /// Recorder playback of a Dahua-driver device: the same range over the
     /// private protocol, used when RTSP refuses it (some recorders serve
-    /// only part of their channels over RTSP; .52 on site).
+    /// only part of their channels over RTSP).
     pub dvrip_playback: Option<super::dvrip::PlaybackSource>,
     /// Answer an RTSP `Basic` challenge. Only for a device seen offering
-    /// nothing but Basic login (very old Dahua firmware, .63 on site);
+    /// nothing but Basic login (very old Dahua firmware);
     /// every other device gets Digest only.
     pub basic_auth: bool,
 }

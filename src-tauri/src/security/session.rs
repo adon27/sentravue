@@ -211,7 +211,7 @@ impl SessionManager {
         if s.locked {
             return Err(AppError::Locked("the session is locked".into()));
         }
-        // SEC-06: the forced password change is enforced here, not only in
+        // The forced password change is enforced here, not only in
         // the window: every command waits until it is done.
         if s.must_change_password && !password_change {
             return Err(AppError::PasswordChangeRequired);
@@ -284,7 +284,7 @@ impl SessionManager {
     /// Whether a token still belongs to a session that may watch video:
     /// it exists and is not locked (including by idle time). Does not count
     /// as activity. Used by the media plane to end streams of sessions
-    /// that ended, locked or were revoked (BE-02 / SEC-04).
+    /// that ended, locked or were revoked.
     pub fn may_stream(&self, token: &str) -> bool {
         let idle = self.idle_lock();
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());

@@ -728,7 +728,7 @@ interface ModalProps {
   footer?: ReactNode;
   width?: number;
   icon?: ReactNode;
-  /** False: no Close button, and Escape does nothing (FE-09). Clicking outside never closes. */
+  /** False: no Close button, and Escape does nothing. Clicking outside never closes. */
   dismissible?: boolean;
 }
 
@@ -919,7 +919,7 @@ export function ContextMenu({ x, y, items, onClose, label = "Actions" }: { x: nu
       role="menu"
       aria-label={label}
       style={{ left, top, boxShadow: "var(--shadow)" }}
-      // Above toasts (z-[70]): a toast must not cover the menu just opened (D-14).
+      // Above toasts (z-[70]): a toast must not cover the menu just opened.
       className="rise fixed z-[75] min-w-56 rounded-xl border border-line-strong bg-c-high p-1.5"
       onMouseDown={(e) => e.stopPropagation()}
     >

@@ -71,7 +71,7 @@ describe("render worker", () => {
     fs.forEach((f) => expect(f.close.mock.calls.length).toBeLessThanOrEqual(1));
   });
 
-  it("reports how far from their timestamps pictures were drawn (R-04)", async () => {
+  it("reports how far from their timestamps pictures were drawn", async () => {
     const p = await player();
     for (let i = 0; i < 5; i++) (p as unknown as Internals).render(frame(i * 40));
     for (clock = 0; clock <= 400; clock += 1000 / 60) p.tick(clock);
@@ -117,10 +117,10 @@ describe("render worker", () => {
   });
 });
 
-// D-21: a hardware decoder has only a few output pictures. Pictures kept
+// A hardware decoder has only a few output pictures. Pictures kept
 // while paused must be copied out and the decoder's own released at once,
 // or the decoder stops and Next frame runs out after ~10 pictures.
-describe("paused pictures (D-21)", () => {
+describe("paused pictures", () => {
   const bitmaps: Array<{ ts: number; close: ReturnType<typeof vi.fn> }> = [];
   beforeEach(() => {
     bitmaps.length = 0;

@@ -35,7 +35,7 @@ tests/camsim/target/
 scripts/e2e/out/
 release/
 
-# Site study material: device exports hold encrypted recorder credentials
+# Local device exports (they hold encrypted recorder credentials)
 AD-ASSETS/
 
 # Per-session cargo build folders

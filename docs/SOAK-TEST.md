@@ -9,7 +9,7 @@ workstation with real cameras can.
 
 ## What is needed
 
-- The workstation that will run Sentravue (or one like it), on the campus
+- The workstation that will run Sentravue (or one like it), on the camera
   network, with the installed release build.
 - Real recorders: at least 16 cameras, mixing Dahua and Hikvision.
 - Node.js on the workstation, only for the monitor script (it reads

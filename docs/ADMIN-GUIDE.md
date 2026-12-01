@@ -1,6 +1,6 @@
 # Administrator guide
 
-Applies to Sentravue 0.1.0 (development preview). Features marked "not
+Applies to Sentravue 0.1.x (development preview). Features marked "not
 implemented" in the README are not covered.
 
 ## Installation

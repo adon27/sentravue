@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // PTZ page: a held button keeps the camera moving by repeating the move,
-// and every way of letting go sends stop after the last move (FE-03).
+// and every way of letting go sends stop after the last move.
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

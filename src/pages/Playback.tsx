@@ -830,7 +830,7 @@ export function PlaybackPage() {
       if (!p || !v) return;
       setError(null);
       if (p.recording?.id === span.rec.id) {
-        // Still loaded from before a new search: mark it selected again (FE-04).
+        // Still loaded from before a new search: mark it selected again.
         setCurrent(span);
         await p.seek(offset);
         if (autoplay) void v.play().catch(() => undefined);

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-// Regression tests for the front-end findings of the audit
-// (defect IDs): FE-01 to FE-05, FE-07 to FE-10.
+// Front-end regression tests: error boundary, live preferences, PTZ,
+// playback reselection, page shortcuts, decoder release, forced password
+// change, critical alerts.
 // Backend responses are mocked fixtures.
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -17,7 +18,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setFullscreen: () => Promise.resolve() }) }));
 
-// FE-01: a page that throws while rendering.
+// A page that throws while rendering.
 const boom = { on: false };
 vi.mock("./pages/Dashboard", () => ({
   DashboardPage: () => {
@@ -26,7 +27,7 @@ vi.mock("./pages/Dashboard", () => ({
   },
 }));
 
-// FE-04: a stand-in for the MSE recording player (jsdom has no MediaSource).
+// A stand-in for the MSE recording player (jsdom has no MediaSource).
 vi.mock("./modules/playback/player", () => {
   class PlaybackError extends Error {}
   class RecordingPlayer {
@@ -45,7 +46,7 @@ vi.mock("./modules/playback/player", () => {
   return { RecordingPlayer, PlaybackError };
 });
 
-// FE-07: a stand-in decoder pool that records open / close.
+// A stand-in decoder pool that records open / close.
 const pool = { opened: [] as Array<(m: unknown) => void>, closed: [] as number[] };
 vi.mock("./modules/video/pool", () => ({
   playerPool: {
@@ -101,7 +102,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("FE-01 error boundary", () => {
+describe("error boundary", () => {
   it("keeps the sidebar and offers Reload page when a page throws, and other pages still render", () => {
     boom.on = true;
     const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -122,7 +123,7 @@ describe("FE-01 error boundary", () => {
   }, 20_000);
 });
 
-describe("FE-02 live preferences", () => {
+describe("live preferences", () => {
   it("does not cache a failed load and refuses to save over unread preferences", async () => {
     vi.useFakeTimers();
     invoke.mockImplementation((cmd: string) => (cmd === "get_preference" ? Promise.reject({ code: "io", message: "database busy" }) : Promise.resolve(null)));
@@ -162,7 +163,7 @@ describe("FE-02 live preferences", () => {
   });
 });
 
-describe("FE-03 PTZ", () => {
+describe("PTZ", () => {
   const tree = {
     groups: [],
     devices: [{ id: 1, name: "NVR", kind: "nvr", group_id: null, status: "online", enabled: true }],
@@ -188,7 +189,7 @@ describe("FE-03 PTZ", () => {
     await waitFor(() => expect(order).toEqual(["move done", "stop sent"]), { timeout: 2000 });
   });
 
-  it("FE-08: shows the real error instead of 'No PTZ cameras'", async () => {
+  it("Shows the real error instead of 'No PTZ cameras'", async () => {
     invoke.mockImplementation((cmd: string) => (cmd === "camera_tree" ? Promise.reject({ code: "forbidden", message: "live view permission required" }) : pending()));
     await act(async () => {
       render(<PtzPage paused={false} />);
@@ -198,7 +199,7 @@ describe("FE-03 PTZ", () => {
   });
 });
 
-describe("FE-04 playback reselects a reloaded recording", () => {
+describe("playback reselects a reloaded recording", () => {
   it("shows the position after replaying the same recording following a new search", async () => {
     const day = new Date();
     const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 1).toISOString();
@@ -236,7 +237,7 @@ describe("FE-04 playback reselects a reloaded recording", () => {
   }, 20_000);
 });
 
-describe("FE-05 page shortcuts", () => {
+describe("page shortcuts", () => {
   const key = (target: Element, k: string, init: KeyboardEventInit = {}) => {
     const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...init });
     Object.defineProperty(e, "target", { value: target });
@@ -268,7 +269,7 @@ describe("FE-05 page shortcuts", () => {
   });
 });
 
-describe("FE-07 recorder playback releases the decoder", () => {
+describe("recorder playback releases the decoder", () => {
   it("closes the stream when the connection ends", async () => {
     invoke.mockImplementation((cmd: string) =>
       cmd === "open_device_playback" ? Promise.resolve({ url: "ws://127.0.0.1:1/x", channel_id: 1, profile: "main", playback_id: 1, start: "", end: "", clock_skew_secs: 0 }) : pending(),
@@ -287,7 +288,7 @@ describe("FE-07 recorder playback releases the decoder", () => {
   });
 });
 
-describe("FE-09 forced password change", () => {
+describe("forced password change", () => {
   it("has no dead Close button and offers Sign out", () => {
     const onClose = vi.fn();
     render(<ChangePasswordDialog forced onClose={onClose} />);
@@ -298,7 +299,7 @@ describe("FE-09 forced password change", () => {
   });
 });
 
-describe("FE-10 critical alerts stay", () => {
+describe("critical alerts stay", () => {
   it("keeps a critical-event snackbar until it is dismissed", async () => {
     vi.useFakeTimers();
     render(<Shell locked={false} />);

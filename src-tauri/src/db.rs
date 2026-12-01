@@ -550,7 +550,7 @@ pub(crate) mod tests {
         pool.close().await;
     }
 
-    /// BE-04 / ARC-11 / OPS-12: committed rows that exist only in the
+    /// Committed rows that exist only in the
     /// write-ahead log (the previous run crashed) survive in the kept
     /// "before-restore" copy, and the old log is not applied to the
     /// restored database.
@@ -586,7 +586,7 @@ pub(crate) mod tests {
         assert!(!pending_restore_path(&crashed).exists());
     }
 
-    /// ARC-03 / BE-14 / OPS-02 / QA-05: a database or backup holding a
+    /// A database or backup holding a
     /// migration this build does not know is refused, and left unchanged.
     #[tokio::test]
     async fn newer_schema_is_refused_by_open_and_by_verify() {
@@ -608,7 +608,7 @@ pub(crate) mod tests {
         assert!(files_starting(&dir.path().join("backups"), "pre-migration").is_empty());
     }
 
-    /// ARC-03 / QA-06: a database built by the migrations of an older
+    /// A database built by the migrations of an older
     /// version (0001-0004, not the current migrator) is copied to the
     /// backups folder before 0005 is applied, and keeps its data.
     #[tokio::test]
@@ -772,7 +772,7 @@ pub(crate) mod tests {
         assert_eq!(files_starting(&data.join("backups"), "pre-migration").len(), 1);
     }
 
-    /// OPS-02 / BE-14: a staged file that fails verification at start-up
+    /// A staged file that fails verification at start-up
     /// is set aside and the current database is kept.
     #[tokio::test]
     async fn staged_file_failing_verification_is_set_aside() {
@@ -800,7 +800,7 @@ pub(crate) mod tests {
         assert_eq!(files_starting(dir.path(), "sentravue.db.restore-rejected-").len(), 2);
     }
 
-    /// OPS-02 / BE-14: the previous database (and its log) can be put back
+    /// The previous database (and its log) can be put back
     /// when the restored one will not open.
     #[tokio::test]
     async fn roll_back_restore_puts_the_previous_database_back() {

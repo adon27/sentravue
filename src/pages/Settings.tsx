@@ -846,7 +846,7 @@ function DisplaySection() {
   const update = (p: Partial<CameraListPrefs>) => {
     const next = { ...prefs, ...p };
     setPrefs(next);
-    // "Saved" only after the backend confirms (FE-02).
+    // "Saved" only after the backend confirms.
     patchLivePrefs({ cameraList: next }).then(
       () => useApp.getState().toast("success", "Display preference saved for your account."),
       (e: unknown) => useApp.getState().toast("error", `Display preference not saved: ${errorMessage(e)}`),

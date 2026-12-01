@@ -1008,7 +1008,7 @@ async fn recorder_export_at_four_times_speed_uses_rtsp_scale() {
     }
 }
 
-/// BE-02 / SEC-04 / QA-02: a stream ends when its session ends or locks,
+/// A stream ends when its session ends or locks,
 /// even if the window never closes the socket.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn streams_end_when_the_session_logs_out_or_locks() {

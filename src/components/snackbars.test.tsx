@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// D-05: toasts must not cover the main button of an open dialog or drawer
+// Toasts must not cover the main button of an open dialog or drawer
 // (bottom-right). While one is open they move to the bottom-left.
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
@@ -12,7 +12,7 @@ afterEach(() => {
   useApp.setState({ toasts: [] });
 });
 
-describe("repeated messages (D-23)", () => {
+describe("repeated messages", () => {
   it("shows the same message once, and a different one beside it", () => {
     const { toast } = useApp.getState();
     const a = toast("info", "No more frames here – press Play");
@@ -26,7 +26,7 @@ describe("repeated messages (D-23)", () => {
   });
 });
 
-describe("toast placement above a bottom bar (D-14)", () => {
+describe("toast placement above a bottom bar", () => {
   it("has no offset without a marked bar", () => {
     expect(bottomBarOffset(document, 900)).toBeNull();
   });
@@ -41,7 +41,7 @@ describe("toast placement above a bottom bar (D-14)", () => {
   });
 });
 
-describe("toast placement (D-05)", () => {
+describe("toast placement", () => {
   it("is bottom-right normally and bottom-left while a dialog is open", () => {
     expect(snackbarPosition(false)).toContain("right-4");
     expect(snackbarPosition(true)).toContain("left-4");

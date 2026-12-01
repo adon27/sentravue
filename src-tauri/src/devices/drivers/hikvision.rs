@@ -22,7 +22,7 @@ use crate::error::{AppError, AppResult};
 /// Offset of IP channels in the RTSP numbering of recorders that also have
 /// analog inputs (`/Streaming/Channels/3301` is IP camera 1). Hikvision
 /// documents this for older DVRs; newer firmware may number them directly.
-/// Not verified on site: the two Hikvision DVRs have no IP cameras.
+/// Not verified on real hardware yet: the Hikvision DVRs tested had no IP cameras.
 pub const IP_CHANNEL_OFFSET: i64 = 32;
 
 async fn isapi(http: &DeviceHttp, path: &str) -> AppResult<Option<Element>> {
@@ -284,7 +284,7 @@ pub async fn set_time(http: &DeviceHttp, t: NaiveDateTime) -> AppResult<()> {
 }
 
 /// Points the device at an NTP server and switches it to NTP mode.
-/// From Hikvision's ISAPI documentation; not yet run on site.
+/// From Hikvision's ISAPI documentation; not yet run against real recorders.
 pub async fn set_ntp(http: &DeviceHttp, server: &str, interval_minutes: u32) -> AppResult<()> {
     let zone = time_zone(http).await?;
     isapi_put(http, "/ISAPI/System/time/ntpServers/1", &ntp_body(server, interval_minutes)).await?;
@@ -294,7 +294,7 @@ pub async fn set_ntp(http: &DeviceHttp, server: &str, interval_minutes: u32) -> 
 // ---- storage (recording health check) ----------------------------------------
 //
 // `GET /ISAPI/ContentMgmt/Storage` answers (Hikvision ISAPI documentation;
-// NOT yet seen from the site's DVRs):
+// NOT yet seen from real DVRs):
 //
 //   <storage><hddList><hdd><id>1</id><hddName>hdd1</hddName>
 //     <status>ok</status><capacity>953869</capacity><freeSpace>0</freeSpace>

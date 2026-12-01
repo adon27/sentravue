@@ -251,7 +251,7 @@ export function ChangePasswordDialog({ forced, onClose }: { forced: boolean; onC
         {error && <Notice tone="crit">{error}</Notice>}
         <div className="flex justify-end gap-2 pt-1">
           {forced ? (
-            // The only way out of a required change is to sign out (FE-09).
+            // The only way out of a required change is to sign out.
             <Button className="mr-auto" variant="ghost" onClick={() => void useApp.getState().signOut()}>
               Sign out
             </Button>

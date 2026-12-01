@@ -184,7 +184,7 @@ pub(crate) async fn role_permissions(db: &Db, role_id: i64) -> AppResult<HashSet
 
 /// Counts one failed password attempt and locks the account when the limit
 /// is reached. A single statement: concurrent wrong guesses cannot each read
-/// the same old count and slip past the lockout (red-team finding on BE-01).
+/// the same old count and slip past the lockout.
 /// Returns the lock end time when this attempt locked the account.
 async fn record_failed_attempt(db: &Db, user_id: i64) -> AppResult<Option<String>> {
     let until = (chrono::Utc::now() + chrono::Duration::minutes(LOCKOUT_MINUTES))
@@ -718,7 +718,7 @@ mod tests {
         }
     }
 
-    /// Red-team finding: concurrent wrong passwords must not slip past the
+    /// Concurrent wrong passwords must not slip past the
     /// lockout by each reading the same old failure count.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_wrong_passwords_still_lock_the_account() {
@@ -740,7 +740,7 @@ mod tests {
         assert!(matches!(authenticate(&db, "guard", "right-password-1").await, Err(AppError::Locked(_))));
     }
 
-    /// Red-team finding: two administrators demoting each other at the same
+    /// Two administrators demoting each other at the same
     /// moment must not leave the system without an administrator.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_demotions_keep_one_administrator() {

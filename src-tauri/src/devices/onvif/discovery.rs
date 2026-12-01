@@ -259,8 +259,8 @@ pub fn same_site_block(net: &Cidr, local: Ipv4Addr) -> bool {
 }
 
 impl Cidr {
-    /// A network of this site: private (RFC 1918), or inside the same /16 as
-    /// the address this computer uses to reach it. Campuses often number
+    /// A local network: private (RFC 1918), or inside the same /16 as
+    /// the address this computer uses to reach it. Large sites often number
     /// their own networks from public-looking blocks (e.g. 198.51.x.x); a
     /// genuinely outside network is still refused.
     pub fn is_site_network(&self) -> bool {

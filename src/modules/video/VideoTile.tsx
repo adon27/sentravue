@@ -34,7 +34,7 @@ interface Props {
   active: boolean;
   showInfo: boolean;
   onInfo?: (info: TileInfo) => void;
-  /** Called when this stream cannot be decoded here (e.g. H.265 without a decoder), so the page can try the sub stream (VID-07). */
+  /** Called when this stream cannot be decoded here (e.g. H.265 without a decoder), so the page can try the sub stream. */
   onUnsupported?: (message: string) => void;
   /** The sub stream is refused (404) or never answers, so the page can show the main stream instead, as SmartPSS does. `definite` is true for a 404, false for time-outs only. */
   onSubMissing?: (definite: boolean) => void;
@@ -197,7 +197,7 @@ export const VideoTile = forwardRef<TileHandle, Props>(function VideoTile(
       }
     }
 
-    // Pictures are drawn at the tile's size, not the stream's (VID-11).
+    // Pictures are drawn at the tile's size, not the stream's.
     const sendSize = () => {
       const el = host.current;
       if (!el || streamId.current === null) return;

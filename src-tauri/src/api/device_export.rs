@@ -3,8 +3,8 @@
 //! A clip is pulled through a recorder playback session (the same path as
 //! on-screen playback) and written to a fragmented MP4 without
 //! re-encoding: H.264 or H.265 as recorded. Next to it go a SHA-256 and a
-//! JSON report (camera, recorder, range, clock skew, user, time), as the
-//! handover asks for evidential exports.
+//! JSON report (camera, recorder, range, clock skew, user, time), so an
+//! export can serve as evidence.
 //!
 //! Dahua recorders are asked for a download (`Rate-Control: no`): every
 //! frame as fast as the network and the recorder's disk allow. Others send
@@ -192,7 +192,7 @@ fn unique_path(dir: &Path, name: &str) -> PathBuf {
 /// jump of more than a second means video is missing: the recorder had
 /// none, the connection was re-established, or frames were dropped.
 ///
-/// The threshold adapts to the stream (red-team finding): at high playback
+/// The threshold adapts to the stream: at high playback
 /// speeds many recorders send key frames only, 2 s or more apart in media
 /// time, which is not a gap. A jump counts only when it is over a second
 /// AND more than three times the usual spacing seen so far. After a
@@ -463,7 +463,7 @@ pub async fn export_device_clip(core: &Core, token: &str, req: ExportRequest) ->
     Ok(job)
 }
 
-/// Whether a user may see or cancel an export job (SEC-05): the camera must
+/// Whether a user may see or cancel an export job: the camera must
 /// be in their scope, and the job must be theirs unless they manage users.
 fn may_see_job(
     s: &crate::security::session::Session,
@@ -1224,7 +1224,7 @@ mod tests {
         assert_eq!(clock_note(Some(-42)), None, "checked, corrected");
     }
 
-    /// SEC-05: a user sees and cancels only their own exports of cameras in
+    /// A user sees and cancels only their own exports of cameras in
     /// their scope; user managers see all.
     #[test]
     fn export_jobs_are_visible_by_scope_and_ownership() {

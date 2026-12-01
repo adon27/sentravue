@@ -18,7 +18,7 @@
 //!   back: no address, user name or password. It tells a slot that merely
 //!   keeps a title (no camera, or its camera moved to another recorder) from
 //!   a camera that is offline. Recorders without the call (404/405/501), and
-//!   channels it does not list, count as "not known". Not yet seen on site.
+//!   channels it does not list, count as "not known". Not yet seen on real hardware.
 //!
 //! `RemoteDevice` and `LogicDeviceManager getCameraAll` (camera credentials
 //! behind an NVR) are deliberately not read: they would bring other
@@ -384,7 +384,7 @@ pub fn set_time_path(t: NaiveDateTime) -> String {
 }
 
 /// Sets the device clock (Dahua HTTP API, `global.cgi setCurrentTime`).
-/// From Dahua's published API; not yet run against the site's recorders.
+/// From Dahua's published API; not yet run against real recorders.
 pub async fn set_time(http: &DeviceHttp, t: NaiveDateTime) -> AppResult<()> {
     cgi_set(http, &set_time_path(t)).await
 }
@@ -413,7 +413,7 @@ pub async fn rename_channel(http: &DeviceHttp, number: i64, name: &str) -> AppRe
     cgi_set(http, &rename_path(number, name)).await
 }
 
-/// Turns on NTP. From Dahua's published API; not yet run on site.
+/// Turns on NTP. From Dahua's published API; not yet run against real recorders.
 pub async fn set_ntp(http: &DeviceHttp, server: &str, period_minutes: u32) -> AppResult<()> {
     cgi_set(http, &set_ntp_path(server, period_minutes)).await
 }
@@ -421,7 +421,7 @@ pub async fn set_ntp(http: &DeviceHttp, server: &str, period_minutes: u32) -> Ap
 // ---- storage (recording health check) ----------------------------------------
 //
 // `storageDevice.cgi?action=getDeviceAllInfo` answers with key=value lines
-// such as (Dahua HTTP API documentation; NOT yet seen from the site's XVRs):
+// such as (Dahua HTTP API documentation; NOT yet seen from real XVRs):
 //
 //   list.info[0].Name=/dev/sda
 //   list.info[0].State=Success
@@ -510,7 +510,7 @@ pub fn parse_storage(kv: &BTreeMap<String, String>) -> super::StorageStatus {
 
 /// Finds an overwrite flag in a config reply: any key whose last part is
 /// `OverWrite` / `Overwrite` (the exact config name varies by firmware
-/// and is not verified on site), with a `true`/`false` value.
+/// and is not verified on real hardware), with a `true`/`false` value.
 pub fn parse_overwrite(kv: &BTreeMap<String, String>) -> Option<bool> {
     kv.iter().find_map(|(k, v)| {
         let leaf = k.rsplit('.').next().unwrap_or_default();
@@ -568,7 +568,7 @@ pub fn ptz_code(pan: f32, tilt: f32, zoom: f32) -> Option<(&'static str, u8)> {
 /// Whether the channel has a PTZ head: it reports pan or tilt **and** a
 /// movement range (`caps.PtzMotionRange.*`).
 ///
-/// On site (19 Nov 2026), every channel behind a Dahua NVR reports
+/// In field testing, every channel behind a Dahua NVR reports
 /// `caps.Pan=true` and `caps.Tile=true`, because the reply describes the
 /// channel's PTZ protocol settings, not the camera. Some fixed cameras also
 /// claim presets, focus and tours. Only the two real PTZ heads (.125
@@ -995,7 +995,7 @@ mod tests {
     const RANGE: &str = "caps.PtzMotionRange.HorizontalAngle[0]=0\r\ncaps.PtzMotionRange.HorizontalAngle[1]=360\r\n\
                          caps.PtzMotionRange.VerticalAngle[0]=-15\r\ncaps.PtzMotionRange.VerticalAngle[1]=90\r\n";
 
-    /// Replies recorded on site, 19 Nov 2026 (shortened to the keys that
+    /// Replies recorded from real devices (shortened to the keys that
     /// differ). A fixed camera behind an NVR answers with the NVR's PTZ
     /// protocol defaults, pan and tilt included, but no movement range.
     const SITE_PTZ: &str = "caps.Focus=true\r\ncaps.Name=DH-SD\r\ncaps.Pan=true\r\ncaps.PanSpeedMax=255\r\n\

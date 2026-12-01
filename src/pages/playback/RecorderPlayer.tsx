@@ -45,7 +45,7 @@ export const RecorderPlayer = forwardRef<
   const stream = useRef<number | null>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const generation = useRef(0);
-  /** Start of playback and the first frame's media time (µs); position follows frame times (VID-04). */
+  /** Start of playback and the first frame's media time (µs); position follows frame times. */
   const clock = useRef<{ base: number; firstPts: number | null } | null>(null);
   const [state, setState] = useState<RecorderState>("idle");
   const stateRef = useRef<RecorderState>("idle");
@@ -98,7 +98,7 @@ export const RecorderPlayer = forwardRef<
             report("playing");
           } else if (m.state === "stopped") {
             report("ended", m.code === "session_ended" ? "Playback stopped: session locked or ended." : "The end of the requested period was reached.");
-            close(); // release the decoder and its timer (FE-07)
+            close(); // release the decoder and its timer
           } else if (m.state === "reconnecting" && stateRef.current === "opening") {
             // A definite refusal: the engine would only ask again in 2 minutes,
             // with "Opening…" on screen all that time (.52, 20 Nov).
@@ -112,7 +112,7 @@ export const RecorderPlayer = forwardRef<
           }
         } else if (m.type === "frame") {
           // Position from the picture's own timestamp, so it stays right
-          // whatever speed the recorder actually plays at (VID-04).
+          // whatever speed the recorder actually plays at.
           const c = clock.current;
           if (!c) return;
           if (c.firstPts === null) c.firstPts = m.pts;
@@ -175,7 +175,7 @@ export const RecorderPlayer = forwardRef<
 
   // A different camera or stream stops playback; unmounting releases it.
   // A new camera starts stopped, and says so: otherwise the page kept the
-  // previous camera's "Playing" state and position over a black picture (D-04).
+  // previous camera's "Playing" state and position over a black picture.
   useEffect(
     () => {
       report("idle");

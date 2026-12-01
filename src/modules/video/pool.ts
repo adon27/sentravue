@@ -2,7 +2,7 @@
 // small, fixed number of workers so that thread count stays bounded no
 // matter how many tiles are shown.
 //
-// Audit FE-06: a worker that throws, or stops answering pings, is replaced,
+// A worker that throws, or stops answering pings, is replaced,
 // and each of its streams is told "closed" so its tile reconnects on a fresh
 // worker instead of freezing silently.
 
@@ -17,7 +17,7 @@ const CRASH_REASON = "The video decoder stopped unexpectedly; reconnecting.";
 
 function workerCount(): number {
   const cores = navigator.hardwareConcurrency || 4;
-  // Up to 8: on site (16 logical cores) 4 workers held a 144-tile wall to
+  // Up to 8: in field testing (16 logical cores) 4 workers held a 144-tile wall to
   // 0-5 fps while the processor was 80% idle; each worker is one thread
   // that receives, decodes and draws its share of the tiles.
   return Math.max(1, Math.min(8, Math.floor(cores / 2)));

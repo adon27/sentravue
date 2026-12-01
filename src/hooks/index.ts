@@ -81,7 +81,7 @@ export function usePageActive(graceMs = 15_000): boolean {
   return active;
 }
 
-/** Keys a focused control uses itself, so page shortcuts must leave them alone (audit FE-05). */
+/** Keys a focused control uses itself, so page shortcuts must leave them alone. */
 const ACTIVATE_KEYS = new Set(["Enter", " "]);
 const NAV_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
 const INTERACTIVE = 'button, a[href], summary, [role="button"], [role="link"], [role="treeitem"], [role="menuitem"], [role="menuitemcheckbox"], [role="tab"], [role="radio"], [role="option"], [role="gridcell"], [role="switch"], [role="slider"], [role="checkbox"]';

@@ -284,7 +284,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Closing the main window: one click on X used to end live view, alarms
-/// and recordings with no question (seen on site, 18 Nov 2026). The first
+/// and recordings with no question (seen in field testing). The first
 /// close is held and the window asks; a confirmed close goes through. A
 /// second close within [`close_guard::AGAIN_WITHIN`] also goes through, so
 /// the application can always be closed even if the page cannot answer.
@@ -340,7 +340,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         // Must be the first plugin: a second copy exits here, before it
         // opens the database or connects to any device, so streams are
-        // never doubled (a SmartPSS fault seen on site).
+        // never doubled (a SmartPSS fault).
         // The Windows "Save as" dialog for exports (only `dialog:allow-save` is granted).
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {

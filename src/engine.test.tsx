@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// Regression tests for the video-engine findings of the audit
-// (defect IDs): FE-06, VID-04, VID-07, VID-10, VID-11.
+// Video-engine regression tests: worker crash recovery, frame-time
+// position, sub-stream fallback, close reasons, drawing size.
 
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +11,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: (cmd: string, args: unknown) =>
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => undefined)) }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setFullscreen: () => Promise.resolve() }) }));
 
-// A stand-in decoder pool for the page-level tests (VID-04, VID-07).
+// A stand-in decoder pool for the page-level tests.
 const fakePool = { handlers: [] as Array<(m: unknown) => void>, closed: [] as number[] };
 vi.mock("./modules/video/pool", async (orig) => {
   const real = await orig<typeof import("./modules/video/pool")>();
@@ -59,7 +59,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// ---- FE-06: worker crash detection ------------------------------------------
+// ---- Worker crash detection ------------------------------------------
 
 class FakeWorker {
   onmessage: ((ev: MessageEvent) => void) | null = null;
@@ -75,7 +75,7 @@ class FakeWorker {
   }
 }
 
-describe("FE-06 a crashed video worker is replaced and its tiles reconnect", () => {
+describe("a crashed video worker is replaced and its tiles reconnect", () => {
   it("tells each stream on a worker that throws that it closed, and starts a new worker", () => {
     const made: FakeWorker[] = [];
     const pool = new PlayerPool(() => {
@@ -114,7 +114,7 @@ describe("FE-06 a crashed video worker is replaced and its tiles reconnect", () 
   });
 });
 
-// ---- worker player: VID-04, VID-10, VID-11 -----------------------------------
+// ---- worker player ------------------------------------------------------------
 
 class FakeSocket {
   static last: FakeSocket;
@@ -147,7 +147,7 @@ describe("worker player", () => {
     player.tick(performance.now() + 10_000);
   };
 
-  it("VID-11: draws at the tile's size, never above the picture's own size", () => {
+  it("Draws at the tile's size, never above the picture's own size", () => {
     const { player, canvas, drawn } = makePlayer();
     show(player, frame(1920, 1080, 0));
     expect([canvas.width, canvas.height]).toEqual([1920, 1080]); // tile size not known yet
@@ -161,7 +161,7 @@ describe("worker player", () => {
     player.close();
   });
 
-  it("VID-04: reports the frame time of the picture shown, at most four times a second", () => {
+  it("Reports the frame time of the picture shown, at most four times a second", () => {
     const { player, posted } = makePlayer();
     const r = (f: unknown) => show(player, f);
     r(frame(640, 480, 1_000_000));
@@ -171,7 +171,7 @@ describe("worker player", () => {
     player.close();
   });
 
-  it("VID-10: keeps the server's reason (viewer limit) when the connection then closes", () => {
+  it("Keeps the server's reason (viewer limit) when the connection then closes", () => {
     const { player, posted } = makePlayer();
     // As the media server sends it (stream/server.rs): a state message, then a close with no reason.
     FakeSocket.last.onmessage!({ data: JSON.stringify({ type: "state", state: "error", message: "The viewer limit (64) has been reached." }) });
@@ -181,9 +181,9 @@ describe("worker player", () => {
   });
 });
 
-// ---- VID-04 in the recorder player -------------------------------------------
+// ---- recorder player position ------------------------------------------------
 
-describe("VID-04 recorder playback position follows frame times", () => {
+describe("recorder playback position follows frame times", () => {
   it("moves the position by the frames' media time, not by the clock", async () => {
     invoke.mockImplementation((cmd: string) =>
       cmd === "open_device_playback" ? Promise.resolve({ url: "ws://x", channel_id: 1, profile: "main", playback_id: 1, start: "", end: "", clock_skew_secs: 0 }) : pending(),
@@ -206,9 +206,9 @@ describe("VID-04 recorder playback position follows frame times", () => {
   });
 });
 
-// ---- D-30: a recorder that refuses a camera's playback (404) ------------------
+// ---- A recorder that refuses a camera's playback (404) ------------------
 
-describe("D-30 a refused playback says so instead of opening forever", () => {
+describe("a refused playback says so instead of opening forever", () => {
   it("shows the refusal on a 404 while opening, and the reason on other retries", async () => {
     invoke.mockImplementation((cmd: string) =>
       cmd === "open_device_playback" ? Promise.resolve({ url: "ws://x", channel_id: 1, profile: "main", playback_id: 1, start: "", end: "", clock_skew_secs: 0 }) : pending(),
@@ -231,9 +231,9 @@ describe("D-30 a refused playback says so instead of opening forever", () => {
   });
 });
 
-// ---- D-04: a new camera starts stopped -----------------------------------------
+// ---- A new camera starts stopped -----------------------------------------
 
-describe("D-04 switching camera does not keep the previous camera's playing state", () => {
+describe("switching camera does not keep the previous camera's playing state", () => {
   it("reports idle and no position when it appears and when the camera changes", async () => {
     invoke.mockImplementation(() => pending());
     const states: string[] = [];
@@ -249,9 +249,9 @@ describe("D-04 switching camera does not keep the previous camera's playing stat
   });
 });
 
-// ---- VID-07: fall back to the sub stream -------------------------------------
+// ---- Fall back to the sub stream -------------------------------------
 
-describe("VID-07 an undecodable main stream falls back to the sub stream", () => {
+describe("an undecodable main stream falls back to the sub stream", () => {
   it("reopens the tile on the sub stream and says so", async () => {
     const tree = {
       groups: [],

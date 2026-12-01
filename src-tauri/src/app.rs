@@ -96,7 +96,7 @@ impl Core {
 }
 
 /// Runs a background loop, restarting it after a pause if it panics
-/// (ARC-07). A loop that returns normally (the application is closing) is
+///. A loop that returns normally (the application is closing) is
 /// not restarted. The panic itself is written to the log by the panic hook.
 pub fn spawn_supervised<F, Fut>(name: &'static str, make: F)
 where
@@ -201,8 +201,7 @@ pub const OPERATORS_GROUP: &str = "Sentravue Operators";
 /// Administrators full control, the account creating it and the operators
 /// group read and write, nobody else, no inherited entries. Other Windows
 /// accounts on the computer get no access, because the folder holds the
-/// recorder passwords (DPAPI machine scope) and the user database (SEC-03,
-/// audit lead sentravue:programdata-acl-...).
+/// recorder passwords (DPAPI machine scope) and the user database.
 #[cfg(windows)]
 pub fn secure_shared_dir(dir: &Path) -> AppResult<()> {
     let account = current_account().ok_or_else(|| AppError::internal("the signed-in Windows account is unknown"))?;
@@ -588,7 +587,7 @@ impl Core {
         // state says nothing about now.
         sqlx::query("UPDATE channels SET status = 'unknown'").execute(&core.db).await?;
 
-        // ARC-07: each loop is restarted if it panics, so one bad device
+        // Each loop is restarted if it panics, so one bad device
         // reply cannot silently end health checks, schedules or retention.
         {
             let c = core.clone();
@@ -979,7 +978,7 @@ mod tests {
         assert_eq!(events[0].kind, kind::DEVICE_ONLINE);
     }
 
-    /// BE-06 / OPS-10: recordings in a disabled storage location still expire;
+    /// Recordings in a disabled storage location still expire;
     /// recent ones there are kept, and enabled locations behave as before.
     #[tokio::test]
     async fn retention_also_expires_recordings_in_disabled_locations() {
@@ -1026,7 +1025,7 @@ mod tests {
         assert!(events.iter().all(|e| !e.kind.starts_with("storage_")), "no free-space alarm for a disabled location");
     }
 
-    /// ARC-07: a panicking loop is restarted; a loop that ends normally is not.
+    /// A panicking loop is restarted; a loop that ends normally is not.
     #[tokio::test]
     async fn supervised_tasks_restart_after_a_panic() {
         let runs = Arc::new(std::sync::atomic::AtomicU32::new(0));
@@ -1044,7 +1043,7 @@ mod tests {
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 3, "restarted twice, then stopped");
     }
 
-    /// ARC-01 / OPS-01 / SEC-01: one engine per data folder, whatever the
+    /// One engine per data folder, whatever the
     /// Windows session. A second lock on the same folder (another handle,
     /// as another process or session would hold) is refused until the
     /// first is released.
@@ -1059,8 +1058,7 @@ mod tests {
         assert!(again.is_ok(), "the lock is released with its holder (and by the OS on a crash)");
         drop(again);
 
-        // A restarting copy waits for the old one to let go (the restart
-        // race found by the red-team review).
+        // A restarting copy waits for the old one to let go.
         let holder = lock_data_dir(dir.path()).unwrap();
         let path = dir.path().to_path_buf();
         let waiter = std::thread::spawn(move || lock_data_dir_waiting(&path, Duration::from_secs(5)));
@@ -1143,7 +1141,7 @@ mod tests {
 
         core.shutdown().await;
         assert!(core.db.is_closed());
-        // BE-12: nothing (e.g. the scheduler) can start a recording any more.
+        // Nothing (e.g. the scheduler) can start a recording any more.
         let start = core.recorder.start(1, StreamProfile::Main, crate::recording::Trigger::Manual).await;
         assert!(start.is_err(), "no recording starts after shutdown");
         let wal_len = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);

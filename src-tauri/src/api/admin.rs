@@ -22,8 +22,7 @@ use crate::settings;
 //
 // users.manage can be given to a custom role (for example a help desk).
 // Such a user must not be able to grant more than they hold themselves:
-// otherwise they could make themselves Administrator (audit lead
-// users-manage-grants-administrator). Only an Administrator may assign,
+// otherwise they could make themselves Administrator. Only an Administrator may assign,
 // edit or remove the Administrator role or accounts holding more authority
 // than the caller. Administrators are unaffected.
 
@@ -314,7 +313,7 @@ fn backup_file_name(at: chrono::NaiveDateTime) -> String {
 pub async fn create_backup(core: &Core, token: &str) -> AppResult<BackupFile> {
     let s = session(core, token)?;
     permit(core, &s, permissions::BACKUP_MANAGE).await?;
-    // Local time, like automatic and pre-migration backups (D-10).
+    // Local time, like automatic and pre-migration backups.
     let name = backup_file_name(chrono::Local::now().naive_local());
     let dest = core.paths.backup_dir.join(&name);
     db::backup(&core.db, &dest).await?;
@@ -334,13 +333,12 @@ pub async fn stage_restore(core: &Core, token: &str, name: &str, password: &str)
     permit(core, &s, permissions::BACKUP_MANAGE).await?;
     // Restoring replaces users, roles, passwords and the audit trail with
     // the snapshot's, so it is Administrator authority whatever role holds
-    // backup.manage (audit lead sentravue/restore-reinstates-revoked-authority).
+    // backup.manage.
     if !s.is_admin {
         return Err(AppError::Forbidden("only an administrator can restore a backup".into()));
     }
     // The operator re-enters their password; wrong guesses count towards
-    // the account lockout like sign-in, unlock and password change
-    // (audit lead sentravue/stage-restore-password-reentry-without-lockout).
+    // the account lockout like sign-in, unlock and password change.
     if let Err(e) = users::confirm_password(&core.db, s.user_id, password).await {
         core.audit
             .record_best_effort(
@@ -598,7 +596,7 @@ mod tests {
 
     #[test]
     fn manual_backup_name_uses_the_given_local_time() {
-        // create_backup passes local time (D-10); the in-memory test database
+        // create_backup passes local time; the in-memory test database
         // writes no file, so the real-app run (T-M15-04) checks the clock.
         let at = chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap().and_hms_opt(23, 5, 9).unwrap();
         assert_eq!(backup_file_name(at), "sentravue-20261119-230509.db");
@@ -662,7 +660,6 @@ mod tests {
         }
     }
 
-    // Audit lead users-manage-grants-administrator.
     #[tokio::test]
     async fn users_manage_cannot_grant_more_than_it_holds() {
         let f = fixture().await;
@@ -702,8 +699,6 @@ mod tests {
         update_user(&f.core, &f.admin.token, help.user_id, user_input("helpdesk", admin_role, None)).await.unwrap();
     }
 
-    // Audit leads sentravue/restore-reinstates-revoked-authority and
-    // sentravue/stage-restore-password-reentry-without-lockout.
     #[tokio::test]
     async fn restore_needs_an_administrator_and_wrong_passwords_lock_the_account() {
         let f = fixture().await;

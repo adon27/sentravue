@@ -563,7 +563,7 @@ mod tests {
         v
     }
 
-    /// OPS-02 / QA-05 / OPS-06: back up, change, stage the restore, restart:
+    /// Back up, change, stage the restore, restart:
     /// the backup's state is in use, the previous database is kept, and the
     /// restored database records who restored what (chain intact).
     #[tokio::test]
@@ -605,7 +605,7 @@ mod tests {
         core.shutdown().await;
     }
 
-    /// BE-14 / QA-05: a backup from a newer schema is refused when staged,
+    /// A backup from a newer schema is refused when staged,
     /// and one placed by hand is set aside at start-up with an audit
     /// record, leaving the current database in use.
     #[tokio::test]
@@ -634,7 +634,7 @@ mod tests {
         core.shutdown().await;
     }
 
-    /// BE-05 / OPS-05: recording files written after the backup are found
+    /// Recording files written after the backup are found
     /// and reported after the restore; nothing is deleted.
     #[tokio::test]
     async fn recordings_unknown_to_a_restored_database_are_reported() {
@@ -694,7 +694,7 @@ mod tests {
         core.shutdown().await;
     }
 
-    /// OPS-04: the daily backup runs once in its hour, rotates only
+    /// The daily backup runs once in its hour, rotates only
     /// automatic backups, reports failures, and Diagnostics shows the last
     /// backup.
     #[tokio::test]

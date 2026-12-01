@@ -16,13 +16,13 @@ export type ToWorker =
   | { type: "open"; id: number; url: string; canvas: OffscreenCanvas; hardware: HardwarePreference; rate?: number }
   | { type: "close"; id: number }
   | { type: "snapshot"; id: number; requestId: number }
-  /** Size of the tile in device pixels; pictures are drawn no larger (VID-11). */
+  /** Size of the tile in device pixels; pictures are drawn no larger. */
   | { type: "resize"; id: number; width: number; height: number }
   /** Pause (keep the picture, buffer what follows) or carry on drawing. */
   | { type: "hold"; id: number; on: boolean }
   /** While paused: show the next (1) or previous (-1) picture. */
   | { type: "step"; id: number; dir: 1 | -1 }
-  /** Liveness check from the pool (FE-06). */
+  /** Liveness check from the pool. */
   | { type: "ping"; seq: number };
 
 export type FromWorker =
@@ -32,7 +32,7 @@ export type FromWorker =
   | { type: "stats"; id: number; fps: number; dropped: number; queue: number; delay: number; late: number; timing: number }
   | { type: "snapshot"; id: number; requestId: number; blob: Blob | null }
   | { type: "closed"; id: number; reason: string }
-  /** Presentation time (µs, media time) of the picture just shown; at most 4 per second (VID-04). */
+  /** Presentation time (µs, media time) of the picture just shown; at most 4 per second. */
   | { type: "frame"; id: number; pts: number }
   | { type: "pong"; seq: number };
 
@@ -74,7 +74,7 @@ export class Player {
   private targetW = 0;
   private targetH = 0;
   private lastFrameReport = 0;
-  /** Last problem the server reported, kept for the close reason (VID-10). */
+  /** Last problem the server reported, kept for the close reason. */
   private lastProblem = "";
   private snapshotWaiters: Array<(b: Blob | null) => void> = [];
   /** Paused: pictures are kept instead of drawn. */
@@ -152,7 +152,7 @@ export class Player {
       if (this.closed) return;
       // 1006 with no data usually means the ticket was refused.
       // Keep the server's own explanation (for example the viewer limit)
-      // rather than a generic "connection closed" (VID-10).
+      // rather than a generic "connection closed".
       post({ type: "closed", id: this.id, reason: ev.reason || this.lastProblem || `connection closed (${ev.code})` });
     };
     ws.onerror = () => {
@@ -657,7 +657,7 @@ const DECODER_HELD = 2;
 
 /**
  * Copies a decoded picture out of the decoder and releases the decoder's own
- * picture at once (D-21). A hardware decoder has only a few output pictures
+ * picture at once. A hardware decoder has only a few output pictures
  * (about 10 seen on this PC); holding them stops it from decoding, so a
  * paused window kept less than half a second to step through.
  */

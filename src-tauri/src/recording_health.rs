@@ -26,7 +26,7 @@
 //! Recorders stamp files with their own clock, so "now" is shifted by the
 //! device's stored clock skew before searching (as playback does).
 //!
-//! Behaviour against the site's real recorders is NOT verified yet: the
+//! Behaviour against real recorders is NOT verified yet: the
 //! search is the one playback uses, but the disk requests come from the
 //! vendors' published APIs only.
 

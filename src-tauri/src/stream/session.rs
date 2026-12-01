@@ -289,7 +289,7 @@ pub fn wants_dvrip(result: &Result<(), RtspError>, consecutive_timeouts: u32) ->
     match result {
         Err(RtspError::Timeout(_)) => consecutive_timeouts >= DVRIP_AFTER_TIMEOUTS,
         Err(e @ RtspError::Connection(_)) => e.to_string().ends_with("(404)"),
-        // Some older Dahua firmware (.63 on site) refuses RTSP sign-in with
+        // Some older Dahua firmware refuses RTSP sign-in with
         // the same user name and password it accepts on its web page and on
         // 37777, where SmartPSS plays it. One try over 37777: logins there
         // are one at a time per recorder, and a refusal there stops every
@@ -370,7 +370,7 @@ async fn connect_once(
     };
     if let Some(pb) = pb {
         // Some recorders serve only part of their channels over RTSP (404
-        // for the rest, live and playback alike: .52 on site) and play them
+        // for the rest, live and playback alike) and play them
         // over 37777, as SmartPSS does.
         if live_at.is_some() || !wants_dvrip(&r, *rtsp_timeouts) || shared.dvrip.blocked(&pb.target.host) {
             return r;

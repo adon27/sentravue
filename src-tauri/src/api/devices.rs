@@ -885,7 +885,7 @@ pub async fn discover(core: &Core, token: &str) -> AppResult<DiscoveryResult> {
     let wait = Duration::from_secs(4);
     // Multicast searches stay inside this computer's own network segment. The
     // recorders are usually behind a router (here 192.0.2.0/24 from
-    // 198.51.100.0/24), so also scan the networks the site's devices are
+    // 198.51.100.0/24), so also scan the networks the known devices are
     // already on, plus any an administrator has authorised: one connection
     // per port and one unauthenticated request per hit, never a login.
     let nets = search_networks(core).await?;
@@ -928,7 +928,7 @@ pub async fn discover(core: &Core, token: &str) -> AppResult<DiscoveryResult> {
 }
 
 /// Networks Auto Search scans: the private /24 networks of devices already
-/// added (the site's own camera networks), plus administrator-authorised
+/// added (the camera networks in use), plus administrator-authorised
 /// networks of up to 1024 addresses. At most 8 networks.
 async fn search_networks(core: &Core) -> AppResult<Vec<Cidr>> {
     let mut nets: Vec<Cidr> = Vec::new();
@@ -2044,7 +2044,7 @@ pub(crate) mod tests {
     #[test]
     fn hikvision_type_comes_from_the_model_name() {
         use crate::devices::drivers::hikvision_kind_from_model as k;
-        assert_eq!(k("DS-7A08HQHI-K1"), Some("dvr"), "the site's Turbo HD DVRs");
+        assert_eq!(k("DS-7A08HQHI-K1"), Some("dvr"), "Turbo HD DVRs");
         assert_eq!(k("DS-7608NI-K2"), Some("nvr"));
         assert_eq!(k("DS-7732NXI-K4"), Some("nvr"));
         assert_eq!(k("DS-2CD2143G2-I"), Some("ip_camera"));
@@ -2286,7 +2286,6 @@ pub(crate) mod tests {
         .is_err());
     }
 
-    // Audit lead devices:stored-credential-not-bound-to-destination-host.
     #[tokio::test]
     async fn stored_password_is_never_sent_to_another_host() {
         let f = fixture().await;

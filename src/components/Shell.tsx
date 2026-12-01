@@ -255,7 +255,7 @@ function Snackbar({ t, onDismiss }: { t: Toast; onDismiss: () => void }) {
  * bottom right, where toasts normally are, and drawers keep their close button
  * at the top right; while one is open, toasts move to the bottom left so a
  * quick click never lands on a toast
- * instead (D-05: Save of the schedule dialog was covered by "Exported to …").
+ * instead (a Save button could otherwise be covered by "Exported to …").
  * Exported for tests.
  */
 export function snackbarPosition(dialogOpen: boolean): string {
@@ -280,7 +280,7 @@ function useDialogOpen(): boolean {
  * Distance from the bottom of the window that keeps toasts clear of a bottom
  * control bar (an element marked `data-snackbar-above`, such as the Live View
  * and Playback toolbars), or null when there is none. Without it a toast with
- * Undo, which waits while the mouse is over it, covered the grid buttons (D-14).
+ * Undo, which waits while the mouse is over it, covered the grid buttons.
  * Exported for tests.
  */
 export function bottomBarOffset(doc: Document = document, viewHeight = window.innerHeight): number | null {
@@ -714,7 +714,7 @@ export function Shell({ locked }: { locked: boolean }) {
       pushRefresh();
       const e = ev.payload;
       if (e.severity === "critical") {
-        // Critical alerts stay until dismissed (FE-10); the Events page keeps the record.
+        // Critical alerts stay until dismissed; the Events page keeps the record.
         // Recorder alarms already name the recorder in the message; lead with what happened.
         const text = e.source === "device" ? `${eventKindLabel(e.kind)}: ${e.message}` : `${e.device_name ?? e.channel_name ?? "System"}: ${e.message}`;
         toast("error", text, { label: "Events", run: () => useApp.getState().go("events") }, { sticky: true });
@@ -793,7 +793,7 @@ export function Shell({ locked }: { locked: boolean }) {
   currentRef.current = current;
 
   // While the backend requires a new password, the dialog is the only thing
-  // that can be used: the rest of the window is inert (audit FE-09 / backend).
+  // that can be used: the rest of the window is inert; the backend enforces the same.
   const forcedPassword = session.must_change_password && !locked;
   return (
     <>
@@ -816,7 +816,7 @@ export function Shell({ locked }: { locked: boolean }) {
           {/* Only the current page is mounted; leaving Live View releases
               its streams. While a new password is required, no page is
               mounted: the backend refuses its requests, and a page loaded
-              then stayed broken after the change (D-07). */}
+              then stayed broken after the change. */}
           {forcedPassword ? null : pages.length === 0 ? (
             <EmptyState title="No modules assigned – ask an administrator" />
           ) : (

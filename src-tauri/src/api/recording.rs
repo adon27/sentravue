@@ -423,7 +423,7 @@ pub async fn search_recordings(core: &Core, token: &str, query: RecordingQuery) 
     if query.channel_ids.len() > 1000 {
         return Err(AppError::invalid("too many channels in one search"));
     }
-    // BE-07: the camera scope goes into the SQL, before the LIMIT, so a
+    // The camera scope goes into the SQL, before the LIMIT, so a
     // scoped user is not shown a list truncated by other people's cameras.
     let channel_ids: Vec<i64> = match &scope {
         None => query.channel_ids.clone(),
@@ -788,7 +788,7 @@ mod tests {
         let seen = search_recordings(&f.core, &op.token, RecordingQuery::default()).await.unwrap();
         assert_eq!(seen.iter().map(|r| r.id).collect::<Vec<_>>(), vec![ids[0]]);
 
-        // BE-07: the scope is applied before the LIMIT. With limit 1 and an
+        // The scope is applied before the LIMIT. With limit 1 and an
         // out-of-scope recording first in order, a user scoped to the second
         // camera still gets their recording (the old code returned nothing).
         let op2 = f.user_with("operator2", &[p::PLAYBACK_VIEW], &[channels[1]]).await;

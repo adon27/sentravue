@@ -254,7 +254,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   workingRef.current = working;
   /** Cameras pushed off by a smaller grid; they come back when it grows (in order). */
   const parkedRef = useRef<number[]>([]);
-  /** Cameras whose main stream could not be decoded here; they use the sub stream (VID-07). */
+  /** Cameras whose main stream could not be decoded here; they use the sub stream. */
   const fellBack = useRef(new Set<number>());
   // Cameras whose sub stream the recorder refuses: shown on the main stream.
   const [noSub, setNoSub] = useState<Set<number>>(() => loadNoSub());
@@ -302,7 +302,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
         setRestored(true);
       })
       .catch((e: unknown) => {
-        // Never save over a layout that could not be read (FE-02).
+        // Never save over a layout that could not be read.
         if (!cancelled) setPrefsError(errorMessage(e));
       });
     return () => {
@@ -1116,7 +1116,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
                         }
                       }}
                       onUnsupported={() => {
-                        // An undecodable main stream falls back to the sub stream, once (VID-07).
+                        // An undecodable main stream falls back to the sub stream, once.
                         if (profileFor(index, ch) !== "main" || !ch.has_sub_stream || fellBack.current.has(id)) return;
                         fellBack.current.add(id);
                         setOverrides((o) => ({ ...o, [id]: "sub" }));

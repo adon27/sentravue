@@ -90,7 +90,7 @@ pub struct RecordingManager {
     /// Locations for which a low-space warning is currently raised.
     warned: Mutex<std::collections::HashSet<i64>>,
     /// Set when the application is shutting down: no new recording starts
-    /// (BE-12: the scheduler could otherwise restart one between stopping
+    /// (the scheduler could otherwise restart one between stopping
     /// all recordings and closing the database).
     stopping: std::sync::atomic::AtomicBool,
 }
@@ -524,7 +524,7 @@ impl RecordingManager {
     /// Applies retention and free-space rules and raises storage events.
     /// Returns the number of recordings removed.
     pub async fn storage_pass(&self) -> AppResult<u64> {
-        // BE-06 / OPS-10: age-based retention applies to every location,
+        // Age-based retention applies to every location,
         // including disabled ones (no new recordings go there, but their old
         // recordings must still expire). Free-space and alarms are only for
         // enabled locations.

@@ -143,7 +143,7 @@ export function ToursPage() {
         </EmptyState>
       ) : (
         <div className="grid min-h-0 flex-1 grid-cols-[160px_minmax(0,1fr)_240px] gap-3 px-5 pb-5 min-[1200px]:grid-cols-[220px_minmax(0,1fr)_300px]">
-          {/* Narrower side columns on small windows leave the editor room (D-20). */}
+          {/* Narrower side columns on small windows leave the editor room. */}
           {/* Tours */}
           <nav aria-label="Tours" className="min-h-0 overflow-auto rounded-[12px] border border-line p-1.5">
             {tours.map((t) => (

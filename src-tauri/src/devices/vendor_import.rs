@@ -209,7 +209,7 @@ pub fn dahua_kind(class: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
 
-    // Shape of the site's SmartPSS export; passwords replaced.
+    // Shape of a SmartPSS export; passwords replaced.
     const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <DeviceManager version="2.0">
 	<Device name="192.0.2.230" domain="192.0.2.230" port="37777" username="admin" password="AAAA" protocol="1" connect="0" />
@@ -261,7 +261,7 @@ mod tests {
         assert_eq!(dahua_kind("DVR"), Some("dvr"));
         assert_eq!(dahua_kind("IPC"), Some("ip_camera"));
         assert_eq!(dahua_kind(""), None);
-        // Models seen on site, 17 Nov 2026.
+        // Models seen in field testing.
         assert_eq!(dahua_kind_from_model("DH-XVR5108HS"), Some("hybrid_dvr"));
         assert_eq!(dahua_kind_from_model("DH-XVR4B16"), Some("hybrid_dvr"));
         assert_eq!(dahua_kind_from_model("XVR"), Some("hybrid_dvr"));
@@ -271,21 +271,5 @@ mod tests {
         assert_eq!(dahua_kind_from_model("PC-NVR-V3.0"), None);
         assert_eq!(dahua_kind_from_model("DH-IPC-HFW2431S"), Some("ip_camera"));
         assert_eq!(dahua_kind_from_model(""), None);
-    }
-
-    /// Reads the real exports in AD-ASSETS when present (they are not in
-    /// the repository). Only counts are checked; nothing is printed.
-    #[test]
-    fn site_exports_parse_when_available() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../AD-ASSETS");
-        if let Ok(text) = std::fs::read_to_string(dir.join("device_smartpss_list.xml")) {
-            let p = parse_smartpss_xml(&text).unwrap();
-            assert_eq!(p.devices.len(), 25, "25 Dahua recorders; the PC-NVR is skipped");
-            assert!(p.devices.iter().all(|d| d.driver == "dahua"));
-        }
-        if let Ok(text) = std::fs::read_to_string(dir.join("ivms_devicelist.csv")) {
-            let p = parse_ivms_csv(&text).unwrap();
-            assert_eq!(p.devices.len(), 2);
-        }
     }
 }

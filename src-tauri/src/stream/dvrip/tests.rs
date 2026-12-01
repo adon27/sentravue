@@ -569,7 +569,7 @@ async fn engine_falls_back_from_rtsp_404_to_the_private_protocol() {
     assert_eq!(fake.seen.logins.load(Ordering::SeqCst), 1);
 }
 
-/// .63 on site: the recorder refuses the RTSP sign-in but accepts the same
+/// An older Dahua recorder in field testing refuses the RTSP sign-in but accepts the same
 /// user name and password on 37777 (where SmartPSS plays it). The channel
 /// plays over 37777 after one login there, and uses it first from then on.
 #[tokio::test]

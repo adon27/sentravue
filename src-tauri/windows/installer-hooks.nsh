@@ -3,8 +3,7 @@
 ; All Windows accounts that use Sentravue on a computer share one data
 ; folder, %ProgramData%\Sentravue. It holds the recorder passwords (DPAPI
 ; machine scope) and the Sentravue user database, so only the local group
-; "Sentravue Operators" may use it, plus SYSTEM and Administrators (audit
-; lead sentravue:programdata-acl-authenticated-users-modify, SEC-03, OPS-11).
+; "Sentravue Operators" may use it, plus SYSTEM and Administrators.
 ;
 ; On every install or upgrade the installer:
 ;   1. creates the folder if needed;

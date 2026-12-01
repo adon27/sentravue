@@ -6,7 +6,7 @@
 //   pictureShapes: { [channelId]: AspectMode }, the picture shape chosen per camera
 // Older builds read only the grid fields and ignore the rest.
 //
-// Audit FE-02: a failed load is never cached and never saved over: until the
+// A failed load is never cached and never saved over: until the
 // document has been read, patchLivePrefs refuses to save. Saves report their
 // outcome, and a pending save is sent before sign-out.
 

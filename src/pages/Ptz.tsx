@@ -176,7 +176,7 @@ export function PtzPage({ paused }: { paused: boolean }) {
   };
   /** `quietAuth`: a password refusal was already shown for this press. */
   const stopChannel = (id: number, quietAuth = false) => {
-    // Wait for the move to reach the camera first (FE-03).
+    // Wait for the move to reach the camera first.
     void pendingMove.current.finally(() =>
       api.ptzStop(id).catch((e) => {
         if (quietAuth && isApiError(e) && e.code === "device_auth") return;
@@ -274,7 +274,7 @@ export function PtzPage({ paused }: { paused: boolean }) {
                       </div>
                     )}
                     {/* The backend offers zoom and presets for every PTZ camera
-                        without asking it (FE-08), so say so. */}
+                        without asking it, so say so. */}
                     <label className="w-full text-xs text-muted">
                       <span className="flex justify-between">
                         <span>Speed</span>

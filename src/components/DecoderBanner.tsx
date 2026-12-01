@@ -1,5 +1,5 @@
 // Persistent warning when this computer cannot decode H.265 in hardware.
-// The site's cameras send H.265, so live view and playback may not play.
+// Many cameras send H.265, so live view and playback may not play.
 // Data: decoder_capability (null while the start-up check runs; nothing is
 // shown when the result is unknown). The text is the backend's summary.
 

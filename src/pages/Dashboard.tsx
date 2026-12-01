@@ -1,9 +1,7 @@
 // Home: welcome banner, modules, today at a glance, system overview,
 // resources and recent events.
 // Every figure is read from the backend (dashboard); nothing is estimated
-// or hard-coded. Items in the reference with no data behind them (build
-// test progress, people count, peak activity, uptime percentage, campus
-// photograph) are left out.
+// or hard-coded; figures with no data behind them are left out.
 
 import {
   Bell,

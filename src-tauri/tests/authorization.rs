@@ -1,4 +1,4 @@
-//! Authorisation matrix for every Tauri command (audit finding QA-01).
+//! Authorisation matrix for every Tauri command.
 //!
 //! Each command in `src/commands.rs` forwards to one function in `src/api`.
 //! For every such function this file checks, through the public API:

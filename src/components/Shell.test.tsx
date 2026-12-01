@@ -172,9 +172,9 @@ describe("H.265 decoder warning", () => {
   });
 });
 
-// ---- D-07: a page is not loaded behind the required password change ----------
+// ---- A page is not loaded behind the required password change ----------
 
-describe("D-07 required password change", () => {
+describe("required password change", () => {
   it("does not load the page until the password is changed, then loads it", async () => {
     const { invoke } = await import("@tauri-apps/api/core");
     const calls = () => vi.mocked(invoke).mock.calls.filter((c) => c[0] === "camera_tree").length;

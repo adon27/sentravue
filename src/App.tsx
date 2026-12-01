@@ -21,7 +21,7 @@ export function App() {
       <Screen />
       {askClose && (
         // Above the lock screen (z-[100]): the X also asks while the session is
-        // locked, and a dialog hidden behind it made the first X look ignored (D-12).
+        // locked, and a dialog hidden behind it made the first X look ignored.
         <div data-close-confirm className="relative z-[200]">
           <Confirm
             title="Close Sentravue?"

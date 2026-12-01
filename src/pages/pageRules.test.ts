@@ -1,5 +1,5 @@
-// Small rules behind the usability and safety fixes (audit of the pages
-// other than Live View and Playback): confirmation texts, Home health,
+// Small rules behind the usability and safety fixes on the pages
+// other than Live View and Playback: confirmation texts, Home health,
 // warnings before data is lost, readable names.
 
 import { describe, expect, it } from "vitest";

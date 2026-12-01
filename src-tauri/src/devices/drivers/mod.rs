@@ -1,5 +1,5 @@
 //! Vendor drivers: open HTTP APIs used instead of the manufacturers'
-//! closed SDKs (see `AD-ASSETS/Sentravue-Handover.md`, sections 8 and 10).
+//! closed SDKs.
 //!
 //! - Dahua recorders and cameras: CGI over HTTP with Digest
 //!   (`/cgi-bin/magicBox.cgi`, `configManager.cgi`, `global.cgi`).
@@ -285,7 +285,7 @@ pub struct DiskInfo {
 /// What a recorder says about its storage.
 ///
 /// The requests and reply formats come from the vendors' published APIs
-/// and have NOT been run against the site's recorders yet, so parsing is
+/// and have NOT been run against real recorders yet, so parsing is
 /// tolerant: a missing field leaves a value unknown rather than failing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StorageStatus {
@@ -389,7 +389,7 @@ pub async fn detect_driver(host: &str, http_port: u16, use_https: bool) -> Optio
 }
 
 /// Device kind from a Hikvision model name. Hikvision's own `deviceType`
-/// is unreliable on these DVRs (the site's DS-7A08HQHI-K1 reports "IPC").
+/// is unreliable on these DVRs (a DS-7A08HQHI-K1 reports "IPC").
 pub fn hikvision_kind_from_model(model: &str) -> Option<&'static str> {
     let m = model.trim().to_ascii_uppercase();
     if m.starts_with("DS-2C") || m.starts_with("DS-2D") || m.starts_with("DS-2X") {
@@ -455,7 +455,7 @@ pub async fn set_ntp(creds: &DeviceCredentials, server: &str, interval_minutes: 
 }
 
 /// Device local time minus PC local time. Both are wall-clock times in
-/// their own zone; the site runs one zone (IST), so a difference is drift.
+/// their own zone; an installation normally runs in one zone, so a difference is drift.
 pub fn skew_secs(device: NaiveDateTime, pc: NaiveDateTime) -> i64 {
     (device - pc).num_seconds()
 }

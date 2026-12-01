@@ -6,6 +6,8 @@ behaviour and data formats between releases.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-01
+
 ### Fixed
 
 - Playback: on 1366×768 screens the Exports and Full screen buttons were
@@ -23,6 +25,11 @@ behaviour and data formats between releases.
   size now follows the screen's 16:9-equivalent width, and 8K and 5K screens
   left at 100% Windows scaling get 400% and 250%. New manual sizes: 250%,
   300% and 400%, for TVs watched from across a room.
+
+## [0.1.0] - development preview
+
+First development build. **Not a stable release**; several modules are
+missing (see the README status table).
 
 ### Changed
 
@@ -43,11 +50,6 @@ behaviour and data formats between releases.
   old folder, keeps the automatic sign-in and removes the old start-up entry.
 - Recorder passwords saved by CUL VMS are still decrypted; nothing has to be
   re-entered. The compatibility code is in `src-tauri/src/legacy.rs`.
-
-## [0.1.0] - development preview
-
-First development build. **Not a stable release**; several modules are
-missing (see the README status table).
 
 ### Added
 
@@ -92,7 +94,7 @@ missing (see the README status table).
 - Windows NSIS installer configuration; CI workflows (not yet run on GitHub).
 - Start-up H.265 check: each graphics adapter is asked (Direct3D 11) for
   the HEVC decoder profiles, and Windows for an HEVC decoder component. A
-  computer that cannot decode H.265 gets a clear warning event (the site's
+  computer that cannot decode H.265 gets a clear warning event (many
   cameras send H.265 only); the result is in Diagnostics and available to
   the UI (`decoder_capability`).
 - The installer contains Microsoft's WebView2 offline installer, so it
@@ -122,7 +124,7 @@ missing (see the README status table).
   `recorder_disk_ok`). Latest results per recorder and camera through the
   `recording_health` command. At most 4 recorders at a time; offline
   recorders and recorders rejecting the password are not contacted. Not
-  yet run against the site's recorders.
+  yet run against real recorders.
 - Panics are written to the log file with their location and thread.
 - Device and channel status changes are written to the log.
 - Shared data per computer: the database, logs and backups live in
@@ -172,7 +174,7 @@ missing (see the README status table).
   5 min); no login is tried while a device's password is rejected, and a
   refused subscription waits for the device settings to change. New
   setting "Receive alarms from recorders" (on by default). **Not yet run
-  against the site's recorders.**
+  against real recorders.**
 - Device time sync: set the clock of selected or all Dahua and Hikvision
   devices to this computer's time (`sync_device_time`). Each device is
   read before and after, and only counts as synced when the read-back
@@ -180,7 +182,7 @@ missing (see the README status table).
   (setting "Daily device time sync", off by default). Devices can be
   switched to an NTP server (`enable_device_ntp`). All changes are
   audited. The device-side calls follow the vendors' published APIs and
-  have not yet been run against the site's recorders.
+  have not yet been run against real recorders.
 - Device search finds Dahua and Hikvision devices. The address-range
   scan (which crosses routers) identifies each candidate with one
   request without credentials: Dahua by its login realm, which also gives
@@ -222,11 +224,10 @@ missing (see the README status table).
   restore is recorded in the restored database's audit log; recording
   files the restored database does not list are reported (not deleted).
 - Age retention now also expires recordings in disabled storage locations;
-  free-space checks and alarms still skip them (BE-06, OPS-10).
+  free-space checks and alarms still skip them.
 - Migration 0006 adds an index on recordings (location, start time), so a
-  retention pass no longer scans the whole table (BE-08).
-- The recorder refuses to start new recordings once shutdown has begun
-  (BE-12).
+  retention pass no longer scans the whole table.
+- The recorder refuses to start new recordings once shutdown has begun.
 - Live View: recorders whose cameras have not been read yet (unreachable
   since they were added, or a refused password) are listed under
   "By recorder" with the reason, as SmartPSS lists offline devices. When
@@ -275,6 +276,5 @@ missing (see the README status table).
 
 ### Security
 
-- No known vulnerabilities at the time of writing; see
-  docs/SECURITY-ASSESSMENT.md for the assessment, its limits and the
-  dependency audit results.
+- No known vulnerabilities at the time of writing. Report one as described
+  in SECURITY.md.

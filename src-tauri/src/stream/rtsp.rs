@@ -267,7 +267,7 @@ mod tests {
         assert_eq!(classify(None, "stream Not Found"), Failure::NotFound);
     }
 
-    // Audit lead stream:rtsp-basic-auth-accepted-plaintext-password: a host
+    // A host
     // answering at a camera's address that asks for Basic must not receive
     // the password (vendored retina builds http-auth Digest-only).
     #[tokio::test]
@@ -277,7 +277,7 @@ mod tests {
         assert!(!seen.to_ascii_lowercase().contains("authorization:"), "no credentials sent:\n{seen}");
     }
 
-    /// .63 on site offers only Basic, on HTTP and RTSP alike. A device seen
+    /// An older Dahua recorder in field testing offers only Basic, on HTTP and RTSP alike. A device seen
     /// offering nothing else (StreamSource::basic_auth) gets the Basic
     /// sign-in, so its recordings can be played.
     #[tokio::test]

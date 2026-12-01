@@ -1,4 +1,4 @@
-// Error boundaries (audit FE-01 / ARC-06). A render error in one page must
+// Error boundaries. A render error in one page must
 // not blank the whole operator console: the page shows what failed and a
 // "Reload page" button, while the top bar, sidebar and locking keep working.
 // A last-resort boundary around the whole app offers to reload the window.

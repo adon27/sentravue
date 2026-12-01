@@ -131,7 +131,7 @@ Full instructions: [BUILD.md](BUILD.md). Running the tests: [CONTRIBUTING.md](CO
 
 ## Project status
 
-Sentravue **0.1.0** is the first public release. It has run day to day on a
+Sentravue **0.1** is the first public release series. It has run day to day on a
 CCTV desk with Dahua and Hikvision recorders. What each area has been tested
 with is listed below.
 

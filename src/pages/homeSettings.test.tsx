@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Stage 5 regression tests: Home, Settings sections, restricted users.
+// Regression tests: Home, Settings sections, restricted users.
 // Backend responses are mocked fixtures; the app never shows invented data.
 
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";

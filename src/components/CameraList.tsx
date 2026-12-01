@@ -196,7 +196,7 @@ export function CameraList({
     touched.current = true;
     const next = { ...prefs, ...p };
     setPrefs(next);
-    // Not saved if preferences could not be loaded (FE-02); the choice still applies here.
+    // Not saved if preferences could not be loaded; the choice still applies here.
     void patchLivePrefs({ cameraList: next }).catch(() => undefined);
   };
 

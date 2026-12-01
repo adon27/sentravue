@@ -245,8 +245,7 @@ pub fn validate_stream_url(field: &str, raw: &str) -> AppResult<String> {
 
 /// True when `a` and `b` name the same host (case-insensitive names; IP
 /// addresses compared as addresses, so `::1` and `[0:0::1]` match). A stored
-/// device password is only ever sent to the device's own host (audit lead
-/// devices:stored-credential-not-bound-to-destination-host).
+/// device password is only ever sent to the device's own host.
 pub fn same_host(a: &str, b: &str) -> bool {
     let norm = |h: &str| h.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
     let (a, b) = (norm(a), norm(b));
@@ -332,7 +331,7 @@ mod tests {
     #[test]
     fn host_validation() {
         assert_eq!(validate_host(" 192.168.1.10 ").unwrap(), "192.168.1.10");
-        assert_eq!(validate_host("NVR-01.Campus.local").unwrap(), "nvr-01.campus.local");
+        assert_eq!(validate_host("NVR-01.Example.local").unwrap(), "nvr-01.example.local");
         assert!(validate_host("fe80::1").is_ok());
         for bad in [
             "",

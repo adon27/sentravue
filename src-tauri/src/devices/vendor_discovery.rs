@@ -16,7 +16,7 @@
 //! through a router from the workstation, so the range scan with
 //! fingerprinting is the method that finds them there. SADP and DHIP
 //! formats follow public descriptions of the protocols and have not been
-//! tried against the site's devices.
+//! tried against real devices.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

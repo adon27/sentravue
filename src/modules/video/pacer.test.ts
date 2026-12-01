@@ -152,12 +152,12 @@ describe("presentation pacer", () => {
   });
 });
 
-// R-04: the Dahua .32 cameras capture at 25 fps and the encoder drops to
+// Some Dahua cameras capture at 25 fps and the encoder drops to
 // about 20 fps unevenly (timestamp steps 40/80 ms, with stretches of 40 ms).
 // A 2 s window really holds 35-43 pictures. The pacer must draw each one at
 // its own timestamp (not even them out) and lose none, with TCP arrival
 // jitter on top.
-describe("uneven source timing (R-04)", () => {
+describe("uneven source timing", () => {
   it("draws every picture, in order, within one screen refresh of when it can be", () => {
     const pattern = [40, 80, 40, 40, 80, 40, 80, 40, 40, 80];
     const steps: number[] = [];

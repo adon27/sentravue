@@ -1,6 +1,6 @@
 // Device time: set the recorders' clocks from this computer now, or point
 // them at an NTP server. Data: sync_device_time, enable_device_ntp. These
-// use the vendors' published APIs and have not yet been tried on the site's
+// use the vendors' published APIs and have not yet been tried on real
 // recorders, so results are reported exactly as the backend returns them.
 
 import { Clock } from "lucide-react";

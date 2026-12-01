@@ -38,7 +38,7 @@ export function DiscoveryDialog({
   /** Addresses added from these results in this session. */
   added?: Set<string>;
 }) {
-  // Ranges offered: the networks the site's devices are on, then authorised ones.
+  // Ranges offered: the networks known devices are on, then authorised ones.
   const devices = usePolling(() => api.listDevices().catch(() => []), 0);
   const networks = usePolling(() => api.listNetworks().catch(() => []), 0);
   const suggestions = Array.from(

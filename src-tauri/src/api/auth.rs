@@ -266,7 +266,7 @@ pub async fn unlock(core: &Core, token: &str, password: &str) -> AppResult<Sessi
 
 pub async fn change_password(core: &Core, token: &str, current: &str, new: &str) -> AppResult<()> {
     let s = core.sessions.authenticate_for_password_change(token)?;
-    // SEC-07: the current password is checked through the normal sign-in
+    // The current password is checked through the normal sign-in
     // path, so wrong guesses count towards the account lockout.
     if let Err(e) = users::confirm_password(&core.db, s.user_id, current).await {
         core.audit
@@ -482,7 +482,7 @@ mod tests {
         assert!(change_password(&f.core, "forged-token", ADMIN_PW, "x").await.is_err());
     }
 
-    /// SEC-06: a pending forced password change blocks every other command.
+    /// A pending forced password change blocks every other command.
     #[tokio::test]
     async fn forced_password_change_is_enforced_by_the_backend() {
         let f = fixture().await;
@@ -508,7 +508,7 @@ mod tests {
         assert!(session(&f.core, &s.token).is_ok(), "after the change everything works");
     }
 
-    /// SEC-07: wrong current passwords count towards lockout, and a change
+    /// Wrong current passwords count towards lockout, and a change
     /// ends the user's other sessions.
     #[tokio::test]
     async fn password_change_counts_failures_and_ends_other_sessions() {

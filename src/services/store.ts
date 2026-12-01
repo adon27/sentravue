@@ -146,7 +146,7 @@ export const useApp = create<State>((set, get) => ({
   openDevice: (id) => set({ page: "devices", focusDevice: id }),
 
   // Timers live in the snackbar list, which pauses them on hover and focus
-  // (FE-10). At most five are kept; sticky ones are dropped last. The same
+  //. At most five are kept; sticky ones are dropped last. The same
   // message again replaces the one showing (and restarts its time) instead of
   // stacking: five "No more frames here" were shown at once. Returns the id.
   toast: (kind, text, action, opts) => {
