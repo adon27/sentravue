@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sentravue — open-source video management for Dahua and Hikvision</title>
+<meta name="description" content="Free, open-source Windows app for Dahua and Hikvision NVRs, DVRs and IP cameras: live view, playback, PTZ and alarms in one window. An alternative to SmartPSS, KVMS Pro and iVMS-4200.">
+<link rel="canonical" href="https://adon27.github.io/sentravue/">
+<meta name="theme-color" content="#04060C">
+<meta name="color-scheme" content="dark">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sentravue">
+<meta property="og:title" content="Sentravue — every recorder, one window">
+<meta property="og:description" content="Free, open-source video management for Dahua and Hikvision recorders on Windows.">
+<meta property="og:url" content="https://adon27.github.io/sentravue/">
+<meta property="og:image" content="https://adon27.github.io/sentravue/assets/img/live-view.png">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="900">
+<meta property="og:image:alt" content="Sentravue Live View with 16 cameras">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" sizes="32x32" href="assets/img/favicon-32.png">
+<link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png">
+<link rel="preload" href="assets/fonts/archivo-latin-wdth-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+<script src="main.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="progress" aria-hidden="true"></div>
+
+<header class="site-header">
+  <nav class="nav wrap" aria-label="Main">
+    <a class="brand" href="#top"><img src="assets/img/favicon-32.png" alt="" width="28" height="28"><span class="wide">Sentravue</span></a>
+    <ul class="nav-links" id="nav-links">
+      <li><a class="ulink" href="#modules">Product</a></li>
+      <li><a class="ulink" href="#people">Who it’s for</a></li>
+      <li><a class="ulink" href="#tech">Technology</a></li>
+      <li><a class="ulink" href="#roadmap">Roadmap</a></li>
+      <li><a class="ulink" href="#docs">Docs</a></li>
+      <li class="nav-gh"><a class="ulink" href="https://github.com/adon27/sentravue">GitHub</a></li>
+    </ul>
+    <div class="nav-end">
+      <a class="btn btn-sm" href="#download">Download</a>
+      <button class="menu-button" id="menu-button" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Menu">
+        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16"></path><path d="M4 12h16"></path><path d="M4 17h16"></path></svg>
+      </button>
+    </div>
+  </nav>
+</header>
+
+<main id="main">
+
+<section class="hero wrap" id="top">
+  <p class="version mono"><span class="dot blink" aria-hidden="true"></span>{{VERSION}} for Windows 10 and 11</p>
+  <h1 class="wide h-xl">
+    <span class="word" style="animation-delay:.05s">Every</span> <span class="word" style="animation-delay:.15s">recorder.</span><br>
+    <span class="word accent" style="animation-delay:.3s">One</span> <span class="word accent" style="animation-delay:.4s">window.</span>
+  </h1>
+  <div class="hero-foot">
+    <p>Free, open-source video management for Dahua and Hikvision NVRs, DVRs and IP cameras. Live view, playback, PTZ and alarms in one desktop app, instead of SmartPSS, KVMS Pro and iVMS-4200 side by side.</p>
+    <div class="cta">
+      <a class="btn" href="https://github.com/adon27/sentravue/releases/latest">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"></path><path d="M7 10l5 5 5-5"></path><path d="M4 20h16"></path></svg>
+        Download for Windows</a>
+      <a class="ulink" href="https://github.com/adon27/sentravue">Source on GitHub →</a>
+    </div>
+  </div>
+</section>
+
+<section class="screen" aria-label="Live view">
+  <div class="screen-frame shot tilt">
+    <picture>
+      <source srcset="assets/img/live-view.webp" type="image/webp">
+      <img src="assets/img/live-view.png" width="1600" height="900" alt="Sentravue Live View showing 16 cameras of one recorder in a 4×4 grid" fetchpriority="high">
+    </picture>
+    <div class="tiles" aria-hidden="true">
+      <div class="boot" style="animation-delay:.40s">CH 01</div>
+      <div class="boot" style="animation-delay:.95s">CH 02</div>
+      <div class="boot" style="animation-delay:1.50s">CH 03</div>
+      <div class="boot" style="animation-delay:2.05s">CH 04</div>
+      <div class="boot" style="animation-delay:.51s">CH 05</div>
+      <div class="boot" style="animation-delay:1.06s">CH 06</div>
+      <div class="boot" style="animation-delay:1.61s">CH 07</div>
+      <div class="boot" style="animation-delay:1.72s">CH 08</div>
+      <div class="boot" style="animation-delay:.62s">CH 09</div>
+      <div class="boot" style="animation-delay:1.17s">CH 10</div>
+      <div class="boot" style="animation-delay:1.28s">CH 11</div>
+      <div class="boot" style="animation-delay:1.83s">CH 12</div>
+      <div class="boot" style="animation-delay:.73s">CH 13</div>
+      <div class="boot" style="animation-delay:.84s">CH 14</div>
+      <div class="boot" style="animation-delay:1.39s">CH 15</div>
+      <div class="boot" style="animation-delay:1.94s">CH 16</div>
+    </div>
+    <div class="scan" aria-hidden="true"></div>
+  </div>
+  <div class="screen-meta mono">
+    <span><span class="live blink" aria-hidden="true">●</span> LIVE <span data-timecode>--:--:--</span></span>
+    <span>16/16 streams · decoded by Windows, hardware-accelerated</span>
+  </div>
+</section>
+
+<div class="wrap">
+  <dl class="facts" aria-label="At a glance">
+    <div class="reveal"><dt class="wide">64</dt><dd>tiles on one wall, or custom grids up to 16×16</dd></div>
+    <div class="reveal"><dt class="wide">16×</dt><dd>playback speed across up to 16 synchronised windows</dd></div>
+    <div class="reveal"><dt class="wide">0</dt><dd>manufacturer SDKs bundled; no limit on devices or channels</dd></div>
+    <div class="reveal"><dt class="wide">0</dt><dd>accounts, cloud services or telemetry</dd></div>
+  </dl>
+</div>
+
+<section class="ticker-band" aria-label="Works with">
+  <ul class="ticker mono">
+    <li>Dahua NVR</li><li>Dahua XVR</li><li>Dahua HCVR (older firmware)</li><li>Hikvision NVR</li><li>Hikvision DVR</li><li>ONVIF cameras</li><li>RTSP streams</li><li>SmartPSS import</li><li>iVMS-4200 import</li>
+    <li aria-hidden="true">Dahua NVR</li><li aria-hidden="true">Dahua XVR</li><li aria-hidden="true">Dahua HCVR (older firmware)</li><li aria-hidden="true">Hikvision NVR</li><li aria-hidden="true">Hikvision DVR</li><li aria-hidden="true">ONVIF cameras</li><li aria-hidden="true">RTSP streams</li><li aria-hidden="true">SmartPSS import</li><li aria-hidden="true">iVMS-4200 import</li>
+  </ul>
+</section>
+
+<section class="why wrap section">
+  <h2 class="wide h-l reveal">Mixed fleets need one client, not three.</h2>
+  <div class="cols">
+    <p class="reveal">Sites that grow over the years end up with recorders from more than one vendor, and one client per brand. Operators switch between windows, each with its own device list, layouts and users.</p>
+    <p class="reveal">Sentravue talks to each recorder directly, over its own HTTP API, RTSP, the Dahua private protocol and ONVIF. No manufacturer SDK, no account, no cloud, no telemetry. Video never leaves your network.</p>
+    <p class="reveal">Moving over is an import, not a rebuild: Sentravue reads the device lists SmartPSS and iVMS-4200 export, and finds recorders on the LAN by itself.</p>
+  </div>
+</section>
+
+<section class="modules wrap section" id="modules" aria-labelledby="modules-title">
+  <div class="modules-media">
+    <h2 class="kicker mono" id="modules-title">The product</h2>
+    <div class="shot">
+      <picture>
+        <source srcset="assets/img/home.webp" type="image/webp">
+        <img src="assets/img/home.png" width="1600" height="900" loading="lazy" alt="Sentravue home screen: system overview, modules and today’s activity">
+      </picture>
+    </div>
+  </div>
+  <ol class="module-list">
+    <li><span class="bar" aria-hidden="true"></span><h3 class="wide focus-line">Live view</h3><p>1 to 64 tiles and custom grids up to 16×16. Drag a camera or a whole recorder in. Saved and shared layouts, digital zoom, snapshots, camera tours on a schedule.</p></li>
+    <li><span class="bar" aria-hidden="true"></span><h3 class="wide focus-line">Playback</h3><p>Recordings stored on Dahua and Hikvision recorders. Search by day, 1, 4, 9 or 16 synchronised windows on one timeline, 0.25× to 16×, frame step, clip export.</p></li>
+    <li><span class="bar" aria-hidden="true"></span><h3 class="wide focus-line">PTZ</h3><p>Pan, tilt, zoom, presets and tours, through ONVIF and through Dahua recorders.</p></li>
+    <li><span class="bar" aria-hidden="true"></span><h3 class="wide focus-line">Devices</h3><p>Automatic device-type detection, channel import, groups by site, building and floor, bulk operations, recorder time sync.</p></li>
+    <li><span class="bar" aria-hidden="true"></span><h3 class="wide focus-line">Monitoring</h3><p>Online and offline status in real time, recorder alarms for video loss, tamper and disk errors, and a check for recorders that stopped recording.</p></li>
+    <li><span class="bar" aria-hidden="true"></span><h3 class="wide focus-line">Local recording</h3><p>Manual, continuous and scheduled recording to local or network folders, stored as received in MP4 with SHA-256 checks.</p></li>
+    <li><span class="bar" aria-hidden="true"></span><h3 class="wide focus-line">Security</h3><p>No default password, Argon2id hashes, roles scoped per camera and group, idle lock, hash-chained audit log.</p></li>
+    <li><span class="bar" aria-hidden="true"></span><h3 class="wide focus-line">Administration</h3><p>Backup and restore, diagnostics with measured stream statistics, and a Windows group that controls who may use the app.</p></li>
+  </ol>
+</section>
+
+<section class="wrap section" id="people" aria-label="Who it’s for">
+  <div class="timeline" aria-hidden="true">
+    <div class="track"></div>
+    <div class="seg" style="left:0;width:22%"></div>
+    <div class="seg" style="left:27%;width:31%"></div>
+    <div class="seg" style="left:61%;width:9%"></div>
+    <div class="seg" style="left:74%;width:26%"></div>
+    <div class="hours mono"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
+    <div class="playhead"></div>
+  </div>
+  <div class="people">
+    <div>
+      <h2 class="wide h-m reveal">For the CCTV desk</h2>
+      <dl class="kv">
+        <div class="reveal"><dt>Live walls</dt><dd>Up to 64 tiles, full screen, automatic main or sub stream.</dd></div>
+        <div class="reveal"><dt>Find footage</dt><dd>Search a day, scrub one timeline across 16 cameras.</dd></div>
+        <div class="reveal"><dt>Export clips</dt><dd>MP4 with a SHA-256 and a report beside it.</dd></div>
+        <div class="reveal"><dt>Steer cameras</dt><dd>PTZ, presets and tours beside the live picture.</dd></div>
+      </dl>
+      <div class="shot drift">
+        <picture>
+          <source srcset="assets/img/ptz.webp" type="image/webp">
+          <img src="assets/img/ptz.png" width="1600" height="900" loading="lazy" alt="PTZ controls beside the live picture">
+        </picture>
+      </div>
+    </div>
+    <div>
+      <h2 class="wide h-m reveal">For IT</h2>
+      <dl class="kv">
+        <div class="reveal"><dt>Offline installer</dt><dd>WebView2 bundled. Access through a local Windows group.</dd></div>
+        <div class="reveal"><dt>Roles and scope</dt><dd>Permissions per camera and per group, idle lock.</dd></div>
+        <div class="reveal"><dt>Credentials</dt><dd>Recorder passwords encrypted with Windows DPAPI.</dd></div>
+        <div class="reveal"><dt>Audit and backup</dt><dd>Hash-chained audit log, backup and restore.</dd></div>
+        <div class="reveal"><dt>Unattended</dt><dd>Starts with Windows, restarts after a crash, recovers streams.</dd></div>
+        <div class="reveal"><dt>Network</dt><dd>Documented ports; video stays on your network.</dd></div>
+      </dl>
+      <div class="shot drift">
+        <picture>
+          <source srcset="assets/img/devices.webp" type="image/webp">
+          <img src="assets/img/devices.png" width="1600" height="900" loading="lazy" alt="Device list with status, model, ports and channels">
+        </picture>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="tech wrap section" id="tech" aria-labelledby="tech-title">
+  <h2 class="wide h-l reveal" id="tech-title">How it’s built.</h2>
+  <p class="lede">A Rust engine owns every camera connection, reconnection and health check. The interface talks to it only through permission-checked commands. Video reaches the screen over a loopback-only socket and is decoded by Windows’ own codecs, hardware-accelerated where available. No FFmpeg and no manufacturer SDK are bundled.</p>
+  <div class="path">
+    <div class="wire" aria-hidden="true"></div>
+    <div class="packet" aria-hidden="true"></div>
+    <ol aria-label="Video path from recorder to screen">
+      <li class="reveal"><span class="node" aria-hidden="true"></span><strong>Recorders and cameras</strong><span class="mono">Dahua, Hikvision, ONVIF, RTSP</span></li>
+      <li class="reveal"><span class="node" aria-hidden="true"></span><strong>Rust engine</strong><span class="mono">RTSP/RTP, Dahua TCP 37777 fallback, fan-out, reconnects</span></li>
+      <li class="reveal"><span class="node" aria-hidden="true"></span><strong>Loopback socket</strong><span class="mono">WebSocket on this PC only, single-use tickets</span></li>
+      <li class="reveal"><span class="node" aria-hidden="true"></span><strong>Windows codecs</strong><span class="mono">WebCodecs, H.264 and H.265, hardware decoding</span></li>
+      <li class="reveal"><span class="node" aria-hidden="true"></span><strong>Your screen</strong><span class="mono">React interface in a Tauri 2 window</span></li>
+    </ol>
+  </div>
+  <dl class="stack">
+    <div><dt>ENGINE</dt><dd>Rust, Tokio</dd></div>
+    <div><dt>APP SHELL</dt><dd>Tauri 2, WebView2</dd></div>
+    <div><dt>INTERFACE</dt><dd>React, TypeScript</dd></div>
+    <div><dt>STORAGE</dt><dd>SQLite with versioned migrations</dd></div>
+    <div><dt>PROTOCOLS</dt><dd>RTSP/RTP, ONVIF, Dahua HTTP API and 37777, Hikvision ISAPI</dd></div>
+    <div><dt>SECURITY</dt><dd>Argon2id, Windows DPAPI, hash-chained audit log</dd></div>
+  </dl>
+</section>
+
+<section class="roadmap wrap section" id="roadmap" aria-labelledby="roadmap-title">
+  <div>
+    <h2 class="wide h-l reveal" id="roadmap-title">Coming next.</h2>
+    <p class="lede">Sentravue 0.1 is an early release, already in daily use on a CCTV desk. These are not in it yet. Follow progress or ask for a feature on <a class="ulink" href="https://github.com/adon27/sentravue/issues">GitHub</a>.</p>
+  </div>
+  <ul>
+    <li class="reveal"><span class="mono" aria-hidden="true">01</span>ONVIF motion events and event-triggered recording</li>
+    <li class="reveal"><span class="mono" aria-hidden="true">02</span>Audio</li>
+    <li class="reveal"><span class="mono" aria-hidden="true">03</span>Playback from camera SD cards (ONVIF Profile G)</li>
+    <li class="reveal"><span class="mono" aria-hidden="true">04</span>Automatic updates</li>
+  </ul>
+</section>
+
+<section class="download" id="download" aria-labelledby="download-title">
+  <div class="download-inner wrap">
+    <div>
+      <h2 class="wide" id="download-title">Try it on your own recorders.</h2>
+      <div class="cta">
+        <a class="btn btn-dark" href="https://github.com/adon27/sentravue/releases/latest">Download {{VERSION}} for Windows</a>
+        <span class="mono">Windows 10/11 64-bit · Apache-2.0 · works offline</span>
+      </div>
+    </div>
+    <div class="steps-col">
+      <ol class="steps">
+        <li><strong>Install</strong>Choose “Anyone who uses this computer”. The installer needs no internet.</li>
+        <li><strong>Add recorders</strong>Scan the LAN, or import a SmartPSS or iVMS-4200 device list.</li>
+        <li><strong>Open Live View</strong>Drag a recorder onto the wall and every channel appears.</li>
+      </ol>
+      <p class="note">H.265 cameras need HEVC support in Windows; Sentravue checks at start-up and tells you.</p>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="site-footer wrap" id="docs">
+  <div class="footer-grid">
+    <div><a class="brand" href="#top"><img src="assets/img/favicon-32.png" alt="" width="28" height="28"><span class="wide">Sentravue</span></a></div>
+    <nav aria-labelledby="f-docs">
+      <h2 id="f-docs">DOCUMENTATION</h2>
+      <ul>
+        <li><a class="ulink" href="https://github.com/adon27/sentravue/blob/main/docs/USER-GUIDE.md">User guide</a></li>
+        <li><a class="ulink" href="https://github.com/adon27/sentravue/blob/main/docs/ADMIN-GUIDE.md">Administrator guide</a></li>
+        <li><a class="ulink" href="https://github.com/adon27/sentravue/blob/main/docs/SMARTPSS-TO-SENTRAVUE.md">Moving from SmartPSS</a></li>
+        <li><a class="ulink" href="https://github.com/adon27/sentravue/blob/main/docs/COMPATIBILITY.md">Compatibility</a></li>
+        <li><a class="ulink" href="https://github.com/adon27/sentravue/blob/main/docs/NETWORK-REQUIREMENTS.md">Network requirements</a></li>
+        <li><a class="ulink" href="https://github.com/adon27/sentravue/blob/main/BUILD.md">Build from source</a></li>
+      </ul>
+    </nav>
+    <nav aria-labelledby="f-project">
+      <h2 id="f-project">PROJECT</h2>
+      <ul>
+        <li><a class="ulink" href="https://github.com/adon27/sentravue">GitHub</a></li>
+        <li><a class="ulink" href="https://github.com/adon27/sentravue/releases">Releases</a></li>
+        <li><a class="ulink" href="https://github.com/adon27/sentravue/blob/main/CHANGELOG.md">Changelog</a></li>
+        <li><a class="ulink" href="https://github.com/adon27/sentravue/blob/main/SECURITY.md">Security policy</a></li>
+        <li><a class="ulink" href="https://github.com/adon27/sentravue/blob/main/LICENSE">Licence (Apache-2.0)</a></li>
+      </ul>
+    </nav>
+  </div>
+  <p class="legal">Sentravue is an independent project, written from scratch. It is not affiliated with, endorsed by or connected to Dahua Technology, Hikvision or any other manufacturer, and contains no code from their software or SDKs. Product names are trademarks of their owners, used only to describe compatibility.</p>
+  <p class="credit">Created and maintained by <a class="ulink" href="https://github.com/adon27">ADON DOMINIC</a></p>
+</footer>
+</body>
+</html>

@@ -40,3 +40,6 @@ AD-ASSETS/
 
 # Per-session cargo build folders
 src-tauri/target-*/
+
+# Website check screenshots
+scripts/site/out/
