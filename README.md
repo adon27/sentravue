@@ -15,7 +15,7 @@ DVRs and IP cameras.
 ![Platform: Windows 10/11 x64](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20x64-0078D6)
 [![Latest release](https://img.shields.io/github/v/release/adon27/sentravue?include_prereleases&label=release)](https://github.com/adon27/sentravue/releases/latest)
 
-**[Download for Windows](https://github.com/adon27/sentravue/releases/latest)**
+**[Download for Windows](https://github.com/adon27/sentravue/releases/latest)** · [Website](https://adon27.github.io/sentravue/)
 
 </div>
 
