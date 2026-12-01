@@ -482,7 +482,7 @@ async function main() {
       .map((e) => (e.getAttribute("aria-label") || e.textContent || e.tagName).trim().slice(0, 40));
   })()`;
 
-  await step("every main screen fits 1366x768 and 3840x2160 without cut-off controls", async () => {
+  await step("every main screen fits laptop, ultrawide and TV sizes without cut-off controls", async () => {
     const pages = [
       ["Home", "home"],
       ["Live View", "live"],
@@ -492,9 +492,16 @@ async function main() {
       ["Settings", "settings"],
     ];
     try {
+      // CSS pixels, i.e. after Windows display scaling. Screen size in inches
+      // does not matter: a 32" or 55" TV is 1920x1080 or 3840x2160.
       for (const [w, h, tag] of [
-        [1366, 768, "1366x768"],
-        [3840, 2160, "3840x2160"],
+        [1366, 768, "1366x768"], // small laptop
+        [1920, 1080, "1920x1080"], // Full HD TV or monitor; 4K TV at 200 %
+        [2560, 1440, "2560x1440"], // QHD monitor; 4K TV at 150 %
+        [2560, 1080, "2560x1080"], // 21:9 ultrawide
+        [3440, 1440, "3440x1440"], // 34" 21:9 ultrawide
+        [5120, 1440, "5120x1440"], // 49" 32:9 super-ultrawide
+        [3840, 2160, "3840x2160"], // 4K TV or monitor at 100 %
       ]) {
         await send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });
         for (const [label, id] of pages) {

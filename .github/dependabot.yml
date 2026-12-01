@@ -1,0 +1,31 @@
+version: 2
+updates:
+  # Rust dependencies of the app. Only security updates are wanted, so
+  # routine version-update pull requests are turned off (limit 0); security
+  # updates still run and follow the ignore list below.
+  - package-ecosystem: cargo
+    directory: /src-tauri
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    ignore:
+      # RUSTSEC-2024-0429 / GHSA-wrw7-89jp-8q8g, glib < 0.20 (unsound
+      # VariantStrIter). glib 0.18 comes only from Tauri's Linux desktop layer
+      # (tauri -> tao/muda/tray-icon -> gtk 0.18 -> glib 0.18), which Tauri 2
+      # still pins, so Dependabot cannot update it and fails. Sentravue is
+      # built for Windows only, where glib is not compiled at all
+      # (`cargo tree -i glib --target x86_64-pc-windows-msvc` prints nothing).
+      # REMOVE when Tauri depends on gtk-rs 0.20 or newer.
+      - dependency-name: glib
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
