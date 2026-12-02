@@ -111,6 +111,7 @@ export function LoginScreen() {
   const [remember, setRemember] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [forgot, setForgot] = useState(false);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -149,8 +150,69 @@ export function LoginScreen() {
         <Button type="submit" variant="primary" busy={busy} className="w-full">
           Sign in
         </Button>
+        <div className="text-center">
+          <button type="button" className="min-h-6 px-1 text-[12.5px] font-medium text-accent hover:underline" onClick={() => setForgot(true)}>
+            Forgot password?
+          </button>
+        </div>
       </form>
+      {forgot && <ForgotPasswordDialog initialUsername={username} onClose={() => setForgot(false)} />}
     </AuthFrame>
+  );
+}
+
+/**
+ * Forgotten password. Operators ask a Sentravue administrator; an administrator
+ * (or anyone) can have the password reset by someone with Windows administrator
+ * rights on this computer, who approves the Windows prompt. The temporary
+ * password is shown by Windows, not here.
+ */
+export function ForgotPasswordDialog({ initialUsername, onClose }: { initialUsername: string; onClose: () => void }) {
+  const [username, setUsername] = useState(initialUsername);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const reset = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api.requestPasswordReset(username.trim());
+      setDone(true);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title="Forgot password" onClose={onClose} width={460}>
+      <form onSubmit={reset} className="space-y-3 text-[13px]">
+        <p>
+          <strong>Operators:</strong> ask a Sentravue administrator to set a new password for you in Users.
+        </p>
+        <p>
+          <strong>Administrators</strong>, or when no administrator can sign in: someone with Windows administrator rights on this computer
+          can reset the password. Windows asks for their approval, then shows a temporary password. You choose a new password at the next
+          sign-in.
+        </p>
+        <Field label="Sentravue user name">
+          <Input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required disabled={done} />
+        </Field>
+        {done && <Notice tone="ok">Password reset. Sign in with the temporary password Windows showed; Sentravue then asks for a new one.</Notice>}
+        {error && <Notice tone="crit">{error}</Notice>}
+        <div className="flex justify-end gap-2 pt-1">
+          <Button onClick={onClose}>{done ? "Back to sign-in" : "Cancel"}</Button>
+          {!done && (
+            <Button type="submit" variant="primary" busy={busy} disabled={username.trim() === ""}>
+              Reset with Windows administrator rights…
+            </Button>
+          )}
+        </div>
+      </form>
+    </Modal>
   );
 }
 

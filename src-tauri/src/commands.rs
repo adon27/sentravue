@@ -52,6 +52,11 @@ async fn login(core: Ctx<'_>, username: String, password: String, remember: bool
 }
 
 #[tauri::command]
+async fn request_password_reset(core: Ctx<'_>, username: String) -> AppResult<()> {
+    auth::request_password_reset(&core, &username).await
+}
+
+#[tauri::command]
 async fn auto_login(core: Ctx<'_>) -> AppResult<Option<SessionInfo>> {
     auth::auto_login(&core).await
 }
@@ -681,6 +686,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
         app_status,
         setup_admin,
         login,
+        request_password_reset,
         auto_login,
         logout,
         session_info,

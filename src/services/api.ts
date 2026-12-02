@@ -834,6 +834,8 @@ export const api = {
   login: (username: string, password: string, remember: boolean) =>
     call<SessionInfo>("login", { username, password, remember }, false),
   autoLogin: () => call<SessionInfo | null>("auto_login", {}, false),
+  /** Forgotten password: resets it with Windows administrator rights (Windows asks for approval). */
+  requestPasswordReset: (username: string) => call<void>("request_password_reset", { username }, false),
   logout: () => call<void>("logout"),
   sessionInfo: () => call<SessionInfo>("session_info"),
   lock: () => call<void>("lock_session"),

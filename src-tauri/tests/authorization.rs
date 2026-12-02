@@ -174,6 +174,10 @@ const UNAUTHENTICATED_BY_DESIGN: &[(&str, &str)] = &[
     ("setup_admin", "creates the first administrator; refused once one exists"),
     ("login", "sign-in"),
     ("auto_login", "opt-in automatic sign-in with a DPAPI-protected secret"),
+    (
+        "request_password_reset",
+        "forgotten password: starts the reset elevated; the Windows administrator prompt is the check",
+    ),
     ("logout", "idempotent: an unknown token is a successful no-op"),
     ("confirm_close", "closes the window after the user confirms; anyone at the desk can press X anyway"),
 ];
@@ -822,6 +826,8 @@ async fn unauthenticated_commands_behave_as_documented() {
     assert!(auth::setup_admin(c, "second-admin", "", "second-admin-password-1").await.is_err(), "setup runs once");
     assert!(matches!(auth::login(c, "admin", "wrong-password").await, Err(AppError::BadCredentials)));
     assert!(auth::auto_login(c).await.unwrap().is_none(), "no automatic sign-in was enabled");
+    // An invalid user name is refused before any Windows prompt.
+    assert!(matches!(auth::request_password_reset(c, "x").await, Err(AppError::Invalid(_))));
     for token in FORGED {
         assert!(auth::logout(c, token).await.is_ok(), "logout of an unknown token is a no-op");
     }
