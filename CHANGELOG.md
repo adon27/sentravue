@@ -6,6 +6,16 @@ behaviour and data formats between releases.
 
 ## [Unreleased]
 
+### Added
+
+- Forgotten passwords: **Forgot password?** on the sign-in screen. Operators
+  are pointed to an administrator; any account, including the last
+  administrator, can be reset by someone with Windows administrator rights on
+  the computer (Windows asks for approval). Sentravue shows a temporary
+  password once and asks for a new one at the next sign-in; the reset is
+  audited. Also from an elevated terminal:
+  `Sentravue.exe --reset-password <user name>`.
+
 ## [0.1.1] - 2026-12-01
 
 ### Fixed

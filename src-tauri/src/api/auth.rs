@@ -264,6 +264,26 @@ pub async fn unlock(core: &Core, token: &str, password: &str) -> AppResult<Sessi
     }
 }
 
+/// "Forgot password?" on the sign-in screen: starts the password reset with
+/// Windows administrator rights (see `password_reset`). Needs no session:
+/// the Windows administrator prompt is the check, and without its approval
+/// nothing changes. Returns once the reset has finished.
+pub async fn request_password_reset(core: &Core, username: &str) -> AppResult<()> {
+    let name = users::validate_username(username)?;
+    let dir = core.paths.data_dir.clone();
+    let launched = name.clone();
+    let code = tokio::task::spawn_blocking(move || crate::password_reset::launch_elevated(&dir, &launched))
+        .await
+        .map_err(|e| AppError::internal(format!("reset task failed: {e}")))??;
+    use crate::password_reset::exit;
+    match code {
+        exit::DONE => Ok(()),
+        exit::UNKNOWN_USER => Err(AppError::NotFound(format!("user '{name}'"))),
+        exit::NOT_ELEVATED => Err(AppError::invalid("Windows administrator rights were not granted")),
+        _ => Err(AppError::internal("the password reset did not finish; see the message Windows showed")),
+    }
+}
+
 pub async fn change_password(core: &Core, token: &str, current: &str, new: &str) -> AppResult<()> {
     let s = core.sessions.authenticate_for_password_change(token)?;
     // The current password is checked through the normal sign-in

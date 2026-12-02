@@ -78,7 +78,7 @@ macro_rules! user_select {
     };
 }
 
-fn validate_username(name: &str) -> AppResult<String> {
+pub(crate) fn validate_username(name: &str) -> AppResult<String> {
     let name = name.trim();
     let ok = (3..=64).contains(&name.chars().count())
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@'));

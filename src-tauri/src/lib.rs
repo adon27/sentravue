@@ -14,6 +14,7 @@ pub mod devices;
 pub mod error;
 pub mod events;
 pub mod legacy;
+pub mod password_reset;
 pub mod platform;
 pub mod recording;
 pub mod recording_health;
@@ -337,6 +338,13 @@ pub mod close_guard {
 
 pub fn run() {
     install_panic_hook();
+    // A password reset (started elevated from the sign-in screen, or by a
+    // Windows administrator) runs on its own: no window, no single-instance
+    // hand-over to a running copy, no devices.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = password_reset::handle(&args) {
+        std::process::exit(code as i32);
+    }
     let app = tauri::Builder::default()
         // Must be the first plugin: a second copy exits here, before it
         // opens the database or connects to any device, so streams are

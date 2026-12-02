@@ -71,8 +71,8 @@ workstations (camera passwords are encrypted for the Windows account).
 
 There is no default password. The first screen creates the administrator
 account (password: at least 10 characters with letters and a digit or
-symbol). Keep it safe: there is no recovery mechanism other than another
-administrator resetting it or restoring a backup.
+symbol). Keep it safe. If it is forgotten, see
+[Forgotten passwords](#forgotten-passwords).
 
 ## Adding devices
 
@@ -135,6 +135,32 @@ not editable), Operator, Viewer. Create roles as needed:
 Users: set "Must change password at next sign-in" for new accounts.
 Deactivate rather than delete to keep the account name reserved. The last
 active administrator cannot be removed, demoted or deactivated.
+
+### Forgotten passwords
+
+- **An operator or viewer** forgot their password: an administrator opens
+  Users & Permissions → Users, edits the account, types a new password in
+  *New password* and ticks *Must change password at next sign-in*.
+- **An administrator** forgot their password, or nobody who can manage users
+  can sign in: on the sign-in screen choose **Forgot password?**, type the
+  Sentravue user name and choose **Reset with Windows administrator
+  rights…**. Windows asks for approval by an account with Windows
+  administrator rights on this computer. Sentravue then shows a temporary
+  password once; sign in with it and choose a new password.
+
+The same reset from a terminal opened with *Run as administrator* (for an
+*only for me* install the program is in `%LOCALAPPDATA%\Sentravue`):
+
+```powershell
+& "C:\Program Files\Sentravue\Sentravue.exe" --reset-password <user name>
+```
+
+The reset clears the account's lockout, never shows or stores the old
+password, and is recorded in the audit log as `user.password_reset` with
+the Windows account that approved it. It works only with Windows
+administrator rights: anyone with those rights can already take over the
+data folder, so it gives them nothing new. Restoring a backup does not help
+with a forgotten password; it brings back the passwords of the backup.
 
 ## Settings
 

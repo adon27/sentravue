@@ -6,7 +6,10 @@ can see and do depends on the role your administrator gave you.
 ## Signing in and locking
 
 Sign in with your Sentravue user name and password. After five wrong
-passwords the account is locked for 15 minutes.
+passwords the account is locked for 15 minutes. Forgot your password? Choose
+**Forgot password?** on the sign-in screen: an administrator can set a new
+one for you, and a Windows administrator of the computer can reset any
+account, including an administrator's.
 
 Lock the screen with the padlock button at the bottom left whenever you
 leave the workstation; it also locks by itself after a period without
