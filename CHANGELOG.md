@@ -6,6 +6,8 @@ behaviour and data formats between releases.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-02
+
 ### Added
 
 - Forgotten passwords: **Forgot password?** on the sign-in screen. Operators
