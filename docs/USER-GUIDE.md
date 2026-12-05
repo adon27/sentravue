@@ -57,6 +57,9 @@ changes.
   favourite; the bin deletes the layout (cameras stay on screen).
 - Your current arrangement is remembered between sessions on this computer.
 
+Sentravue starts in full screen. **F11** leaves and returns to full screen;
+**Alt+F4** closes it (it asks first).
+
 ### Working with a tile
 
 | Action | Mouse | Keyboard |
@@ -67,7 +70,7 @@ changes.
 | Remove from view | Right-click → Remove | Delete |
 | Main / sub stream | Right-click → Switch to… | – |
 | PTZ | Right-click → Open PTZ controls | – |
-| Full screen | Expand button | F or F11 (Esc to leave) |
+| Full screen | Expand button | F (Esc to leave) |
 | Information overlay | (i) button | I |
 | Layout presets | Buttons | 1–7 |
 

@@ -1,6 +1,6 @@
 [package]
 name = "sentravue"
-version = "0.1.2"
+version = "0.1.3"
 description = "Sentravue - open-source video management system for Dahua and Hikvision recorders"
 authors = ["ADON DOMINIC"]
 license = "Apache-2.0"
