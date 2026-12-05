@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useApp } from "./services/store";
+import { toggleWindowFullscreen } from "./services/windowFullscreen";
 import { LockScreen, LoginScreen, SetupScreen } from "./pages/Auth";
 import { Shell } from "./components/Shell";
 import { Confirm, Spinner } from "./components/ui";
@@ -15,6 +16,16 @@ export function App() {
     return () => {
       void un.then((f) => f());
     };
+  }, []);
+  // The app starts full screen, without a title bar: F11 leaves and returns.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "F11" || e.repeat) return;
+      e.preventDefault();
+      void toggleWindowFullscreen();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
   return (
     <>

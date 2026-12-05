@@ -6,6 +6,15 @@ behaviour and data formats between releases.
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-05
+
+### Changed
+
+- Sentravue now starts in full screen. F11 leaves and returns to full screen;
+  Alt+F4 closes (it asks first). Leaving full screen in Live View or Playback
+  keeps the window as it was.
+- Home: removed the decorative circles from the welcome banner.
+
 ## [0.1.2] - 2026-12-02
 
 ### Added

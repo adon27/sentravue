@@ -4,8 +4,8 @@
 // (modules/playback) is unchanged; one camera plays at a time.
 
 import { Camera, ChevronLeft, ChevronRight, Download, Expand, FastForward, Minimize2, Pause, Play, PlaySquare, RefreshCw, Rewind, Search as SearchIcon, Scissors, X } from "lucide-react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { windowFullscreen } from "../services/windowFullscreen";
 import { api, errorMessage, type DeviceRecordings, type Recording } from "../services/api";
 import { formatDateTime, formatDuration } from "../services/format";
 import { saveSnapshot, snapshotName } from "../services/snapshot";
@@ -77,15 +77,6 @@ function localBars(list: Span[]): Bar[] {
 export interface SplitMarks {
   from: number | null;
   to: number | null;
-}
-
-/** Puts the application window in or out of full screen; nothing outside the desktop shell. */
-async function windowFullscreen(on: boolean) {
-  try {
-    await getCurrentWindow().setFullscreen(on);
-  } catch {
-    // Browser preview or tests: only the in-page full-size view applies.
-  }
 }
 
 /** Windows further apart than this from the selected one are re-aligned. */

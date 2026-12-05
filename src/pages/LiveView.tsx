@@ -9,7 +9,6 @@
 // Layout follows SmartPSS so operators keep their habits: camera list and
 // Views on the left, one control bar along the bottom of the grid.
 
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   AlertTriangle,
   Camera,
@@ -35,6 +34,7 @@ import {
   Video,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { windowFullscreen } from "../services/windowFullscreen";
 import { api, errorMessage, type Layout, type StreamProfile, type TreeChannel } from "../services/api";
 import { formatBitrate } from "../services/format";
 import { saveSnapshot, snapshotName } from "../services/snapshot";
@@ -621,18 +621,13 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
 
   const setFull = useCallback(async (next: boolean) => {
     setFullscreen(next);
-    try {
-      await getCurrentWindow().setFullscreen(next);
-    } catch {
-      // Outside the desktop shell (browser preview) only the in-page
-      // full-size view applies.
-    }
+    await windowFullscreen(next);
   }, []);
   const toggleFullscreen = useCallback(() => setFull(!fullscreen), [fullscreen, setFull]);
 
   useEffect(
     () => () => {
-      void getCurrentWindow().setFullscreen(false).catch(() => undefined);
+      void windowFullscreen(false);
       window.clearTimeout(exitTimer.current);
     },
     [],
@@ -715,7 +710,6 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
         break;
       case "f":
       case "F":
-      case "F11":
         void toggleFullscreen();
         break;
       case "s":

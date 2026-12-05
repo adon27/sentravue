@@ -497,8 +497,6 @@ export function DashboardPage({ eventTick }: { eventTick: number }) {
             style={{ background: "radial-gradient(120% 140% at 85% 20%, #2b6fe6 0%, #173b78 38%, #0e1a33 75%)" }}
             aria-label="Welcome"
           >
-            <div aria-hidden className="absolute -right-8 -top-10 h-80 w-80 rounded-full border-[40px] border-white/5" />
-            <div aria-hidden className="absolute right-32 top-14 h-44 w-44 rounded-full border-[24px] border-white/[0.04]" />
             <div className="relative flex items-center gap-5">
               <Logo size={64} />
               <div className="min-w-0">
