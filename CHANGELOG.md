@@ -6,6 +6,14 @@ behaviour and data formats between releases.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-05
+
+### Added
+
+- Password reset: the window that shows the temporary password has a
+  **Copy password** button. It copies only the password and keeps it out of
+  the Windows clipboard history.
+
 ## [0.1.3] - 2026-12-05
 
 ### Changed

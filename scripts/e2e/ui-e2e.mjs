@@ -519,6 +519,33 @@ async function main() {
     }
   });
 
+  await step("full screen: starts on, survives a video view, F11 leaves and returns", async () => {
+    const isFull = () => evaluate(`window.__TAURI_INTERNALS__.invoke("plugin:window|is_fullscreen", { label: "main" })`);
+    const press = async (key, vk) => {
+      for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key, code: key.length === 1 ? "Key" + key.toUpperCase() : key, windowsVirtualKeyCode: vk });
+      await sleep(1200);
+    };
+    const expect = async (want, when) => { if ((await isFull()) !== want) throw new Error(`${when}: full screen is ${!want}`); };
+    await expect(true, "at the start");
+    for (const page of ["Live View", "Playback"]) {
+      await click(page, "nav[aria-label=Main] button");
+      await sleep(900);
+      await press("f", 70);
+      await press("Escape", 27);
+      await expect(true, `after F and Esc in ${page}`);
+    }
+    await press("F11", 122);
+    await expect(false, "after F11");
+    await click("Live View", "nav[aria-label=Main] button");
+    await sleep(900);
+    await press("f", 70);
+    await expect(true, "after F in Live View");
+    await press("Escape", 27);
+    await expect(false, "after Esc in Live View");
+    await press("F11", 122);
+    await expect(true, "after F11 again");
+  });
+
   await step("reduced motion turns animations off", async () => {
     await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
     try {

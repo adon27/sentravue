@@ -97,17 +97,7 @@ pub fn run(args: ResetArgs) -> u32 {
     }
     match reset(&db_file, &args.username) {
         Ok(temporary) => {
-            show(
-                &format!(
-                    "The password of Sentravue user \"{}\" was reset.\n\n\
-                     Temporary password:  {temporary}\n\n\
-                     Sign in with it now; Sentravue then asks for a new password. \
-                     This is the only time the temporary password is shown \
-                     (press Ctrl+C to copy this message).",
-                    args.username.trim()
-                ),
-                false,
-            );
+            show_temporary(args.username.trim(), &temporary);
             exit::DONE
         }
         Err(AppError::NotFound(_)) => {
@@ -133,6 +123,149 @@ fn reset(db_file: &Path, username: &str) -> AppResult<String> {
         db.close().await;
         result
     })
+}
+
+fn temporary_message(username: &str, temporary: &str) -> String {
+    format!(
+        "The password of Sentravue user \"{username}\" was reset.\n\n\
+         Temporary password:  {temporary}\n\n\
+         Sign in with it now; Sentravue then asks for a new password. \
+         This is the only time the temporary password is shown."
+    )
+}
+
+/// Shows the temporary password with a "Copy password" button. Falls back to
+/// a plain message box where the task dialog is not available.
+fn show_temporary(username: &str, temporary: &str) {
+    let message = temporary_message(username, temporary);
+    #[cfg(windows)]
+    if copy_dialog::show(&message, temporary) {
+        println!("{message}");
+        return;
+    }
+    show(&message, false);
+}
+
+#[cfg(windows)]
+mod copy_dialog {
+    use windows::core::{s, w, HRESULT, PCWSTR};
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND, LPARAM, S_FALSE, S_OK, WPARAM};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    };
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::UI::Controls::{
+        TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TASKDIALOG_NOTIFICATIONS, TDCBF_OK_BUTTON, TDE_CONTENT,
+        TDF_ALLOW_DIALOG_CANCELLATION, TDM_SET_ELEMENT_TEXT, TDN_BUTTON_CLICKED, TD_INFORMATION_ICON,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+
+    const COPY: i32 = 100;
+    const CF_UNICODETEXT: u32 = 13;
+
+    struct State {
+        message: String,
+        password: Vec<u16>,
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Puts `bytes` on the open clipboard in `format`.
+    unsafe fn put(format: u32, bytes: &[u8]) -> windows::core::Result<()> {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+        let target = GlobalLock(memory);
+        if target.is_null() {
+            let _ = GlobalFree(Some(memory));
+            return Err(windows::core::Error::from_thread());
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), target.cast::<u8>(), bytes.len());
+        let _ = GlobalUnlock(memory);
+        // The clipboard owns the memory only when this succeeds.
+        if let Err(e) = SetClipboardData(format, Some(HANDLE(memory.0))) {
+            let _ = GlobalFree(Some(memory));
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Copies the password, and asks Windows to keep it out of the clipboard
+    /// history and cloud clipboard.
+    unsafe fn copy(owner: HWND, password: &[u16]) -> windows::core::Result<()> {
+        OpenClipboard(Some(owner))?;
+        let result = (|| {
+            EmptyClipboard()?;
+            let private = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
+            if private != 0 {
+                put(private, &[0])?;
+            }
+            let bytes: Vec<u8> = password.iter().flat_map(|u| u.to_le_bytes()).collect();
+            put(CF_UNICODETEXT, &bytes)
+        })();
+        let _ = CloseClipboard();
+        result
+    }
+
+    unsafe extern "system" fn on_event(
+        hwnd: HWND,
+        event: TASKDIALOG_NOTIFICATIONS,
+        wparam: WPARAM,
+        _lparam: LPARAM,
+        data: isize,
+    ) -> HRESULT {
+        if event != TDN_BUTTON_CLICKED || wparam.0 as i32 != COPY {
+            return S_OK;
+        }
+        // SAFETY: `data` points to the State that outlives the dialog.
+        let state = &*(data as *const State);
+        let note = match copy(hwnd, &state.password) {
+            Ok(()) => "Password copied.",
+            Err(_) => "The password could not be copied. Type it instead.",
+        };
+        let text = wide(&format!("{}\n\n{note}", state.message));
+        SendMessageW(
+            hwnd,
+            TDM_SET_ELEMENT_TEXT.0 as u32,
+            Some(WPARAM(TDE_CONTENT.0 as usize)),
+            Some(LPARAM(text.as_ptr() as isize)),
+        );
+        S_FALSE // keep the dialog open
+    }
+
+    /// False when the dialog could not be shown.
+    pub fn show(message: &str, password: &str) -> bool {
+        type TaskDialogIndirect =
+            unsafe extern "system" fn(*const TASKDIALOGCONFIG, *mut i32, *mut i32, *mut windows::core::BOOL) -> HRESULT;
+        let state = State { message: message.to_string(), password: wide(password) };
+        let content = wide(message);
+        let buttons = [TASKDIALOG_BUTTON { nButtonID: COPY, pszButtonText: w!("Copy password") }];
+        let config = TASKDIALOGCONFIG {
+            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+            dwFlags: TDF_ALLOW_DIALOG_CANCELLATION,
+            dwCommonButtons: TDCBF_OK_BUTTON,
+            pszWindowTitle: w!("Sentravue"),
+            Anonymous1: windows::Win32::UI::Controls::TASKDIALOGCONFIG_0 { pszMainIcon: TD_INFORMATION_ICON },
+            pszContent: PCWSTR(content.as_ptr()),
+            cButtons: 1,
+            pButtons: buttons.as_ptr(),
+            pfCallback: Some(on_event),
+            lpCallbackData: &state as *const State as isize,
+            ..Default::default()
+        };
+        // Looked up at run time: only programs with the Common Controls 6
+        // manifest have it, and linking it would stop the test binaries
+        // (which have no manifest) from starting.
+        // SAFETY: the signature matches TaskDialogIndirect, and everything
+        // `config` points to lives until the call returns.
+        unsafe {
+            let Ok(library) = LoadLibraryW(w!("comctl32.dll")) else { return false };
+            let Some(address) = GetProcAddress(library, s!("TaskDialogIndirect")) else { return false };
+            let dialog: TaskDialogIndirect = std::mem::transmute(address);
+            dialog(&config, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()).is_ok()
+        }
+    }
 }
 
 /// Shows a message to the operator (release builds have no console).
@@ -241,6 +374,13 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn temporary_message_names_the_user_and_password() {
+        let m = temporary_message("admin", "Abc123-xyz");
+        assert!(m.contains("\"admin\""));
+        assert!(m.contains("Temporary password:  Abc123-xyz"));
     }
 
     #[test]
