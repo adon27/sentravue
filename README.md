@@ -84,8 +84,9 @@ once depends on the PC and the network.
 
 ![PTZ controls](docs/screenshots/ptz.png)
 
-<sub>Screenshots show the built-in camera simulator (`tests/camsim`), captured
-full screen at 2560×1440 by `node scripts/e2e/ui-e2e.mjs --fullscreen`.</sub>
+<sub>Screenshots show the built-in camera simulator (`tests/camsim`) playing public-domain
+photographs ([credits](docs/PICTURE-CREDITS.md)), captured full screen at 2560×1440 by
+`node scripts/e2e/ui-e2e.mjs --fullscreen --photos <folder>`.</sub>
 
 ## How it works
 

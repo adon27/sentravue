@@ -25,11 +25,13 @@ pub struct RtspConfig {
     pub fps: u32,
     /// Frames per group of pictures (one IDR followed by P frames). 1..=16.
     pub gop: u32,
+    /// Photos shown instead of the colour bars (for documentation pictures).
+    pub photos: Arc<Vec<h264::Photo>>,
 }
 
 impl Default for RtspConfig {
     fn default() -> Self {
-        RtspConfig { channels: 4, fps: 10, gop: 10 }
+        RtspConfig { channels: 4, fps: 10, gop: 10, photos: Arc::default() }
     }
 }
 
@@ -80,6 +82,7 @@ struct Media {
 /// by every connection.
 #[derive(Default)]
 struct MediaCache {
+    photos: Arc<Vec<h264::Photo>>,
     entries: Mutex<HashMap<(u32, u32, u32), Arc<Media>>>,
 }
 
@@ -95,7 +98,13 @@ impl MediaCache {
             sps: h264::sps(width, height),
             pps: h264::pps(),
             idr: (0..PICTURES_PER_CYCLE)
-                .map(|step| h264::idr(&h264::test_picture(width, height, key.2, step), step % 2))
+                .map(|step| {
+                    let picture = match self.photos.get(key.2 as usize % self.photos.len().max(1)) {
+                        Some(photo) => h264::photo_picture(photo, width, height, step),
+                        None => h264::test_picture(width, height, key.2, step),
+                    };
+                    h264::idr(&picture, step % 2)
+                })
                 .collect(),
         });
         self.entries.lock().unwrap().entry(key).or_insert(media).clone()
@@ -113,7 +122,7 @@ pub async fn start(bind: &str, port: u16, config: RtspConfig) -> std::io::Result
     let listener = TcpListener::bind((bind, port)).await?;
     let port = listener.local_addr()?.port();
     let controls = Arc::new(Controls::default());
-    let cache = Arc::new(MediaCache::default());
+    let cache = Arc::new(MediaCache { photos: config.photos.clone(), ..MediaCache::default() });
     let ctl = controls.clone();
     tokio::spawn(async move {
         loop {

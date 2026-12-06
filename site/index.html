@@ -127,10 +127,42 @@
 <section class="modules wrap section" id="modules" aria-labelledby="modules-title">
   <div class="modules-media">
     <h2 class="kicker mono" id="modules-title">The product</h2>
-    <div class="shot">
-      <picture>
+    <div class="shot swap" data-swap>
+      <picture data-step="-1" class="on">
         <source srcset="assets/img/home.webp" type="image/webp">
-        <img src="assets/img/home.png" width="1600" height="900" loading="lazy" alt="Sentravue home screen: system overview, modules and today’s activity">
+        <img src="assets/img/home.png" width="1600" height="900" alt="Sentravue home screen: system overview, modules and today’s activity">
+      </picture>
+      <picture data-step="0">
+        <source srcset="assets/img/live-view.webp" type="image/webp">
+        <img src="assets/img/live-view.png" width="1600" height="900" loading="lazy" alt="Live View: 16 cameras of one recorder in a 4×4 grid">
+      </picture>
+      <picture data-step="1">
+        <source srcset="assets/img/mod-playback.webp" type="image/webp">
+        <img src="assets/img/mod-playback.png" width="1600" height="900" loading="lazy" alt="Playback: one camera with the timeline, frame step and clip export">
+      </picture>
+      <picture data-step="2">
+        <source srcset="assets/img/ptz.webp" type="image/webp">
+        <img src="assets/img/ptz.png" width="1600" height="900" loading="lazy" alt="PTZ controls beside the live picture">
+      </picture>
+      <picture data-step="3">
+        <source srcset="assets/img/devices.webp" type="image/webp">
+        <img src="assets/img/devices.png" width="1600" height="900" loading="lazy" alt="Device list with status, model, ports and channels">
+      </picture>
+      <picture data-step="4">
+        <source srcset="assets/img/mod-monitoring.webp" type="image/webp">
+        <img src="assets/img/mod-monitoring.png" width="1600" height="900" loading="lazy" alt="Events and alerts list">
+      </picture>
+      <picture data-step="5">
+        <source srcset="assets/img/mod-recording.webp" type="image/webp">
+        <img src="assets/img/mod-recording.png" width="1600" height="900" loading="lazy" alt="Record schedule for every camera of a recorder">
+      </picture>
+      <picture data-step="6">
+        <source srcset="assets/img/mod-security.webp" type="image/webp">
+        <img src="assets/img/mod-security.png" width="1600" height="900" loading="lazy" alt="Users and roles">
+      </picture>
+      <picture data-step="7">
+        <source srcset="assets/img/mod-admin.webp" type="image/webp">
+        <img src="assets/img/mod-admin.png" width="1600" height="900" loading="lazy" alt="Diagnostics with version, database, audit log and measured stream statistics">
       </picture>
     </div>
   </div>

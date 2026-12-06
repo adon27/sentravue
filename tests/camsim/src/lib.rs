@@ -36,6 +36,9 @@ pub struct SimConfig {
     pub ptz_channels: Vec<u32>,
     pub advertised_host: String,
     pub clock_skew_secs: i64,
+    /// Folder with `.ppm` photos shown instead of the colour bars, one per
+    /// channel in file-name order, repeated.
+    pub photos_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for SimConfig {
@@ -53,15 +56,37 @@ impl Default for SimConfig {
             ptz_channels: vec![1],
             advertised_host: "127.0.0.1".into(),
             clock_skew_secs: 0,
+            photos_dir: None,
         }
     }
 }
 
+/// Loads every `.ppm` photo of a folder, in file-name order.
+fn load_photos(dir: &std::path::Path) -> std::io::Result<Vec<h264::Photo>> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ppm")))
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .map(|p| {
+            h264::Photo::from_ppm(&std::fs::read(p)?).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: not a P6 PPM", p.display()))
+            })
+        })
+        .collect()
+}
+
 pub async fn start(config: SimConfig) -> std::io::Result<Simulator> {
+    let photos = match &config.photos_dir {
+        Some(dir) => Arc::new(load_photos(dir)?),
+        None => Arc::default(),
+    };
     let rtsp = rtsp::start(
         &config.bind,
         config.rtsp_port,
-        rtsp::RtspConfig { channels: config.channels, fps: config.fps, gop: config.gop },
+        rtsp::RtspConfig { channels: config.channels, fps: config.fps, gop: config.gop, photos },
     )
     .await?;
     if config.rtsp_auth {

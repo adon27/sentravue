@@ -254,6 +254,111 @@ pub fn test_picture(width: u32, height: u32, variant: u32, step: u32) -> Yuv {
     Yuv { width, height, y, u, v }
 }
 
+/// A photo as 8-bit RGB, loaded from a binary PPM (P6) file.
+#[derive(Debug)]
+pub struct Photo {
+    pub width: usize,
+    pub height: usize,
+    pub rgb: Vec<u8>,
+}
+
+impl Photo {
+    /// Reads a binary PPM (`P6`, 8 bits per channel).
+    pub fn from_ppm(data: &[u8]) -> Option<Photo> {
+        let mut pos = 0;
+        let mut token = || -> Option<String> {
+            loop {
+                while pos < data.len() && data[pos].is_ascii_whitespace() {
+                    pos += 1;
+                }
+                if pos < data.len() && data[pos] == b'#' {
+                    while pos < data.len() && data[pos] != b'\n' {
+                        pos += 1;
+                    }
+                } else {
+                    break;
+                }
+            }
+            let start = pos;
+            while pos < data.len() && !data[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            (pos > start).then(|| String::from_utf8_lossy(&data[start..pos]).into_owned())
+        };
+        if token()? != "P6" {
+            return None;
+        }
+        let width: usize = token()?.parse().ok()?;
+        let height: usize = token()?.parse().ok()?;
+        if token()? != "255" || width == 0 || height == 0 {
+            return None;
+        }
+        let start = pos + 1;
+        let rgb = data.get(start..start + width * height * 3)?.to_vec();
+        Some(Photo { width, height, rgb })
+    }
+}
+
+/// A photo as a camera picture: the centre part with the aspect ratio of
+/// the stream, reduced by averaging. `step` changes the luma by at most one
+/// level, like sensor noise, so the pictures of one cycle differ.
+pub fn photo_picture(photo: &Photo, width: u32, height: u32, step: u32) -> Yuv {
+    let (w, h) = (width as usize, height as usize);
+    // Source rectangle (cover): same aspect ratio as w:h, centred.
+    let (mut sw, mut sh) = (photo.width, photo.height);
+    if sw * h > sh * w {
+        sw = sh * w / h;
+    } else {
+        sh = sw * h / w;
+    }
+    let (ox, oy) = ((photo.width - sw) / 2, (photo.height - sh) / 2);
+    let mut rgb = vec![0i32; w * h * 3];
+    for py in 0..h {
+        let (y0, y1) = (oy + py * sh / h, (oy + (py + 1) * sh / h).max(oy + py * sh / h + 1));
+        for px in 0..w {
+            let (x0, x1) = (ox + px * sw / w, (ox + (px + 1) * sw / w).max(ox + px * sw / w + 1));
+            let (mut r, mut g, mut b, mut n) = (0, 0, 0, 0);
+            for sy in y0..y1.min(photo.height) {
+                for sx in x0..x1.min(photo.width) {
+                    let i = (sy * photo.width + sx) * 3;
+                    r += photo.rgb[i] as i32;
+                    g += photo.rgb[i + 1] as i32;
+                    b += photo.rgb[i + 2] as i32;
+                    n += 1;
+                }
+            }
+            let n = n.max(1);
+            let o = (py * w + px) * 3;
+            rgb[o] = r / n;
+            rgb[o + 1] = g / n;
+            rgb[o + 2] = b / n;
+        }
+    }
+    let mut y_plane = vec![0u8; w * h];
+    for i in 0..w * h {
+        let (r, g, b) = (rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]);
+        let noise = ((i as u32 ^ step.wrapping_mul(0x9E37_79B9)).wrapping_mul(2_654_435_761) >> 31) as i32;
+        y_plane[i] = (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16 + noise).clamp(16, 235) as u8;
+    }
+    let mut u = vec![128u8; w * h / 4];
+    let mut v = vec![128u8; w * h / 4];
+    for cy in 0..h / 2 {
+        for cx in 0..w / 2 {
+            let (mut r, mut g, mut b) = (0, 0, 0);
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let i = ((cy * 2 + dy) * w + cx * 2 + dx) * 3;
+                r += rgb[i];
+                g += rgb[i + 1];
+                b += rgb[i + 2];
+            }
+            let (r, g, b) = (r / 4, g / 4, b / 4);
+            u[cy * (w / 2) + cx] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128).clamp(16, 240) as u8;
+            v[cy * (w / 2) + cx] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128).clamp(16, 240) as u8;
+        }
+    }
+    Yuv { width, height, y: y_plane, u, v }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,6 +393,27 @@ mod tests {
         // 12 macroblocks x 384 raw bytes, plus small headers.
         assert!(n.len() >= 12 * 384 && n.len() < 12 * 384 + 400, "{}", n.len());
         assert!(!n.windows(3).any(|w| w == [0, 0, 1]));
+    }
+
+    #[test]
+    fn photo_is_cropped_scaled_and_read_from_ppm() {
+        // 8x4 photo: left half red, right half blue.
+        let mut ppm = b"P6\n# test\n8 4\n255\n".to_vec();
+        for _ in 0..4 {
+            for x in 0..8 {
+                ppm.extend_from_slice(if x < 4 { &[200, 20, 20] } else { &[20, 20, 200] });
+            }
+        }
+        let photo = Photo::from_ppm(&ppm).expect("valid ppm");
+        assert_eq!((photo.width, photo.height), (8, 4));
+        assert!(Photo::from_ppm(b"P5\n1 1\n255\n\0").is_none());
+        // 4:3 picture from an 2:1 photo: the centre 16:12-ish part is used.
+        let pic = photo_picture(&photo, 16, 12, 0);
+        assert_eq!(pic.y.len(), 16 * 12);
+        assert!(pic.v[0] > 140 && pic.u[0] < 120, "left is red");
+        let last = pic.u.len() - 1;
+        assert!(pic.u[last] > 140 && pic.v[last] < 120, "right is blue");
+        assert_ne!(photo_picture(&photo, 16, 12, 0).y, photo_picture(&photo, 16, 12, 1).y);
     }
 
     #[test]

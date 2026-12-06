@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! camsim [--channels N] [--rtsp-port P] [--onvif-port P] [--fps N]
-//!        [--user NAME] [--pass PASSWORD] [--no-rtsp-auth] [--bind ADDR]
+//!        [--user NAME] [--pass PASSWORD] [--no-rtsp-auth] [--photos DIR] [--bind ADDR]
 //! ```
 
 use camsim::SimConfig;
@@ -13,7 +13,7 @@ fn usage() -> ! {
          Options:\n  --channels N      number of channels (default 4)\n  --rtsp-port P     RTSP port (default 8554)\n  \
          --onvif-port P    ONVIF HTTP port (default 8580)\n  --fps N           frames per second (default 10)\n  \
          --user NAME       user name (default admin)\n  --pass PASSWORD   password (default simulator-pass-1)\n  \
-         --no-rtsp-auth    serve RTSP without authentication\n  --bind ADDR       listen address (default 127.0.0.1)"
+         --no-rtsp-auth    serve RTSP without authentication\n  --photos DIR      show the .ppm photos of DIR instead of colour bars\n  --bind ADDR       listen address (default 127.0.0.1)"
     );
     std::process::exit(2);
 }
@@ -33,6 +33,7 @@ async fn main() -> std::io::Result<()> {
             "--pass" => config.password = value(),
             "--bind" => config.bind = value(),
             "--no-rtsp-auth" => config.rtsp_auth = false,
+            "--photos" => config.photos_dir = Some(value().into()),
             _ => usage(),
         }
     }

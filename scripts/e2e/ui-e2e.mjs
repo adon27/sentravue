@@ -5,7 +5,7 @@
 // WebView2 DevTools protocol: first-run setup, device registration through
 // ONVIF, live view with real decoding, events, and locking.
 //
-// Usage:  node scripts/e2e/ui-e2e.mjs [--keep-open] [--fullscreen] [--shots <dir>]
+// Usage:  node scripts/e2e/ui-e2e.mjs [--keep-open] [--fullscreen] [--photos <dir>] [--shots <dir>]
 //
 // Requires: `cargo build` in tests/camsim and `npx tauri build --debug
 // --no-bundle` (or a release build; set SENTRAVUE_EXE to its path).
@@ -20,6 +20,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const args = process.argv.slice(2);
 const keepOpen = args.includes("--keep-open");
 const fullscreen = args.includes("--fullscreen");
+// --photos <dir>: the simulator shows the .ppm photos of <dir> instead of colour bars (for pictures).
+const photosDir = args.includes("--photos") ? resolve(args[args.indexOf("--photos") + 1]) : null;
 const shotsDir = args.includes("--shots") ? resolve(args[args.indexOf("--shots") + 1]) : join(root, "scripts", "e2e", "out");
 const exe = process.env.SENTRAVUE_EXE ?? join(root, "src-tauri", "target", "debug", "Sentravue.exe");
 const simExe = join(root, "tests", "camsim", "target", "debug", "camsim.exe");
@@ -198,7 +200,7 @@ async function step(name, fn) {
 
 async function main() {
   console.log(`Sentravue UI end-to-end test\n  data: ${dataDir}\n  shots: ${shotsDir}`);
-  start(simExe, ["--channels", String(CHANNELS), "--rtsp-port", String(RTSP_PORT), "--onvif-port", String(ONVIF_PORT), "--pass", CAMERA_PASSWORD]);
+  start(simExe, ["--channels", String(CHANNELS), "--rtsp-port", String(RTSP_PORT), "--onvif-port", String(ONVIF_PORT), "--pass", CAMERA_PASSWORD, ...(photosDir ? ["--photos", photosDir] : [])]);
   start(exe, [], {
     SENTRAVUE_DATA_DIR: dataDir,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG_PORT}`,
@@ -464,6 +466,17 @@ async function main() {
     await waitFor("one frame forward", `document.querySelector("video").currentTime > ${before}`);
     await click("Export clip");
     await seeText("Exported to", 15_000);
+  });
+
+  await step("events and users screens open (documentation pictures)", async () => {
+    await evaluate(`[...document.querySelectorAll("nav[aria-label=Main] button")].find((b) => b.textContent.trim().startsWith("Events & Alerts"))?.click()`);
+    await seeText("Events", 10_000);
+    await sleep(900);
+    await screenshot("14-events");
+    await click("Users", "nav[aria-label=Main] button");
+    await seeText("Users", 10_000);
+    await sleep(900);
+    await screenshot("15-users");
   });
 
   // ---- QA: window sizes, reduced motion, keyboard ------------------------------

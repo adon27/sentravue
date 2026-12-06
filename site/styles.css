@@ -150,6 +150,41 @@ p {
   background: var(--bg-2);
 }
 
+/* Product section: the screenshots sit on top of each other and the one
+   that matches the module in view (main.js sets .on) fades in. Without
+   the script the first one stays. */
+.swap {
+  display: grid;
+  position: relative;
+}
+.swap picture {
+  grid-area: 1 / 1;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.4s var(--ease), visibility 0s linear 0.4s;
+}
+.swap picture.on {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+.swap img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .swap picture {
+    transition: none;
+  }
+}
+.module-list li {
+  transition: border-color 0.3s var(--ease);
+}
+.module-list li.on {
+  border-top-color: var(--blue);
+}
+
 /* Links and buttons */
 .ulink {
   position: relative;

@@ -1,4 +1,5 @@
-// Sentravue website: the live timecode and the phone menu. Everything else
+// Sentravue website: the live timecode, the phone menu and the product
+// screenshots that follow the module list. Everything else
 // is CSS; the page works without this file.
 
 /** Shows the local time as HH:MM:SS in `el`, updated every second. */
@@ -30,9 +31,51 @@ function initMenu(button, links) {
   });
 }
 
+/**
+ * Product section: shows the screenshot that belongs to the module beside
+ * the middle of the window. Above the first module the overview stays.
+ * Phones show one picture (the images are not beside the list there).
+ */
+function initModuleShots(box, items) {
+  const pics = [...box.querySelectorAll("picture")];
+  const wide = matchMedia("(min-width: 901px)");
+  let shown = -2;
+  let queued = false;
+  const show = (step) => {
+    if (step === shown) return;
+    shown = step;
+    pics.forEach((p) => p.classList.toggle("on", Number(p.dataset.step) === step));
+    items.forEach((li, i) => li.classList.toggle("on", i === step));
+  };
+  const update = () => {
+    queued = false;
+    if (!wide.matches) return show(-1);
+    const line = innerHeight * 0.5;
+    let step = -1;
+    items.forEach((li, i) => {
+      if (li.getBoundingClientRect().top <= line) step = i;
+    });
+    show(step);
+  };
+  const queue = () => {
+    if (!queued) {
+      queued = true;
+      requestAnimationFrame(update);
+    }
+  };
+  addEventListener("scroll", queue, { passive: true });
+  addEventListener("resize", queue);
+  wide.addEventListener("change", queue);
+  update();
+}
+
 const timecode = document.querySelector("[data-timecode]");
 if (timecode) startTimecode(timecode);
 
 const button = document.getElementById("menu-button");
 const links = document.getElementById("nav-links");
 if (button && links) initMenu(button, links);
+
+const swap = document.querySelector("[data-swap]");
+const moduleItems = [...document.querySelectorAll("#modules .module-list > li")];
+if (swap && moduleItems.length) initModuleShots(swap, moduleItems);
