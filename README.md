@@ -99,12 +99,13 @@ FFmpeg and no manufacturer SDK is bundled.
 
 ## Install
 
-Download the latest installer from the
-[Releases page](https://github.com/adon27/sentravue/releases) and check it
-before running:
+Download `Sentravue-Setup.exe` and `SHA256SUMS.txt` from the
+[latest release](https://github.com/adon27/sentravue/releases/latest). Check the
+installer before running it. The hash must match the line for
+`Sentravue-Setup.exe` in `SHA256SUMS.txt`:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\Sentravue_*_x64-setup.exe
+Get-FileHash -Algorithm SHA256 .\Sentravue-Setup.exe
 ```
 
 Choose **Anyone who uses this computer** and approve the administrator prompt.
