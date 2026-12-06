@@ -34,11 +34,11 @@ function initMenu(button, links) {
 /**
  * Product section: shows the screenshot that belongs to the module beside
  * the middle of the window. Above the first module the overview stays.
- * Phones show one picture (the images are not beside the list there).
+ * Narrow windows show one picture (the images are not beside the list there).
  */
 function initModuleShots(box, items) {
   const pics = [...box.querySelectorAll("picture")];
-  const wide = matchMedia("(min-width: 901px)");
+  const wide = matchMedia("(min-width: 1001px)");
   let shown = -2;
   let queued = false;
   const show = (step) => {
