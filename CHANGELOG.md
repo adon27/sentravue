@@ -6,6 +6,12 @@ behaviour and data formats between releases.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-06
+
+### Changed
+
+- Version number moved from 0.1.4 to 1.4.0. No functional changes.
+
 ## [0.1.4] - 2026-12-05
 
 ### Added

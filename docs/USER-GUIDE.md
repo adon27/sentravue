@@ -1,6 +1,6 @@
 # User guide
 
-For operators. Applies to Sentravue 0.1.x (development preview). What you
+For operators. Applies to Sentravue 1.4.x. What you
 can see and do depends on the role your administrator gave you.
 
 ## Signing in and locking
