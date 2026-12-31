@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod app;
+pub mod backend;
 pub mod backup;
 pub mod codec_check;
 pub mod commands;
@@ -280,7 +281,9 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     #[cfg(windows)]
     watch_main_webview(app, core.clone());
-    app.manage(core);
+    // The command layer reaches the engine through `Backend`; today it is
+    // always the in-process engine (see src/backend.rs).
+    app.manage(crate::backend::Backend::embedded(core));
     Ok(())
 }
 
@@ -393,8 +396,8 @@ pub fn run() {
         // app (window, tray, Windows sign-out). Finish recordings and merge
         // the database log before the process goes away.
         if let tauri::RunEvent::Exit = event {
-            if let Some(core) = handle.try_state::<Arc<Core>>() {
-                let core = core.inner().clone();
+            if let Some(backend) = handle.try_state::<crate::backend::Backend>() {
+                let core = backend.core().clone();
                 tauri::async_runtime::block_on(core.shutdown());
             }
         }
