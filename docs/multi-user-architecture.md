@@ -198,10 +198,19 @@ with **zero behavior change** and every later phase has a working fallback.
   `Embedded`, is the in-process engine (`api::*` called directly, as now), so there
   is a single managed type to extend when the remote variant lands in Phase 3.
   `api.ts` untouched. Ship with `Embedded`. *Risk: low.*
-- **Phase 2 — Service host.** New `sentravue-service` bin: `Core::start` + all
-  background loops + the control RPC (named pipe) + the existing media WS, no UI.
-  Reuse `api::*` with a token context instead of Tauri `State`. Runnable by hand;
-  covered by an integration test that drives commands over the pipe. *Risk: med.*
+- **Phase 2a — Service host + control RPC (done).** New `sentravue-service` bin:
+  `Core::start` + all background loops + the existing media WS, no UI, plus the
+  control RPC over the `\\.\pipe\sentravue` named pipe (length-prefixed JSON, a
+  per-connection writer, an 8 MiB request cap). A dispatch layer maps a first
+  slice of commands to `api::*` by their Tauri names and `invoke` arg keys;
+  integration tests drive the protocol over a real pipe (two concurrent clients,
+  bad input, oversized frame). Requires `SENTRAVUE_DATA_DIR`; remember-me and
+  auto-login stay client-side. *Risk: med.*
+- **Phase 2b — Full command coverage.** Classify every command as engine-side or
+  client-side (`open_folder`, `reveal_device_export`, `confirm_close`,
+  `decoder_capability` are client-side), then fill in the remaining dispatch
+  arms. Carry the one binary command (`read_recording`) in the frame protocol,
+  and cap in-flight requests per connection. *Risk: low-med.*
 - **Phase 3 — Remote client.** Implement the `Remote` backend over the pipe; point
   the media WS at the service port; relay the push stream to the webview. Feature-
   flag `Embedded ↔ Remote`. Prove one client against the service end-to-end.

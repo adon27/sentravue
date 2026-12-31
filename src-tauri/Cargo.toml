@@ -7,6 +7,9 @@ license = "Apache-2.0"
 edition = "2021"
 rust-version = "1.96"
 publish = false
+# Two binaries now ship from this crate (the app and the headless service),
+# so name the one `cargo run` / `tauri build` build by default.
+default-run = "Sentravue"
 
 [lib]
 name = "sentravue_lib"
