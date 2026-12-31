@@ -1174,7 +1174,9 @@ pub async fn import_vendor_devices(
         let limiter = Arc::new(tokio::sync::Semaphore::new(MATCH_CONCURRENCY));
         let mut tasks = tokio::task::JoinSet::new();
         for (i, v) in parsed.devices.iter().enumerate() {
-            if req.passwords.contains_key(&v.host) || !drivers::supports(v.driver) {
+            // A password read from the file (SmartPSS) or entered for this
+            // address is used as given, so no login is spent matching it.
+            if req.passwords.contains_key(&v.host) || v.password.is_some() || !drivers::supports(v.driver) {
                 continue;
             }
             let logins: Vec<(String, String)> =
@@ -1211,6 +1213,10 @@ pub async fn import_vendor_devices(
         let (username, password, enabled, report) = if let Some(p) = req.passwords.get(&v.host) {
             let report = matching.then(|| ("override", None, "password entered for this device".to_string()));
             (user_for(&v.username, None), Some(p.clone()), true, report)
+        } else if let Some(p) = v.password.clone() {
+            // Decoded from the SmartPSS export: stored as given, like an override.
+            let report = matching.then(|| ("imported", None, "password read from the file".to_string()));
+            (user_for(&v.username, None), Some(p), true, report)
         } else if !matching {
             let c = candidates.first();
             (user_for(&v.username, c), c.map(|c| c.password.clone()), true, None)

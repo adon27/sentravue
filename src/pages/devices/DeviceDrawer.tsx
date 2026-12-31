@@ -415,9 +415,11 @@ function BatchImport({ groups, onImported, onClose }: { groups: DeviceGroup[]; o
   const input = useRef<HTMLInputElement>(null);
   const kind = file ? fileKind(file.name) : null;
   const vendor = kind === "smartpss" || kind === "ivms";
-  // Password 1 is required; passwords 2 to 4 are optional.
+  // SmartPSS exports carry each recorder's password (Sentravue decodes it),
+  // so none need be typed; iVMS lists have none, so Password 1 is required.
+  const needsPassword = kind === "ivms";
   const hasPassword = (tryPasswords[0] ?? "") !== "";
-  const canImport = !!file && kind !== "unknown" && (!vendor || hasPassword) && !busy;
+  const canImport = !!file && kind !== "unknown" && (!needsPassword || hasPassword) && !busy;
 
   const run = async () => {
     if (!file || !kind) return;
@@ -477,7 +479,7 @@ function BatchImport({ groups, onImported, onClose }: { groups: DeviceGroup[]; o
               {matches.map((m) => (
                 <li key={m.host} className="flex items-center gap-2 border-b border-line px-3 py-1.5 last:border-0">
                   <Status
-                    status={m.outcome === "matched" || m.outcome === "override" ? "complete" : m.outcome === "no_match" ? "error" : "warning"}
+                    status={m.outcome === "matched" || m.outcome === "override" || m.outcome === "imported" ? "complete" : m.outcome === "no_match" ? "error" : "warning"}
                     label=""
                   />
                   <span className="min-w-0 flex-1 truncate">
@@ -488,9 +490,11 @@ function BatchImport({ groups, onImported, onClose }: { groups: DeviceGroup[]; o
                       ? `Password ${m.candidate}`
                       : m.outcome === "override"
                         ? "Own password"
-                        : m.outcome === "no_match"
-                          ? "No password worked: enter it on the device"
-                          : `Not checked, password ${m.candidate}`}
+                        : m.outcome === "imported"
+                          ? "Password from file"
+                          : m.outcome === "no_match"
+                            ? "No password worked: enter it on the device"
+                            : `Not checked, password ${m.candidate}`}
                   </span>
                 </li>
               ))}
@@ -563,13 +567,15 @@ function BatchImport({ groups, onImported, onClose }: { groups: DeviceGroup[]; o
       {vendor && (
         <>
           <Notice tone="info">
-            Passwords are never read from the file. Enter the passwords your recorders use: each recorder is tried with them in order and keeps the first one that works.
+            {kind === "smartpss"
+              ? "SmartPSS exports include each recorder's password; Sentravue decodes it, so the recorders import ready to connect. Any passwords you enter below are only a fallback for recorders whose password did not decode (for example an older export)."
+              : "Enter the passwords your recorders use: each recorder is tried with them in order and keeps the first one that works."}{" "}
             At most {MAX_PASSWORD_TRIES}, so no recorder is locked out.
           </Notice>
           <div className="grid gap-1.5">
             {tryPasswords.map((p, i) => (
               <div key={i} className="grid grid-cols-[1fr_auto] items-end gap-1.5">
-                <Field label={i === 0 ? "Password 1" : `Password ${i + 1} (optional)`} required={i === 0}>
+                <Field label={i === 0 ? (needsPassword ? "Password 1" : "Fallback password 1 (optional)") : `Password ${i + 1} (optional)`} required={needsPassword && i === 0}>
                   <PasswordInput
                     aria-label={`Password ${i + 1}`}
                     value={p}
@@ -630,7 +636,7 @@ function BatchImport({ groups, onImported, onClose }: { groups: DeviceGroup[]; o
       <Button variant="filled" className="!h-10" busy={busy} disabled={!canImport} icon={<Upload size={15} />} onClick={() => void run()}>
         Import
       </Button>
-      {vendor && !hasPassword && file && <span className="-mt-1 text-xs text-faint">Enter Password 1 to import.</span>}
+      {needsPassword && !hasPassword && file && <span className="-mt-1 text-xs text-faint">Enter Password 1 to import.</span>}
     </div>
   );
 }

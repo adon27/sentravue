@@ -24,34 +24,34 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* accent */
-  --primary: #3478f6;
+  /* accent — clean electric blue, text/fill variants kept AA-safe */
+  --primary: #3b82f6;
   --primary-strong: #2f6fe6;
-  --primary-hover: #3f7ff0;
+  --primary-hover: #4b8bf7;
   --on-primary: #ffffff;
-  --primary-container: #173b78;
-  --on-primary-container: #dce7ff;
-  --primary-text: #8fb4ff;
-  --primary-soft: rgba(52, 120, 246, 0.16);
+  --primary-container: #1b3a6b;
+  --on-primary-container: #dbe7ff;
+  --primary-text: #93b4ff;
+  --primary-soft: rgba(59, 130, 246, 0.15);
 
-  /* surfaces */
-  --bg: #0b0f19;
-  --surface: #111827;
-  --container-lowest: #0d1421;
-  --container-low: #151f30;
-  --container: #1b2638;
-  --container-high: #222f43;
-  --container-highest: #2b394f;
+  /* surfaces — neutral near-black (modern "flows" dashboard look) */
+  --bg: #09090b;
+  --surface: #0f0f12;
+  --container-lowest: #0c0c0e;
+  --container-low: #151518;
+  --container: #19191d;
+  --container-high: #212126;
+  --container-highest: #2b2b32;
 
   /* text */
-  --text: #f4f6fc;
-  --text-secondary: #b8c4d8;
-  --text-muted: #8795ab;
-  --text-disabled: #68768b;
+  --text: #fafafa;
+  --text-secondary: #b4b4bd;
+  --text-muted: #8a8a93;
+  --text-disabled: #5c5c64;
 
-  /* lines */
-  --outline: #46536a;
-  --outline-subtle: #2b374b;
+  /* lines — thin, low-contrast neutral */
+  --outline: #3a3a41;
+  --outline-subtle: #26262b;
 
   /* status: fills, and text variants that meet AA on dark surfaces */
   --ok: #20c878;

@@ -12,7 +12,11 @@
 ;   3. grants SYSTEM, Administrators, the group and the installing account
 ;      itself (group membership only takes effect at the next Windows
 ;      sign-in, the direct entry lets the installing account work at once);
-;   4. only then removes the old "Authenticated Users" entry, so access is
+;   4. does the same for the person signed in to Windows. On a desk PC that
+;      is often a standard account while an administrator only approves the
+;      prompt: the installer then runs as the administrator, and Sentravue
+;      refused the very person it was installed for;
+;   5. only then removes the old "Authenticated Users" entry, so access is
 ;      never cut off half-way. Applied even when the folder already exists.
 ; Another Windows account is admitted by an administrator with:
 ;   net localgroup "Sentravue Operators" <account> /add
@@ -90,6 +94,12 @@
   nsExec::ExecToLog '"$SYSDIR\icacls.exe" "$0\Sentravue" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F "$4:(OI)(CI)M" /Q'
   Pop $1
   nsExec::ExecToLog '"$SYSDIR\icacls.exe" "$0\Sentravue" /grant:r "Sentravue Operators:(OI)(CI)M" /Q'
+  Pop $1
+  Push $1
+  ; The owner of the desktop (explorer.exe) in this Windows session, by SID.
+  ; None when software deployment runs the installer as SYSTEM.
+  nsExec::ExecToLog `"$8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$s = (Get-Process -Id $$PID).SessionId; Get-CimInstance Win32_Process | Where-Object { $$_.Name -eq 'explorer.exe' -and $$_.SessionId -eq $$s } | ForEach-Object { $$i = (Invoke-CimMethod -InputObject $$_ -MethodName GetOwnerSid).Sid; if ($$i) { Add-LocalGroupMember -Name 'Sentravue Operators' -Member $$i -ErrorAction SilentlyContinue; icacls.exe ($$env:ProgramData + '\Sentravue') /grant:r ('*' + $$i + ':(OI)(CI)M') /Q } }"`
+  Pop $9
   Pop $1
   ; Remove the pre-1.0 grant only once the new entries are in place.
   StrCmp $1 "0" 0 sentravue_acl_done

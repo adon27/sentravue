@@ -6,10 +6,14 @@
 //! - iVMS-4200: the batch-import CSV, columns `Device Type, Name, IP
 //!   Address, Port No., Serial No., User Name, Password, TLS`.
 //!
-//! Passwords are never taken from these files. SmartPSS encrypts them with
-//! Dahua's key and iVMS leaves them blank, so the operator enters one
-//! password for the batch (with per-device overrides). The local SmartPSS
-//! software recorder (PC-NVR, 127.0.0.1) is skipped.
+//! SmartPSS stores each recorder's password in its export, obscured with
+//! its own reversible scheme (see [`decode_smartpss_password`]); Sentravue
+//! decodes it so the recorders import ready to connect, exactly as they
+//! would in SmartPSS. A value that is not in that format (an older export,
+//! or one we do not recognise) leaves the password unset, and the operator
+//! supplies it for the batch as before. iVMS leaves the password blank, so
+//! that batch still asks for one. The local SmartPSS software recorder
+//! (PC-NVR, 127.0.0.1) is skipped.
 
 use crate::devices::onvif::xml;
 use crate::error::{AppError, AppResult};
@@ -18,7 +22,7 @@ use crate::error::{AppError, AppResult};
 pub const MAX_IMPORT_BYTES: usize = 1024 * 1024;
 pub const MAX_IMPORT_DEVICES: usize = 512;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct VendorDevice {
     pub name: String,
     pub host: String,
@@ -26,6 +30,100 @@ pub struct VendorDevice {
     pub kind: &'static str,
     pub username: String,
     pub serial_number: String,
+    /// Password read from the file (SmartPSS, decoded), if any. Never shown
+    /// in `Debug`, logs or the import report.
+    pub password: Option<String>,
+}
+
+// The password is redacted so it never reaches a log or a test's `{:?}`.
+impl std::fmt::Debug for VendorDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VendorDevice")
+            .field("name", &self.name)
+            .field("host", &self.host)
+            .field("driver", &self.driver)
+            .field("kind", &self.kind)
+            .field("username", &self.username)
+            .field("serial_number", &self.serial_number)
+            .field("password", &self.password.as_ref().map(|_| "…"))
+            .finish()
+    }
+}
+
+/// Marker embedded in every SmartPSS "DeviceManager version=2.0" password.
+const SMARTPSS_MARKER: &[u8] = b"V2.00.1";
+/// Added to the 32-bit running key at each step of the XOR stream.
+const SMARTPSS_PRNG_ADD: u32 = 0x3941_615D;
+
+/// The self-inverse XOR stream SmartPSS applies, keyed by `seed`. A 32-bit
+/// key starts at `seed + ADD` and gains `ADD` each step; its little-endian
+/// bytes are XORed in at every overlapping 4-byte window, the last three
+/// windows wrapping back to the start. Encrypt and decrypt are the same.
+fn smartpss_xor_round(raw: &[u8], seed: u32) -> Vec<u8> {
+    let mut d = raw.to_vec();
+    let n = d.len();
+    if n == 0 {
+        return d;
+    }
+    let mut key = seed.wrapping_add(SMARTPSS_PRNG_ADD);
+    let main = n.saturating_sub(3);
+    for off in 0..main {
+        let kb = key.to_le_bytes();
+        for i in 0..4 {
+            d[off + i] ^= kb[i];
+        }
+        key = key.wrapping_add(SMARTPSS_PRNG_ADD);
+    }
+    for off in main..n {
+        let kb = key.to_le_bytes();
+        for i in 0..4 {
+            d[(off + i) % n] ^= kb[i];
+        }
+        key = key.wrapping_add(SMARTPSS_PRNG_ADD);
+    }
+    d
+}
+
+/// Decodes a SmartPSS / SmartPSS Lite export password (the `password`
+/// attribute of a `DeviceManager version="2.0"` file). The value is Base64
+/// of [`smartpss_xor_round`] over `password + "V2.00.1" + u32(marker_len) +
+/// random pad + u32(pad_len)`, with the 32-bit seed appended in clear. This
+/// is the format of the exported/importable XML, not SmartPSS's on-disk
+/// profile store. Returns `None` for an empty value or anything not in this
+/// format, so the caller falls back to an operator-entered password.
+pub fn decode_smartpss_password(value: &str) -> Option<String> {
+    use base64::Engine;
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let raw = base64::engine::general_purpose::STANDARD.decode(value).ok()?;
+    // seed (4) + pad_len (4) + marker_len (4), plus the marker itself.
+    if raw.len() <= 12 + SMARTPSS_MARKER.len() {
+        return None;
+    }
+    let seed = u32::from_le_bytes(raw[raw.len() - 4..].try_into().ok()?);
+    let mut data = smartpss_xor_round(&raw[..raw.len() - 4], seed);
+    let pad_len = u32::from_le_bytes(data[data.len() - 4..].try_into().ok()?) as usize;
+    data.truncate(data.len() - 4);
+    if pad_len > data.len() {
+        return None;
+    }
+    data.truncate(data.len() - pad_len);
+    if data.len() < 4 {
+        return None;
+    }
+    let marker_len = u32::from_le_bytes(data[data.len() - 4..].try_into().ok()?) as usize;
+    data.truncate(data.len() - 4);
+    if marker_len != SMARTPSS_MARKER.len() || marker_len > data.len() {
+        return None;
+    }
+    let marker_at = data.len() - marker_len;
+    if &data[marker_at..] != SMARTPSS_MARKER {
+        return None;
+    }
+    data.truncate(marker_at);
+    String::from_utf8(data).ok().filter(|p| !p.is_empty())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -73,6 +171,10 @@ pub fn parse_smartpss_xml(text: &str) -> AppResult<Parsed> {
         // protocol="1" is Dahua's private protocol; other values are ONVIF
         // or third-party adaptors, added here as ONVIF devices.
         let dahua = el.attr("protocol").map(str::trim).unwrap_or("1") == "1";
+        // SmartPSS obscures the password in its export; decode it so the
+        // recorder imports ready to connect. Older or unknown values decode
+        // to None and the operator supplies the password.
+        let password = el.attr("password").and_then(decode_smartpss_password);
         out.devices.push(VendorDevice {
             name: if name.is_empty() { host.clone() } else { name },
             host,
@@ -80,6 +182,7 @@ pub fn parse_smartpss_xml(text: &str) -> AppResult<Parsed> {
             kind: "nvr",
             username: el.attr("username").unwrap_or_default().trim().to_string(),
             serial_number: String::new(),
+            password,
         });
     }
     finish(out)
@@ -136,6 +239,8 @@ pub fn parse_ivms_csv(text: &str) -> AppResult<Parsed> {
             kind: "dvr",
             username: get(c_user),
             serial_number: get(c_serial),
+            // iVMS leaves the password blank; the operator supplies one.
+            password: None,
         });
     }
     finish(out)
@@ -210,9 +315,12 @@ mod tests {
     use super::*;
 
     // Shape of a SmartPSS export; passwords replaced.
+    // The first device carries a real SmartPSS-encoded password (decodes to
+    // "demo-admin-123"); the others use junk that is not in the format, so
+    // they decode to None and the operator supplies a password.
     const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <DeviceManager version="2.0">
-	<Device name="192.0.2.230" domain="192.0.2.230" port="37777" username="admin" password="AAAA" protocol="1" connect="0" />
+	<Device name="192.0.2.230" domain="192.0.2.230" port="37777" username="admin" password="w1AfBcN+dYEiKyK3qDlTTd3YbRDPP30zE6+3FWxr4YwPMfm6Zq54VjQS" protocol="1" connect="0" />
 	<Device name="Entrance NVR" domain="192.0.2.68" port="37777" username="viewer" password="BBBB" protocol="1" connect="0" />
 	<Device name="PC-NVR" domain="127.0.0.1" port="37777" username="admin" password="CCCC" protocol="1" connect="0" />
 	<Device name="dup" domain="192.0.2.68" port="37777" username="admin" password="DDDD" protocol="1" connect="0" />
@@ -224,7 +332,7 @@ mod tests {
         Encoding Device,\"Hostel, Block A\",192.0.2.227,8000,DS-7A08HQHI-K10820240101AAAAA00000002WCVU,viewer,,0\r\n";
 
     #[test]
-    fn smartpss_export_is_read_without_passwords() {
+    fn smartpss_export_decodes_the_password_and_falls_back_otherwise() {
         let p = parse_smartpss_xml(XML).unwrap();
         let hosts: Vec<&str> = p.devices.iter().map(|d| d.host.as_str()).collect();
         assert_eq!(hosts, ["192.0.2.230", "192.0.2.68"]);
@@ -232,8 +340,30 @@ mod tests {
         assert_eq!((p.devices[1].driver, p.devices[1].username.as_str()), ("dahua", "viewer"));
         assert_eq!(p.skipped.len(), 3, "{:?}", p.skipped);
         assert!(p.skipped.iter().any(|s| s.contains("PC-NVR")));
-        // Nothing from the password attributes is kept.
-        assert!(!format!("{p:?}").contains("AAAA") && !format!("{p:?}").contains("BBBB"));
+        // The real encoded value is decoded; junk leaves the password unset.
+        assert_eq!(p.devices[0].password.as_deref(), Some("demo-admin-123"));
+        assert_eq!(p.devices[1].password, None);
+        // The plaintext password never appears in Debug output.
+        assert!(!format!("{p:?}").contains("demo-admin-123"), "password leaked into Debug: {p:?}");
+    }
+
+    #[test]
+    fn smartpss_password_codec_matches_the_real_format() {
+        // (encoded, plaintext) captured from real SmartPSS exports.
+        let vectors = [
+            ("w1AfBcN+dYEiKyK3qDlTTd3YbRDPP30zE6+3FWxr4YwPMfm6Zq54VjQS", "demo-admin-123"),
+            ("IADDp5TOSdSJ7A+UpEspWULb90C246mCNe4wNkdVkgd8sr6yZ3EFwBzewK0L", "camera-guest"),
+            ("9G2Dkq1YFbC/eBqElAXcrzg/SqV8B1yITHlo8iw5LvztKpvfkFyWe2BQ", "fcam-demo-pass"),
+            ("2IUvfK2VTRMdkREQ9ZTPkd4B0rvBZuFrtM7oQ+wEl3/I9VaV6vlAMCAQ", "oldworld-demo"),
+        ];
+        for (ct, expected) in vectors {
+            assert_eq!(decode_smartpss_password(ct).as_deref(), Some(expected), "decoding {ct}");
+        }
+        // Not in the format: no password, no panic.
+        assert_eq!(decode_smartpss_password(""), None);
+        assert_eq!(decode_smartpss_password("AAAA"), None);
+        assert_eq!(decode_smartpss_password("not base64 !!!"), None);
+        assert_eq!(decode_smartpss_password("YWJjZGVmZ2hpamtsbW5vcA=="), None);
     }
 
     #[test]

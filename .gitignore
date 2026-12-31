@@ -43,3 +43,6 @@ src-tauri/target-*/
 
 # Website check screenshots
 scripts/site/out/
+
+# Local vendor export samples (private recorder IPs/serials) - never commit
+export_files/

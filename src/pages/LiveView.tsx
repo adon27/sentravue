@@ -32,6 +32,7 @@ import {
   Trash2,
   Users,
   Video,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { windowFullscreen } from "../services/windowFullscreen";
@@ -44,6 +45,7 @@ import { loadLivePrefs, patchLivePrefs, startupView } from "../services/livePref
 import { useHotkeys, usePageActive, usePolling } from "../hooks";
 import { VideoTile, type TileHandle } from "../modules/video/VideoTile";
 import { CameraList } from "../components/CameraList";
+import { PtzControls } from "../components/PtzControls";
 import { Button, Confirm, ContextMenu, cx, EmptyState, Field, IconButton, Modal, Notice, Select, type MenuItem } from "../components/ui";
 import { fitTiles, layoutTiles, MAX_GRID, ViewEditor } from "./live/ViewEditor";
 import { differsFromLayout, resizeGrid } from "./live/grid";
@@ -242,6 +244,8 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
   const [startup, setStartup] = useState<number | null>(null);
   const [selected, setSelected] = useState(0);
   const [maximised, setMaximised] = useState<number | null>(null);
+  /** PTZ control panel docked over Live View, for the selected camera (SmartPSS-style). */
+  const [ptzOpen, setPtzOpen] = useState(false);
   const [mode, setMode] = useState<Mode>("auto");
   /** Stream chosen by hand, per camera (channel id), so it follows the camera when tiles move. */
   const [overrides, setOverrides] = useState<Record<number, StreamProfile>>({});
@@ -1150,6 +1154,21 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
           })}
         </div>
 
+        {ptzOpen && !fullscreen && selectedId !== null && channels.get(selectedId)?.ptz_capable && (
+          <div className="absolute bottom-[54px] left-3 z-30 flex max-h-[calc(100%-72px)] w-[300px] flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-[var(--shadow)]" aria-label="PTZ controls">
+            <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
+              <Move size={15} className="text-accent" aria-hidden />
+              <span className="flex-1 truncate text-[13px] font-medium">{channels.get(selectedId)?.name}</span>
+              <IconButton label="Close PTZ" onClick={() => setPtzOpen(false)}>
+                <X size={15} />
+              </IconButton>
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto p-2.5">
+              <PtzControls key={selectedId} channelId={selectedId} paused={paused} />
+            </div>
+          </div>
+        )}
+
         {!fullscreen && (
           <div className="flex min-h-[46px] min-w-0 shrink-0 items-stretch border-t border-line bg-surface" role="toolbar" aria-label="Live view controls" data-snackbar-above>
           {/* Wraps onto a second row on narrow windows, like Playback's bar, so
@@ -1282,7 +1301,7 @@ export function LiveViewPage({ paused }: { paused: boolean }) {
               <Camera size={17} />
             </IconButton>
             {can("ptz.control") && (
-              <IconButton label="PTZ for selected camera" size="md" className="!h-8 !w-8" disabled={selectedId === null || !channels.get(selectedId)?.ptz_capable} onClick={() => selectedId !== null && go("ptz", selectedId)}>
+              <IconButton label="PTZ for selected camera" size="md" className="!h-8 !w-8" active={ptzOpen} disabled={selectedId === null || !channels.get(selectedId)?.ptz_capable} onClick={() => setPtzOpen((v) => !v)}>
                 <Move size={17} />
               </IconButton>
             )}

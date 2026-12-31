@@ -299,8 +299,8 @@ export const MAX_PASSWORD_TRIES = 4;
 export interface PasswordMatch {
   host: string;
   name: string;
-  /** matched | no_match (added disabled, no password) | unverified (could not be checked) | override */
-  outcome: "matched" | "no_match" | "unverified" | "override";
+  /** matched | no_match (added disabled, no password) | unverified (could not be checked) | override | imported (password decoded from the file, e.g. SmartPSS) */
+  outcome: "matched" | "no_match" | "unverified" | "override" | "imported";
   /** 1-based number of the password stored, if any. */
   candidate: number | null;
   detail: string;
