@@ -1,12 +1,10 @@
 //! Tauri command layer. Each command forwards to the permission-checked
 //! function in `api`; no logic lives here.
 
-use std::sync::Arc;
-
 use tauri::State;
 
 use crate::api::{admin, auth, devices, events, live, ptz, recording, system};
-use crate::app::Core;
+use crate::backend::Backend;
 use crate::devices::model::{Channel, ChannelInput, Device, DeviceGroup, DeviceInput, GroupInput};
 use crate::devices::onvif::Preset;
 use crate::devices::repo::{ImportResult, SyncResult};
@@ -18,7 +16,7 @@ use crate::security::session::SessionInfo;
 use crate::security::users::{Role, RoleInput, User, UserInput};
 use crate::stream::types::StreamProfile;
 
-type Ctx<'a> = State<'a, Arc<Core>>;
+type Ctx<'a> = State<'a, Backend>;
 
 // ---- authentication ----------------------------------------------------------
 
