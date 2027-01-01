@@ -206,11 +206,36 @@ with **zero behavior change** and every later phase has a working fallback.
   integration tests drive the protocol over a real pipe (two concurrent clients,
   bad input, oversized frame). Requires `SENTRAVUE_DATA_DIR`; remember-me and
   auto-login stay client-side. *Risk: med.*
-- **Phase 2b — Full command coverage.** Classify every command as engine-side or
-  client-side (`open_folder`, `reveal_device_export`, `confirm_close`,
-  `decoder_capability` are client-side), then fill in the remaining dispatch
-  arms. Carry the one binary command (`read_recording`) in the frame protocol,
-  and cap in-flight requests per connection. *Risk: low-med.*
+- **Phase 2b — Full command coverage (done).** All 111 registered commands are
+  accounted for: 105 run engine-side through the dispatcher, and six are listed
+  as client-side (`confirm_close`, `auto_login`, `open_folder`,
+  `reveal_device_export`, `decoder_capability`, `request_password_reset`) and
+  refused with a distinct message so a client knows to run them itself. The
+  frame protocol now tags each response with a `kind` byte (JSON or, for
+  `read_recording`, a binary `u64` id + raw bytes), caps response size, and caps
+  in-flight requests per connection with a semaphore. A completeness test parses
+  the real `generate_handler!` list so no new command can be forgotten; state
+  tests cover the camelCase `groupId`/`id` arguments. *Risk: low-med.*
+  - *Client requirements it sets up:* a Phase 3 client must **read responses
+    while it sends** (responses can arrive out of order, and at the in-flight cap
+    the service stops reading), and handle the two response kinds. `auto_login`
+    and remember-me are refused as client-side, but the client cannot complete
+    them alone — it can decrypt its local secret, yet validating it and minting a
+    session need the engine's database and session store, so Phase 3 adds an
+    engine-side "redeem secret" method (and a matching "enable remember-me").
+  - *Deferred to later phases (Phase 4 blockers):*
+    - `export_device_clip` takes a caller-chosen absolute `.mp4` save path
+      (`ExportRequest.path`, validated by `chosen_path`). Engine-side that means
+      the **service (LocalSystem) writes where the caller names** — a user with
+      only export permission could have SYSTEM write to a path they choose.
+      Before the service is installed, impersonate the pipe client for the write,
+      or export to the shared folder and let the client copy the file out.
+    - `request_password_reset` shows a UAC prompt and its elevated helper opens
+      the database directly — reconcile with the service holding the data-lock.
+    - `stage_restore` stays engine-side, but a staged restore then applies on the
+      **service's** next start, not the app's.
+    - `save_snapshot` carries a base64 image and so is bounded by the 8 MiB
+      request cap.
 - **Phase 3 — Remote client.** Implement the `Remote` backend over the pipe; point
   the media WS at the service port; relay the push stream to the webview. Feature-
   flag `Embedded ↔ Remote`. Prove one client against the service end-to-end.

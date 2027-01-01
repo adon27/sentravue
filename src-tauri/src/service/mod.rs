@@ -5,9 +5,10 @@
 //! processes can share one engine, database and media server instead of each
 //! opening the database itself. See `docs/multi-user-architecture.md`.
 //!
-//! Phase 2a wires the host, the pipe transport and a first slice of commands
-//! end to end (enough to sign in and read state); the remaining command
-//! methods, the remote client, and Windows-service installation come later.
+//! The host, the pipe transport and the full command surface are wired end to
+//! end: every command the window registers is either dispatched to the engine
+//! or marked client-side (see `dispatch::CLIENT_SIDE`). The remote client and
+//! Windows-service installation come later.
 
 pub mod control;
 mod dispatch;
