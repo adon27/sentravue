@@ -236,9 +236,63 @@ with **zero behavior change** and every later phase has a working fallback.
       **service's** next start, not the app's.
     - `save_snapshot` carries a base64 image and so is bounded by the 8 MiB
       request cap.
-- **Phase 3 — Remote client.** Implement the `Remote` backend over the pipe; point
-  the media WS at the service port; relay the push stream to the webview. Feature-
-  flag `Embedded ↔ Remote`. Prove one client against the service end-to-end.
+    - **Pipe ownership before a password.** Any local process can try to create
+      the `\\.\pipe\sentravue` name; first to create it wins. Before a client
+      sends credentials over the pipe it must verify the server end is owned by
+      the service account (LocalSystem), e.g. via `GetNamedPipeServerProcessId` +
+      the process owner, or the pipe's SID. Opt-in remote mode in Phase 3 defers
+      this; Phase 4 (service install) must enforce it before remote is a default.
+    - **Update path + version skew.** There is no auto-updater today: updates are
+      manual (run the newer installer). The app is a single binary that picks its
+      mode at launch, so an update replaces one `.exe` + the webview assets. The
+      service split adds three constraints: (1) the service is machine-wide and
+      runs as LocalSystem, so an update is an elevated (UAC) action — but one
+      update then covers every user at once; (2) the running service holds a file
+      lock on its own `.exe`, so the update must stop the service, swap the binary,
+      and restart it (clients then reconnect — `RemoteClient` already reconnects on
+      a dropped pipe); (3) **version skew** is the real risk — after an update an
+      old client may talk to a new service (or vice versa) and any change to the
+      `wire` frame format would silently corrupt a frame. Mitigation: reserve a
+      `wire::PROTOCOL_VERSION`, have the client send it on `subscribe`/first call,
+      and reject a mismatch with a clear "relaunch the client" error instead of
+      decoding a bad frame. When an auto-updater is added later, it must drive the
+      **installer** (elevated, replacing the privileged service binary), not just
+      hot-swap the webview — e.g. `tauri-plugin-updater` checking GitHub Releases,
+      with a **check → download in the background → apply on next restart** flow so
+      a live-view session is never interrupted mid-stream.
+- **Phase 3a — Remote client transport (done).** A shared `wire` module holds the
+  framing and the request/response types for both ends. `RemoteClient` is the
+  thin client's end of the pipe: one background reader task owns the read half
+  and resolves each call through a oneshot keyed by request id, so calls may
+  complete out of order while the client keeps sending. A dropped connection
+  fails every in-flight call and the **next** call reconnects — a command already
+  written is never resent, so a side-effecting command cannot run twice. Oversized
+  requests are rejected locally (the server would otherwise close the connection),
+  and the service's error is passed through untouched as `{ code, message }`.
+  **Push** rides the same connection: a `subscribe { token }` request starts a
+  per-connection task that forwards `vms://event` / `vms://status` as kind-2
+  frames, **filtered by the subscriber's permissions and channel scope** (the pipe
+  is reachable by other Windows accounts, so it must not leak events or camera
+  status) and **ended when the session ends** (re-checked passively, so it never
+  postpones the idle lock). Channel-scoped users are not sent device-level status
+  at all, since it carries no channel to filter on. Tested headless against the
+  real server: concurrency past the in-flight cap, a binary read, drop-and-
+  reconnect, and push (refused without a live session, delivered to a subscriber,
+  stopped after logout), plus a unit matrix over the permission/scope filter.
+  *Risk: med.*
+- **Phase 3b — Remote client GUI wiring.** Start the client in remote mode
+  (`SENTRAVUE_BACKEND=remote`, explicit opt-in — **never** fall back to embedded,
+  which would start a second engine; remote mode takes no data lock and ignores
+  `SENTRAVUE_DATA_DIR`). Wrap the `generate_handler!` closure: forward to the
+  service when a `RemoteClient` is managed, otherwise run the embedded handler
+  unchanged. Handle the six client-side commands locally (`open_folder` /
+  `reveal_device_export` fetch the path over the pipe then open Explorer;
+  `decoder_capability` checks the session then runs the codec check locally;
+  `auto_login` returns null for now; `request_password_reset` refuses with a clear
+  message; `confirm_close` keeps its local handler). Relay `RemoteClient` push to
+  the webview as `vms://event` / `vms://status`, subscribing on each new token and
+  after a reconnect. Point the media WS at the service's port (first check whether
+  `StreamTicket` / `PlaybackTicket` already carry it). Prove one client end-to-end.
   *Risk: med.*
 - **Phase 4 — Service install + concurrency.** Installer registers the service;
   drop the client's folder-access + data-lock; allow simultaneous multi-user

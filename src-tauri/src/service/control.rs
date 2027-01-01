@@ -1,41 +1,42 @@
-//! The control plane: a Windows named pipe carrying length-prefixed requests
-//! and responses between client processes and the engine.
+//! The control plane server: accepts client connections on the named pipe and
+//! dispatches each request to the engine. The framing and the request/response
+//! types are in [`super::wire`].
 //!
-//! Framing is a little-endian `u32` byte length followed by that many body
-//! bytes. A request body is compact JSON: `{ id, method, args }`. A response
-//! body begins with one `kind` byte:
-//!
-//! - `0` — JSON: the remaining bytes are `{ id, ok?, err? }` (see [`Response`]).
-//! - `1` — binary: a little-endian `u64` request id, then the raw payload (used
-//!   by `read_recording`, which the webview receives as an `ArrayBuffer`).
-//!
-//! A request over [`MAX_FRAME`] is refused without being read, so no single
-//! request makes the service allocate without bound, and at most
+//! A request over [`wire::MAX_FRAME`] is refused without being read, so no
+//! single request makes the service allocate without bound, and at most
 //! [`MAX_IN_FLIGHT`] commands run at once per connection, so a client cannot
 //! make the service spawn work without bound either. A response over
 //! [`MAX_RESPONSE`] is replaced by an error rather than framed.
+//!
+//! A client may send one `subscribe { token }` request per connection to start
+//! receiving push frames ([`wire::KIND_PUSH`]) carrying `vms://event` and
+//! `vms://status`. Push is filtered by the subscriber's permissions and channel
+//! scope — the pipe is reachable by other Windows accounts, so it must not leak
+//! events or camera status a user is not allowed to see — and it ends when the
+//! session ends.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc, Semaphore};
 
-use crate::app::Core;
-
 use super::dispatch::{self, Reply};
+use super::wire::{self, Request, Response, MAX_FRAME};
+use crate::api;
+use crate::app::Core;
+use crate::error::{AppError, AppResult};
+use crate::security::permissions as perm;
 
 /// The machine-wide control pipe. One instance is created per connected client.
 pub const PIPE_NAME: &str = r"\\.\pipe\sentravue";
 
-/// Largest request body accepted (8 MiB).
-const MAX_FRAME: u32 = 8 * 1024 * 1024;
-
 /// Largest response body emitted (16 MiB). Comfortably above a `read_recording`
 /// chunk and any JSON result; a larger one becomes an error instead.
-const MAX_RESPONSE: usize = 16 * 1024 * 1024;
+pub const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 
 /// Commands running at once per connection. At the cap the connection stops
 /// reading new requests until one finishes, so a slow scan cannot delay every
@@ -43,44 +44,6 @@ const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 /// (it cannot send more than this many and only then start reading), or the
 /// two directions can deadlock.
 const MAX_IN_FLIGHT: usize = 64;
-
-/// A JSON response body (kind `0`).
-const KIND_JSON: u8 = 0;
-/// A binary response body (kind `1`): `u64` id then raw bytes.
-const KIND_BYTES: u8 = 1;
-
-/// A command request from a client. `args` mirrors the payload the webview
-/// passes to Tauri `invoke`: camelCase keys, with `token` among them for
-/// authenticated commands.
-#[derive(Debug, Deserialize)]
-pub struct Request {
-    pub id: u64,
-    pub method: String,
-    #[serde(default)]
-    pub args: Value,
-}
-
-/// A JSON command result, correlated to its request by `id`. Exactly one of
-/// `ok` and `err` is present; `err` is an [`crate::error::AppError`] as
-/// `{ code, message }`.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Response {
-    pub id: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub ok: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub err: Option<Value>,
-}
-
-/// Deserializes a present `ok` field — JSON `null` included — as `Some`, so a
-/// command that returns `()`/`None` (serialized as `null`) stays distinct from
-/// an error, where `ok` is absent entirely.
-fn present<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Value::deserialize(deserializer).map(Some)
-}
 
 /// Creates the first instance of the control pipe. Call once, then pass the
 /// result to [`serve`], which creates each later instance as clients connect.
@@ -113,11 +76,13 @@ async fn handle_connection(pipe: NamedPipeServer, core: Arc<Core>) -> std::io::R
     let (mut reader, mut writer) = tokio::io::split(pipe);
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(32);
     let limiter = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
+    // At most one push subscription per connection; a re-subscribe replaces it.
+    let mut push_task: Option<tokio::task::JoinHandle<()>> = None;
 
     // One writer owns the write half; responses may complete out of order.
     let writer_task = tokio::spawn(async move {
         while let Some(body) = rx.recv().await {
-            if write_frame(&mut writer, &body).await.is_err() {
+            if wire::write_frame(&mut writer, &body).await.is_err() {
                 break;
             }
         }
@@ -132,110 +97,276 @@ async fn handle_connection(pipe: NamedPipeServer, core: Arc<Core>) -> std::io::R
         if len > MAX_FRAME {
             // The body length is untrusted and cannot be safely skipped, so
             // report and close this connection; the server keeps accepting.
-            let _ = tx.send(error_frame(0, "invalid", "request too large")).await;
+            let _ = tx.send(wire::error_frame(0, "invalid", "request too large")).await;
             break;
         }
         let mut body = vec![0u8; len as usize];
         if reader.read_exact(&mut body).await.is_err() {
             break;
         }
+
+        let req: Request = match serde_json::from_slice(&body) {
+            Ok(req) => req,
+            Err(e) => {
+                let _ = tx.send(wire::error_frame(0, "invalid", &format!("malformed request: {e}"))).await;
+                drop(permit);
+                continue;
+            }
+        };
+
+        // `subscribe` is answered on this task (it needs the connection's
+        // writer for the push task), not on a dispatch task.
+        if req.method == "subscribe" {
+            let token = req.args.get("token").and_then(Value::as_str).unwrap_or_default().to_string();
+            match build_filter(&core, &token).await {
+                Ok(filter) => {
+                    if let Some(old) = push_task.take() {
+                        old.abort();
+                    }
+                    // Subscribe to the feeds before replying, so a change that
+                    // happens right after the client learns it is subscribed
+                    // cannot slip through before the task starts listening.
+                    let _ = filter; // validated the token; the task re-resolves per message
+                    let events = core.events.subscribe();
+                    let status = core.status_updates.subscribe();
+                    push_task = Some(tokio::spawn(push_loop(core.clone(), token, events, status, tx.clone())));
+                    let _ = tx.send(wire::json_frame(&Response { id: req.id, ok: Some(Value::Null), err: None })).await;
+                }
+                Err(e) => {
+                    let err =
+                        serde_json::to_value(&e).unwrap_or_else(|_| json!({ "code": "internal", "message": "error" }));
+                    let _ = tx.send(wire::json_frame(&Response { id: req.id, ok: None, err: Some(err) })).await;
+                }
+            }
+            drop(permit);
+            continue;
+        }
+
         let core = core.clone();
         let tx = tx.clone();
         tokio::spawn(async move {
-            let frame = process(&core, &body).await;
+            let frame = process(&core, req).await;
             let _ = tx.send(frame).await;
             drop(permit);
         });
     }
 
+    // End the push task before the writer: otherwise its `tx` clone keeps the
+    // writer task (and so the connection) alive after the client has gone.
+    if let Some(task) = push_task {
+        task.abort();
+    }
     drop(tx);
     let _ = writer_task.await;
     Ok(())
 }
 
-/// Parses one request frame, runs it, and returns the response frame body
-/// (kind byte included, length prefix not).
-async fn process(core: &Arc<Core>, frame: &[u8]) -> Vec<u8> {
-    let req: Request = match serde_json::from_slice(frame) {
-        Ok(req) => req,
-        Err(e) => return error_frame(0, "invalid", &format!("malformed request: {e}")),
-    };
+/// Runs one already-parsed request and returns its response frame body (kind
+/// byte included, length prefix not).
+async fn process(core: &Arc<Core>, req: Request) -> Vec<u8> {
     let body = match dispatch::dispatch(core, &req.method, &req.args).await {
-        Ok(Reply::Json(value)) => json_frame(&Response { id: req.id, ok: Some(value), err: None }),
-        Ok(Reply::Bytes(bytes)) => bytes_frame(req.id, &bytes),
+        Ok(Reply::Json(value)) => wire::json_frame(&Response { id: req.id, ok: Some(value), err: None }),
+        Ok(Reply::Bytes(bytes)) => wire::bytes_frame(req.id, &bytes),
         // Serialize the error itself, so its message redaction is applied.
         Err(e) => {
             let err = serde_json::to_value(&e).unwrap_or_else(|_| json!({ "code": "internal", "message": "error" }));
-            json_frame(&Response { id: req.id, ok: None, err: Some(err) })
+            wire::json_frame(&Response { id: req.id, ok: None, err: Some(err) })
         }
     };
     if body.len() > MAX_RESPONSE {
-        return error_frame(req.id, "internal", "response too large to send");
+        return wire::error_frame(req.id, "internal", "response too large to send");
     }
     body
 }
 
-/// A JSON response frame body: `KIND_JSON` then the serialized [`Response`].
-fn json_frame(resp: &Response) -> Vec<u8> {
-    let mut body = vec![KIND_JSON];
-    match serde_json::to_vec(resp) {
-        Ok(mut json) => body.append(&mut json),
-        Err(_) => body.extend_from_slice(br#"{"id":0,"err":{"code":"internal","message":"serialize failed"}}"#),
+/// What a subscriber is allowed to receive, resolved from its session afresh
+/// for each message (see [`current_filter`]).
+struct PushFilter {
+    /// Channels the subscriber may see; `None` means every channel.
+    scope: Option<HashSet<i64>>,
+    events: bool,
+    live: bool,
+    devices: bool,
+}
+
+impl PushFilter {
+    fn allows_event(&self, event: &crate::events::Event) -> bool {
+        if !self.events {
+            return false;
+        }
+        match &self.scope {
+            None => true,
+            Some(set) => event.channel_id.map(|c| set.contains(&c)).unwrap_or(false),
+        }
     }
-    body
+
+    fn allows_status(&self, update: &crate::app::StatusUpdate) -> bool {
+        match update.kind {
+            // A camera status: allowed for a live viewer, filtered by scope.
+            "channel" => {
+                self.live
+                    && match &self.scope {
+                        None => true,
+                        Some(set) => set.contains(&update.id),
+                    }
+            }
+            // A device status carries no channel, so a channel-scoped user is
+            // not given device-level status at all (it would leak which
+            // devices exist); an unrestricted viewer with devices.view gets it.
+            "device" => self.devices && self.scope.is_none(),
+            _ => false,
+        }
+    }
 }
 
-/// A binary response frame body: `KIND_BYTES`, the `u64` id, then the payload.
-fn bytes_frame(id: u64, data: &[u8]) -> Vec<u8> {
-    let mut body = Vec::with_capacity(1 + 8 + data.len());
-    body.push(KIND_BYTES);
-    body.extend_from_slice(&id.to_le_bytes());
-    body.extend_from_slice(data);
-    body
+/// Resolves a subscriber's filter from its token. Fails only when the token is
+/// not a live session; lacking a view permission just narrows what is sent.
+async fn build_filter(core: &Arc<Core>, token: &str) -> AppResult<PushFilter> {
+    let s = api::session_passive(core, token)?;
+    let scope = api::channel_scope(core, &s).await?;
+    Ok(PushFilter {
+        scope,
+        events: s.has(perm::EVENTS_VIEW),
+        live: s.has(perm::LIVE_VIEW),
+        devices: s.has(perm::DEVICES_VIEW),
+    })
 }
 
-/// A JSON error frame body, for failures that are not a command's own error.
-fn error_frame(id: u64, code: &str, message: &str) -> Vec<u8> {
-    json_frame(&Response { id, ok: None, err: Some(json!({ "code": code, "message": message })) })
+/// Forwards allowed events and status changes to one subscriber until the
+/// connection's writer closes or the session ends. The feed receivers are
+/// created by the caller before the subscribe reply, so nothing is missed.
+///
+/// The filter is re-resolved for every message (not captured once), so a role
+/// change — a channel added to or removed from the subscriber's scope — takes
+/// effect at once, matching how `list_events` reads scope on each call.
+async fn push_loop(
+    core: Arc<Core>,
+    token: String,
+    mut events: tokio::sync::broadcast::Receiver<crate::events::Event>,
+    mut status: tokio::sync::broadcast::Receiver<crate::app::StatusUpdate>,
+    tx: mpsc::Sender<Vec<u8>>,
+) {
+    loop {
+        let frame = tokio::select! {
+            recv = events.recv() => match recv {
+                Ok(event) => match current_filter(&core, &token).await {
+                    Ok(Some(filter)) => filter
+                        .allows_event(&event)
+                        .then(|| wire::push_frame("vms://event", &serde_json::to_value(&event).unwrap_or(Value::Null))),
+                    Ok(None) => None,
+                    Err(()) => break,
+                },
+                Err(RecvError::Lagged(_)) => None,
+                Err(RecvError::Closed) => break,
+            },
+            recv = status.recv() => match recv {
+                Ok(update) => match current_filter(&core, &token).await {
+                    Ok(Some(filter)) => filter
+                        .allows_status(&update)
+                        .then(|| wire::push_frame("vms://status", &serde_json::to_value(&update).unwrap_or(Value::Null))),
+                    Ok(None) => None,
+                    Err(()) => break,
+                },
+                Err(RecvError::Lagged(_)) => None,
+                Err(RecvError::Closed) => break,
+            },
+        };
+        if let Some(frame) = frame {
+            if tx.send(frame).await.is_err() {
+                break;
+            }
+        }
+    }
 }
 
-async fn write_frame<W: AsyncWriteExt + Unpin>(writer: &mut W, body: &[u8]) -> std::io::Result<()> {
-    writer.write_u32_le(body.len() as u32).await?;
-    writer.write_all(body).await?;
-    writer.flush().await
+/// The subscriber's current filter, or whether to stop. `Ok(Some)` carries a
+/// freshly resolved filter; `Ok(None)` withholds this one message but keeps the
+/// task alive — a session that is merely locked (idle) or must change its
+/// password resumes push on unlock without needing a re-subscribe. `Err(())`
+/// means the session is gone (logged out), so push ends.
+///
+/// The resolve is passive, so it never postpones the idle lock.
+async fn current_filter(core: &Arc<Core>, token: &str) -> Result<Option<PushFilter>, ()> {
+    match build_filter(core, token).await {
+        Ok(filter) => Ok(Some(filter)),
+        Err(AppError::Unauthenticated) => Err(()),
+        Err(_) => Ok(None),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
-    #[test]
-    fn json_frame_is_kind_zero_and_parses_back() {
-        let body = json_frame(&Response { id: 7, ok: Some(json!({ "a": 1 })), err: None });
-        assert_eq!(body[0], KIND_JSON);
-        let resp: Response = serde_json::from_slice(&body[1..]).unwrap();
-        assert_eq!(resp.id, 7);
-        assert_eq!(resp.ok, Some(json!({ "a": 1 })));
-        assert!(resp.err.is_none());
+    fn filter(scope: Option<&[i64]>, events: bool, live: bool, devices: bool) -> PushFilter {
+        PushFilter { scope: scope.map(|s| s.iter().copied().collect()), events, live, devices }
+    }
+
+    fn event(channel_id: Option<i64>) -> crate::events::Event {
+        crate::events::Event {
+            id: 1,
+            occurred_at: String::new(),
+            kind: "motion".into(),
+            severity: "info".into(),
+            source: "system".into(),
+            device_id: Some(3),
+            channel_id,
+            message: String::new(),
+            details: "{}".into(),
+            acknowledged_by: None,
+            acknowledged_at: None,
+            device_name: None,
+            channel_name: None,
+            acknowledged_by_name: None,
+        }
+    }
+
+    fn status(kind: &'static str, id: i64) -> crate::app::StatusUpdate {
+        crate::app::StatusUpdate {
+            kind,
+            id,
+            device_id: 3,
+            status: "offline".into(),
+            detail: String::new(),
+            at: String::new(),
+        }
     }
 
     #[test]
-    fn bytes_frame_carries_kind_then_id_then_payload() {
-        let body = bytes_frame(9, b"ftypisom");
-        assert_eq!(body[0], KIND_BYTES);
-        assert_eq!(u64::from_le_bytes(body[1..9].try_into().unwrap()), 9);
-        assert_eq!(&body[9..], b"ftypisom");
+    fn events_need_the_view_permission() {
+        assert!(!filter(None, false, true, true).allows_event(&event(Some(5))));
+        assert!(filter(None, true, false, false).allows_event(&event(Some(5))));
     }
 
     #[test]
-    fn error_frame_is_json_with_the_code() {
-        let body = error_frame(3, "invalid", "nope");
-        assert_eq!(body[0], KIND_JSON);
-        let resp: Response = serde_json::from_slice(&body[1..]).unwrap();
-        assert_eq!(resp.id, 3);
-        assert!(resp.ok.is_none());
-        assert_eq!(resp.err.unwrap()["code"], "invalid");
+    fn events_are_limited_to_the_subscribers_channels() {
+        let f = filter(Some(&[5, 6]), true, false, false);
+        assert!(f.allows_event(&event(Some(5))), "in-scope channel delivered");
+        assert!(!f.allows_event(&event(Some(9))), "out-of-scope channel withheld");
+        assert!(!f.allows_event(&event(None)), "a scoped user does not get channel-less events");
+        // An unrestricted subscriber gets channel-less (system) events too.
+        assert!(filter(None, true, false, false).allows_event(&event(None)));
+    }
+
+    #[test]
+    fn channel_status_needs_live_view_and_respects_scope() {
+        assert!(
+            !filter(None, true, false, true).allows_status(&status("channel", 5)),
+            "no live.view, no camera status"
+        );
+        assert!(filter(None, false, true, false).allows_status(&status("channel", 5)), "unscoped live viewer");
+        let scoped = filter(Some(&[5]), false, true, false);
+        assert!(scoped.allows_status(&status("channel", 5)));
+        assert!(!scoped.allows_status(&status("channel", 6)));
+    }
+
+    #[test]
+    fn device_status_is_withheld_from_scoped_users() {
+        assert!(filter(None, false, false, true).allows_status(&status("device", 3)), "unscoped devices.view viewer");
+        assert!(!filter(Some(&[5]), true, true, true).allows_status(&status("device", 3)), "scoped user gets none");
+        assert!(
+            !filter(None, true, true, false).allows_status(&status("device", 3)),
+            "no devices.view, no device status"
+        );
     }
 }
