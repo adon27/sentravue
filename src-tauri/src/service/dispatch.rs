@@ -62,7 +62,16 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, args: &Value) -> AppResult
     }
     match method {
         // ---- authentication --------------------------------------------------
-        "app_status" => json(auth::app_status(core).await?),
+        "app_status" => {
+            // The service cannot perform the caller's per-user automatic
+            // sign-in: the secret is encrypted for the client's own Windows
+            // account (`auto_login` is client-side), and the service runs as a
+            // different account. So never let a remote client offer it, whatever
+            // the stored setting says.
+            let mut status = auth::app_status(core).await?;
+            status.allow_auto_login = false;
+            json(status)
+        }
         "setup_admin" => json(
             auth::setup_admin(core, text(args, "username")?, text(args, "displayName")?, text(args, "password")?)
                 .await?,

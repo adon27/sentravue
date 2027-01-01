@@ -20,6 +20,10 @@ pub fn run_blocking() -> AppResult<()> {
 /// interrupted recordings on the next start). Ctrl+C and Windows-service
 /// control come in a later phase.
 pub async fn run() -> AppResult<()> {
+    // Mark the process as the service host before anything can dispatch a
+    // command, so per-user side-effects (the "start with Windows" Run key) are
+    // left for the client to apply rather than written for the service account.
+    super::mark_service_host();
     // Phase 2a runs only against an explicit data folder. The shared
     // `%ProgramData%\Sentravue` folder needs the restricted-ACL preparation
     // the app does today (`secure_shared_dir` and the legacy-folder takeover);
