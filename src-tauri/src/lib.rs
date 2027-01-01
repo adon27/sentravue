@@ -20,6 +20,7 @@ pub mod platform;
 pub mod recording;
 pub mod recording_health;
 pub mod security;
+pub mod service;
 pub mod settings;
 pub mod stream;
 pub mod supervisor;
