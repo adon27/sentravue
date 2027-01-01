@@ -7,9 +7,11 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions};
 
-use super::control::{self, Response};
+use super::client::{RemoteClient, Reply};
+use super::control;
+use super::wire::{self, Response};
 use crate::app::{AppPaths, Core};
 
 const ADMIN_PW: &str = "admin-password-1";
@@ -413,4 +415,319 @@ async fn oversized_frame_does_not_stop_the_server() {
     let mut c2 = connect(&name).await;
     let r = rpc(&mut c2, 1, "app_status", json!({})).await;
     assert!(r.ok.is_some(), "server still serving after an oversized frame");
+}
+
+// ---- RemoteClient (the thin client's end of the pipe) ----
+
+fn reply_json(reply: Reply) -> Value {
+    match reply {
+        Reply::Json(v) => v,
+        Reply::Bytes(_) => panic!("expected a JSON reply"),
+    }
+}
+
+fn reply_bytes(reply: Reply) -> Vec<u8> {
+    match reply {
+        Reply::Bytes(b) => b,
+        Reply::Json(_) => panic!("expected a binary reply"),
+    }
+}
+
+/// Creates the admin over a RemoteClient and returns the session token.
+async fn client_admin(client: &RemoteClient) -> String {
+    let r = client
+        .call("setup_admin", json!({ "username": "admin", "displayName": "Administrator", "password": ADMIN_PW }))
+        .await
+        .expect("setup_admin ok");
+    reply_json(r)["token"].as_str().expect("token").to_string()
+}
+
+/// A unique test pipe name.
+fn pipe_name() -> String {
+    format!(r"\\.\pipe\sentravue-test-{}", crate::util::random_hex(8))
+}
+
+/// Serves exactly one request on `pipe`, then returns — dropping the pipe so the
+/// client sees the connection close. Used to drive reconnect behaviour.
+async fn serve_one(core: &Arc<Core>, pipe: NamedPipeServer) {
+    let (mut r, mut w) = tokio::io::split(pipe);
+    let Ok(len) = r.read_u32_le().await else { return };
+    let mut body = vec![0u8; len as usize];
+    if r.read_exact(&mut body).await.is_err() {
+        return;
+    }
+    let Ok(req) = serde_json::from_slice::<super::wire::Request>(&body) else { return };
+    let frame = match super::dispatch::dispatch(core, &req.method, &req.args).await {
+        Ok(super::dispatch::Reply::Json(v)) => wire::json_frame(&Response { id: req.id, ok: Some(v), err: None }),
+        Ok(super::dispatch::Reply::Bytes(b)) => wire::bytes_frame(req.id, &b),
+        Err(e) => {
+            let err = serde_json::to_value(&e).unwrap();
+            wire::json_frame(&Response { id: req.id, ok: None, err: Some(err) })
+        }
+    };
+    let _ = wire::write_frame(&mut w, &frame).await;
+}
+
+/// A server that drops the connection after every single request, so each
+/// client call needs a fresh connection — exercising reconnect. The caller
+/// binds the first instance (so the pipe exists before the client connects,
+/// which the fail-fast client requires) and passes it in.
+async fn serve_dropping_each(core: Arc<Core>, name: String, mut server: NamedPipeServer) {
+    loop {
+        if server.connect().await.is_err() {
+            return;
+        }
+        let connected = server;
+        server = match ServerOptions::new().create(&name) {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        serve_one(&core, connected).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_client_round_trips_json_binary_and_errors() {
+    let (core, dir) = engine().await;
+    let name = start(core.clone()).await;
+    let client = RemoteClient::new(&name);
+
+    let token = client_admin(&client).await;
+
+    // A plain JSON command.
+    let devices = reply_json(client.call("list_devices", json!({ "token": token })).await.expect("list ok"));
+    assert!(devices.as_array().unwrap().is_empty(), "no devices yet");
+
+    // A forwarded error keeps the service's { code, message } shape.
+    let err = client.call("list_devices", json!({ "token": "nope" })).await.unwrap_err();
+    assert!(err["code"].is_string() && err["message"].is_string(), "error passed through untouched: {err}");
+
+    // The binary command returns raw bytes, not JSON.
+    let device_id =
+        reply_json(client.call("create_device", json!({ "token": token, "input": device_input() })).await.unwrap())
+            ["id"]
+            .as_i64()
+            .unwrap();
+    let channel_id = reply_json(
+        client
+            .call(
+                "create_channel",
+                json!({ "token": token, "deviceId": device_id,
+                        "input": { "channel_number": 1, "name": "Cam 1", "enabled": true, "main_stream_url": "rtsp://x/main", "sub_stream_url": "" } }),
+            )
+            .await
+            .unwrap(),
+    )["id"]
+        .as_i64()
+        .unwrap();
+
+    let file = dir.path().join("clip.mp4");
+    let bytes: &[u8] = b"AAAAftypisomBBBB";
+    std::fs::write(&file, bytes).unwrap();
+    let rec_id = sqlx::query(
+        "INSERT INTO recordings (channel_id, file_path, started_at, ended_at, trigger, codec, size_bytes, frame_count, sha256, status) \
+         VALUES (?, ?, '2026-11-16T10:00:00.000Z', '2026-11-16T10:02:00.000Z', 'manual', 'avc1.42C01F', ?, 1, '00', 'complete')",
+    )
+    .bind(channel_id)
+    .bind(file.to_string_lossy().as_ref())
+    .bind(bytes.len() as i64)
+    .execute(&core.db)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    let clip = reply_bytes(
+        client
+            .call("read_recording", json!({ "token": token, "id": rec_id, "offset": 4, "length": 4 }))
+            .await
+            .expect("read ok"),
+    );
+    assert_eq!(clip, b"ftyp", "the four bytes at offset 4 come back as bytes");
+}
+
+/// Many calls in flight at once through one RemoteClient: the reader/writer
+/// split and the per-connection in-flight cap must not deadlock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_client_answers_many_concurrent_calls() {
+    let (core, _dir) = engine().await;
+    let name = start(core).await;
+    let client = RemoteClient::new(&name);
+
+    const N: usize = 200; // well above MAX_IN_FLIGHT
+    let mut handles = Vec::new();
+    for _ in 0..N {
+        let c = client.clone();
+        handles.push(tokio::spawn(async move { c.call("app_status", json!({})).await.is_ok() }));
+    }
+    let mut ok = 0;
+    for h in handles {
+        if h.await.unwrap() {
+            ok += 1;
+        }
+    }
+    assert_eq!(ok, N, "every concurrent call was answered");
+}
+
+/// When the service drops the connection before replying, the in-flight call
+/// fails (it is never left hanging) with the `unavailable` shape.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_client_reports_a_dropped_connection() {
+    let name = pipe_name();
+    let server = control::bind(&name).unwrap();
+    tokio::spawn(async move {
+        server.connect().await.unwrap();
+        // Read the request length, then drop without replying.
+        let (mut r, _w) = tokio::io::split(server);
+        let _ = r.read_u32_le().await;
+    });
+
+    let client = RemoteClient::new(&name);
+    let err = client.call("app_status", json!({})).await.unwrap_err();
+    assert_eq!(err["code"].as_str(), Some("unavailable"), "a dropped connection is surfaced, not hung");
+}
+
+/// A fresh call reconnects after the previous connection was dropped. One call
+/// may race onto the just-dropped connection and fail (a command is never
+/// resent), so the one after it must reconnect and succeed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_client_reconnects_after_a_drop() {
+    let (core, _dir) = engine().await;
+    let name = pipe_name();
+    let server = control::bind(&name).unwrap();
+    tokio::spawn(serve_dropping_each(core, name.clone(), server));
+
+    let client = RemoteClient::new(&name);
+    for round in 0..4 {
+        let mut reconnected = false;
+        for _ in 0..3 {
+            if client.call("app_status", json!({})).await.is_ok() {
+                reconnected = true;
+                break;
+            }
+        }
+        assert!(reconnected, "reconnected for round {round}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn push_is_refused_without_a_live_session() {
+    let (core, _dir) = engine().await;
+    let name = start(core).await;
+    let client = RemoteClient::new(&name);
+
+    let err = client.subscribe("not-a-token").await.unwrap_err();
+    assert!(err["code"].is_string(), "subscribe refused without a session: {err}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn push_delivers_status_to_a_subscriber() {
+    let (core, _dir) = engine().await;
+    let name = start(core.clone()).await;
+    let client = RemoteClient::new(&name);
+    let token = client_admin(&client).await;
+
+    let mut pushes = client.push();
+    client.subscribe(&token).await.expect("subscribe ok");
+
+    // The admin is unrestricted and has live.view, so a camera status reaches it.
+    core.publish_status("channel", 7, 3, "offline", "unreachable");
+
+    let got = tokio::time::timeout(Duration::from_secs(2), pushes.recv())
+        .await
+        .expect("a push arrived in time")
+        .expect("push channel open");
+    assert_eq!(got.topic, "vms://status");
+    assert_eq!(got.payload["id"], json!(7));
+    assert_eq!(got.payload["status"], json!("offline"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn push_stops_after_logout() {
+    let (core, _dir) = engine().await;
+    let name = start(core.clone()).await;
+    let client = RemoteClient::new(&name);
+    let token = client_admin(&client).await;
+
+    let mut pushes = client.push();
+    client.subscribe(&token).await.expect("subscribe ok");
+    client.call("logout", json!({ "token": token })).await.expect("logout ok");
+
+    // A status change after logout must not be delivered: the session is gone.
+    core.publish_status("channel", 7, 3, "offline", "unreachable");
+    let res = tokio::time::timeout(Duration::from_millis(500), pushes.recv()).await;
+    assert!(res.is_err(), "no push is delivered once the session has ended");
+}
+
+/// An idle-locked session only pauses push — it must not end it, or live alarms
+/// would stay silent after the user unlocks without a re-subscribe.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn push_pauses_while_locked_and_resumes_on_unlock() {
+    let (core, _dir) = engine().await;
+    let name = start(core.clone()).await;
+    let client = RemoteClient::new(&name);
+    let token = client_admin(&client).await;
+
+    let mut pushes = client.push();
+    client.subscribe(&token).await.expect("subscribe ok");
+
+    // Locked: a status change is withheld, but the task stays alive.
+    core.sessions.lock(&token).unwrap();
+    core.publish_status("channel", 7, 3, "offline", "x");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(400), pushes.recv()).await.is_err(),
+        "nothing is pushed while the session is locked",
+    );
+
+    // Unlock with the password (same token): delivery resumes, proving the task
+    // was paused, not stopped.
+    client.call("unlock_session", json!({ "token": token, "password": ADMIN_PW })).await.expect("unlock ok");
+    core.publish_status("channel", 8, 3, "online", "");
+    let got = tokio::time::timeout(Duration::from_secs(2), pushes.recv())
+        .await
+        .expect("a push after unlock")
+        .expect("push channel open");
+    assert_eq!(got.payload["id"], json!(8), "delivery resumes after unlock");
+}
+
+/// A connection-level (id 0) error ends the connection even though the pipe
+/// stays open. The in-flight call must fail rather than hang, and a later call
+/// must reconnect — driven by the dead flag, not by the pipe closing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_client_reconnects_after_an_id_zero_frame() {
+    let (core, _dir) = engine().await;
+    let name = pipe_name();
+    let server = control::bind(&name).unwrap();
+    let core2 = core.clone();
+    let n2 = name.clone();
+    tokio::spawn(async move {
+        server.connect().await.unwrap();
+        let next = ServerOptions::new().create(&n2).unwrap();
+        let (mut r, mut w) = tokio::io::split(server);
+        if let Ok(len) = r.read_u32_le().await {
+            let mut body = vec![0u8; len as usize];
+            let _ = r.read_exact(&mut body).await;
+        }
+        // Reply with a connection-level error (id 0), then keep the pipe open.
+        let _ = wire::write_frame(&mut w, &wire::error_frame(0, "invalid", "boom")).await;
+        // A second connection serves the reconnecting call. Wait for the client
+        // to connect to this instance before reading it — reading a server pipe
+        // that has not accepted a client never completes.
+        if next.connect().await.is_ok() {
+            serve_one(&core2, next).await;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    });
+
+    let client = RemoteClient::new(&name);
+    let err = client.call("app_status", json!({})).await.unwrap_err();
+    assert_eq!(err["code"].as_str(), Some("unavailable"), "an id-0 frame fails the pending call, not hangs it");
+
+    let mut reconnected = false;
+    for _ in 0..3 {
+        if client.call("app_status", json!({})).await.is_ok() {
+            reconnected = true;
+            break;
+        }
+    }
+    assert!(reconnected, "a later call reconnects after an id-0 frame while the first pipe is still open");
 }
