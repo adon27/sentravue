@@ -1,6 +1,7 @@
 //! End-to-end tests for the control pipe: a real client speaks the length-
-//! prefixed JSON protocol to a real engine over a uniquely named pipe.
+//! prefixed protocol to a real engine over a uniquely named pipe.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,20 +44,33 @@ async fn connect(name: &str) -> NamedPipeClient {
     panic!("could not connect to {name}");
 }
 
-/// Sends one request and reads its response.
-async fn rpc(client: &mut NamedPipeClient, id: u64, method: &str, args: Value) -> Response {
+/// Writes one length-prefixed request frame.
+async fn send_request(client: &mut NamedPipeClient, id: u64, method: &str, args: Value) {
     let body = serde_json::to_vec(&json!({ "id": id, "method": method, "args": args })).unwrap();
     client.write_u32_le(body.len() as u32).await.unwrap();
     client.write_all(&body).await.unwrap();
     client.flush().await.unwrap();
+}
+
+/// Reads one response frame body (kind byte included, length prefix stripped).
+async fn read_frame(client: &mut NamedPipeClient) -> Vec<u8> {
+    let len = client.read_u32_le().await.unwrap();
+    let mut buf = vec![0u8; len as usize];
+    client.read_exact(&mut buf).await.unwrap();
+    buf
+}
+
+/// Sends one request and reads its JSON response. The leading frame-kind byte
+/// is `0` for JSON (every response but `read_recording`'s) and `1` for binary.
+async fn rpc(client: &mut NamedPipeClient, id: u64, method: &str, args: Value) -> Response {
+    send_request(client, id, method, args).await;
     read_response(client).await
 }
 
 async fn read_response(client: &mut NamedPipeClient) -> Response {
-    let len = client.read_u32_le().await.unwrap();
-    let mut buf = vec![0u8; len as usize];
-    client.read_exact(&mut buf).await.unwrap();
-    serde_json::from_slice(&buf).unwrap()
+    let buf = read_frame(client).await;
+    assert_eq!(buf[0], 0, "a JSON response frame");
+    serde_json::from_slice(&buf[1..]).unwrap()
 }
 
 fn token_of(r: &Response) -> String {
@@ -65,6 +79,34 @@ fn token_of(r: &Response) -> String {
 
 fn err_code(r: &Response) -> String {
     r.err.as_ref().expect("err response").get("code").and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+fn err_message(r: &Response) -> String {
+    r.err.as_ref().and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+/// Signs in as a fresh admin on `client` and returns the session token.
+async fn sign_in(client: &mut NamedPipeClient) -> String {
+    let r = rpc(
+        client,
+        1,
+        "setup_admin",
+        json!({ "username": "admin", "displayName": "Administrator", "password": ADMIN_PW }),
+    )
+    .await;
+    token_of(&r)
+}
+
+/// A complete, network-free device payload: disabled, so adding it never
+/// reaches the host, and a concrete driver, so nothing is auto-probed.
+fn device_input() -> Value {
+    json!({
+        "name": "Cam", "kind": "ip_camera", "driver": "rtsp",
+        "host": "192.0.2.10", "http_port": 80, "rtsp_port": 554,
+        "use_https": false, "username": "admin", "password": null,
+        "rtsp_transport": "tcp", "group_id": null, "enabled": false,
+        "notes": "", "manufacturer": "", "model": ""
+    })
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -147,6 +189,210 @@ async fn rejects_bad_requests() {
     // Missing required argument.
     let r = rpc(&mut c, 4, "setup_admin", json!({ "username": "admin" })).await;
     assert_eq!(err_code(&r), "invalid");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn client_side_commands_are_refused_without_being_run() {
+    let (core, _dir) = engine().await;
+    let name = start(core).await;
+    let mut c = connect(&name).await;
+
+    // Every client-side command (e.g. `confirm_close`, which would otherwise
+    // exit the process) is a plain error over the pipe, refused with the
+    // distinct "runs on the client" message and without acting.
+    for method in super::dispatch::CLIENT_SIDE {
+        let r = rpc(&mut c, 1, method, json!({ "token": "x" })).await;
+        assert_eq!(err_code(&r), "unsupported", "{method} is refused");
+        assert!(err_message(&r).contains("runs on the client"), "{method} names itself client-side");
+    }
+}
+
+/// Every command the window registers must be dispatched (engine-side or
+/// refused as client-side), never fall through to "unknown command". Parsed
+/// from the real `generate_handler!` list so a new command cannot be forgotten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_registered_command_is_accounted_for() {
+    let src = include_str!("../commands.rs");
+    let start_at = src.find("generate_handler![").expect("handler macro") + "generate_handler![".len();
+    let list = &src[start_at..start_at + src[start_at..].find(']').expect("handler list end")];
+    let names: Vec<&str> = list
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+        .collect();
+    assert!(names.len() > 100, "parsed the whole handler list, got {}", names.len());
+
+    let (core, _dir) = engine().await;
+    let name = start(core).await;
+    let mut c = connect(&name).await;
+
+    // Positive control: an unregistered name really does report "unknown
+    // command", so the assertion in the loop is not vacuous.
+    let bogus = rpc(&mut c, 0, "definitely_not_a_command", json!({})).await;
+    assert!(err_message(&bogus).contains("unknown command"), "a bogus name is an unknown command");
+
+    for (i, method) in names.iter().enumerate() {
+        let r = rpc(&mut c, i as u64 + 1, method, json!({})).await;
+        // With no arguments a command fails (no token, missing field) or is
+        // refused as client-side — but it must be recognised.
+        assert!(!err_message(&r).contains("unknown command"), "command '{method}' is registered but not dispatched");
+    }
+}
+
+/// More requests in flight at once than the per-connection cap, answered while
+/// the client keeps sending. The cap must not deadlock against a client that
+/// reads and writes concurrently.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_concurrent_requests_are_all_answered() {
+    let (core, _dir) = engine().await;
+    let name = start(core).await;
+    let c = connect(&name).await;
+    let (mut reader, mut writer) = tokio::io::split(c);
+
+    const N: u64 = 200; // well above MAX_IN_FLIGHT
+
+    let send = tokio::spawn(async move {
+        for id in 1..=N {
+            let body = serde_json::to_vec(&json!({ "id": id, "method": "app_status", "args": {} })).unwrap();
+            writer.write_u32_le(body.len() as u32).await.unwrap();
+            writer.write_all(&body).await.unwrap();
+        }
+        writer.flush().await.unwrap();
+    });
+
+    let recv = tokio::spawn(async move {
+        let mut seen = HashSet::new();
+        for _ in 0..N {
+            let len = reader.read_u32_le().await.unwrap();
+            let mut buf = vec![0u8; len as usize];
+            reader.read_exact(&mut buf).await.unwrap();
+            assert_eq!(buf[0], 0, "JSON reply");
+            let resp: Response = serde_json::from_slice(&buf[1..]).unwrap();
+            assert!(resp.ok.is_some(), "app_status always succeeds");
+            seen.insert(resp.id);
+        }
+        seen
+    });
+
+    send.await.unwrap();
+    let seen = recv.await.unwrap();
+    assert_eq!(seen.len(), N as usize, "every request answered exactly once");
+}
+
+/// `move_devices` takes its group in the camelCase `groupId` argument. A
+/// mistyped key would silently read `null` and ungroup instead, so assert the
+/// device really lands in the group.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn move_devices_places_the_device_in_the_named_group() {
+    let (core, _dir) = engine().await;
+    let name = start(core).await;
+    let mut c = connect(&name).await;
+    let token = sign_in(&mut c).await;
+
+    let g = rpc(
+        &mut c,
+        2,
+        "create_group",
+        json!({ "token": token, "input": { "name": "Lobby", "parent_id": null, "kind": "building", "sort_order": 0 } }),
+    )
+    .await;
+    let group_id = g.ok.expect("group ok")["id"].as_i64().expect("group id");
+
+    let d = rpc(&mut c, 3, "create_device", json!({ "token": token, "input": device_input() })).await;
+    let device_id = d.ok.expect("device ok")["id"].as_i64().expect("device id");
+
+    let moved =
+        rpc(&mut c, 4, "move_devices", json!({ "token": token, "ids": [device_id], "groupId": group_id })).await;
+    assert_eq!(moved.ok.expect("move ok").as_u64(), Some(1), "one device moved");
+
+    let list = rpc(&mut c, 5, "list_devices", json!({ "token": token })).await;
+    let devices = list.ok.expect("list ok");
+    let found =
+        devices.as_array().unwrap().iter().find(|d| d["id"].as_i64() == Some(device_id)).expect("device in list");
+    assert_eq!(found["group_id"].as_i64(), Some(group_id), "the groupId argument placed the device in the group");
+}
+
+/// `save_layout` with an `id` updates that layout rather than creating another.
+/// A mistyped `id` key would read `null` and insert a second layout instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn save_layout_with_an_id_updates_in_place() {
+    let (core, _dir) = engine().await;
+    let name = start(core).await;
+    let mut c = connect(&name).await;
+    let token = sign_in(&mut c).await;
+
+    let base = json!({ "rows": 2, "cols": 2, "tiles": [], "is_favorite": false, "is_shared": false });
+
+    let mut first = base.clone();
+    first["name"] = json!("Wall A");
+    let r = rpc(&mut c, 2, "save_layout", json!({ "token": token, "id": null, "input": first })).await;
+    let id = r.ok.expect("save ok").as_i64().expect("new layout id");
+
+    let mut second = base.clone();
+    second["name"] = json!("Wall B");
+    let r = rpc(&mut c, 3, "save_layout", json!({ "token": token, "id": id, "input": second })).await;
+    assert_eq!(r.ok.expect("update ok").as_i64(), Some(id), "updating returns the same id");
+
+    let list = rpc(&mut c, 4, "list_layouts", json!({ "token": token })).await;
+    let layouts = list.ok.expect("layouts ok");
+    let rows = layouts.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "still one layout after an in-place update");
+    assert_eq!(rows[0]["name"].as_str(), Some("Wall B"), "the layout was renamed, not duplicated");
+}
+
+/// `read_recording` is the one command that returns raw bytes: the service
+/// frames it as a binary (kind `1`) response carrying the request id and the
+/// bytes, while a failure stays a normal JSON error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_recording_returns_a_binary_frame() {
+    let (core, dir) = engine().await;
+    let name = start(core.clone()).await;
+    let mut c = connect(&name).await;
+    let token = sign_in(&mut c).await;
+
+    // A device and a channel for the recording to belong to.
+    let d = rpc(&mut c, 2, "create_device", json!({ "token": token, "input": device_input() })).await;
+    let device_id = d.ok.expect("device ok")["id"].as_i64().expect("device id");
+    let ch = rpc(
+        &mut c,
+        3,
+        "create_channel",
+        json!({
+            "token": token,
+            "deviceId": device_id,
+            "input": { "channel_number": 1, "name": "Cam 1", "enabled": true, "main_stream_url": "rtsp://x/main", "sub_stream_url": "" }
+        }),
+    )
+    .await;
+    let channel_id = ch.ok.expect("channel ok")["id"].as_i64().expect("channel id");
+
+    // One finished recording whose file has "ftyp" at offset 4. read_recording
+    // reads raw bytes by offset, so the file need not be a valid MP4.
+    let file = dir.path().join("clip.mp4");
+    let bytes: &[u8] = b"AAAAftypisomBBBB";
+    std::fs::write(&file, bytes).unwrap();
+    let id = sqlx::query(
+        "INSERT INTO recordings (channel_id, file_path, started_at, ended_at, trigger, codec, size_bytes, frame_count, sha256, status) \
+         VALUES (?, ?, '2026-11-16T10:00:00.000Z', '2026-11-16T10:02:00.000Z', 'manual', 'avc1.42C01F', ?, 1, '00', 'complete')",
+    )
+    .bind(channel_id)
+    .bind(file.to_string_lossy().as_ref())
+    .bind(bytes.len() as i64)
+    .execute(&core.db)
+    .await
+    .unwrap()
+    .last_insert_rowid();
+
+    send_request(&mut c, 99, "read_recording", json!({ "token": token, "id": id, "offset": 4, "length": 4 })).await;
+    let frame = read_frame(&mut c).await;
+    assert_eq!(frame[0], 1, "a binary response frame");
+    assert_eq!(u64::from_le_bytes(frame[1..9].try_into().unwrap()), 99, "carries the request id");
+    assert_eq!(&frame[9..], b"ftyp", "the four bytes at offset 4");
+
+    // A missing recording id is an ordinary JSON error, not a binary frame.
+    let missing =
+        rpc(&mut c, 100, "read_recording", json!({ "token": token, "id": id + 9999, "offset": 0, "length": 4 })).await;
+    assert!(missing.err.is_some(), "an unknown recording id errors");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
