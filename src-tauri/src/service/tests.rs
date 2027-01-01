@@ -731,3 +731,24 @@ async fn remote_client_reconnects_after_an_id_zero_frame() {
     }
     assert!(reconnected, "a later call reconnects after an id-0 frame while the first pipe is still open");
 }
+
+/// The service never offers automatic sign-in to a remote client: the stored
+/// secret is encrypted for the client's own Windows account, which the service
+/// is not. The embedded app may offer it, but the dispatched `app_status` must
+/// always report it off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_status_over_the_service_never_offers_auto_login() {
+    let (core, _dir) = engine().await;
+    // The in-process app offers automatic sign-in by default...
+    assert!(
+        crate::api::auth::app_status(&core).await.unwrap().allow_auto_login,
+        "the embedded app offers automatic sign-in"
+    );
+    // ...but the same status dispatched over the service must not.
+    let reply = super::dispatch::dispatch(&core, "app_status", &json!({})).await.unwrap();
+    let value = match reply {
+        super::dispatch::Reply::Json(v) => v,
+        super::dispatch::Reply::Bytes(_) => panic!("app_status is JSON"),
+    };
+    assert_eq!(value["allow_auto_login"], json!(false), "the service never offers automatic sign-in");
+}

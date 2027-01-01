@@ -240,7 +240,13 @@ pub async fn set_setting(core: &Core, token: &str, key: &str, value: &str) -> Ap
         settings::MAX_VIEWERS => core.streams.set_max_viewers(stored.parse().unwrap_or(64)),
         settings::ALLOW_AUTO_LOGIN if stored == "false" => super::auth::clear_auto_login(core).await?,
         settings::SEGMENT_SECONDS => core.recorder.set_segment_secs(stored.parse().unwrap_or(120)),
-        settings::START_WITH_WINDOWS => crate::platform::set_start_with_windows(stored == "true")?,
+        // In the service host this would write the service account's own Run
+        // key, not the signed-in user's; the thin client applies "start with
+        // Windows" per user instead. Store-only in the service (the setting is
+        // still persisted above for the client to read).
+        settings::START_WITH_WINDOWS if !crate::service::is_service_host() => {
+            crate::platform::set_start_with_windows(stored == "true")?
+        }
         settings::IDLE_LOCK_MINUTES => {
             core.sessions.set_idle_lock(Duration::from_secs(stored.parse::<u64>().unwrap_or(15) * 60))
         }

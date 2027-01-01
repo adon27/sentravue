@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 use tokio::io::WriteHalf;
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
-use tokio::sync::{broadcast, oneshot, Mutex as AsyncMutex};
+use tokio::sync::{broadcast, oneshot, watch, Mutex as AsyncMutex};
 use tokio::time::{sleep, Duration};
 
 use super::control::MAX_RESPONSE;
@@ -83,6 +83,9 @@ pub struct RemoteClient {
     next_id: AtomicU64,
     conn: AsyncMutex<Option<Arc<Conn>>>,
     push_tx: broadcast::Sender<Push>,
+    /// Advances each time a connection opens or ends, so a push relay knows to
+    /// resubscribe. An `Arc` because the reader task also advances it on exit.
+    epoch: Arc<watch::Sender<u64>>,
 }
 
 impl RemoteClient {
@@ -94,6 +97,7 @@ impl RemoteClient {
             next_id: AtomicU64::new(1),
             conn: AsyncMutex::new(None),
             push_tx: broadcast::channel(256).0,
+            epoch: Arc::new(watch::channel(0).0),
         })
     }
 
@@ -102,6 +106,14 @@ impl RemoteClient {
     /// [`subscribe`](Self::subscribe).
     pub fn push(&self) -> broadcast::Receiver<Push> {
         self.push_tx.subscribe()
+    }
+
+    /// A counter that advances whenever the connection is replaced — a new one
+    /// opens, or the reader ends because one dropped. A push relay watches it to
+    /// know when to resubscribe, because a fresh connection carries no
+    /// subscription and reconnect is lazy.
+    pub fn connection_changes(&self) -> watch::Receiver<u64> {
+        self.epoch.subscribe()
     }
 
     /// Forwards one command to the service and awaits its reply.
@@ -195,6 +207,7 @@ impl RemoteClient {
         let push_tx = self.push_tx.clone();
         let reader_pending = pending.clone();
         let reader_alive = alive.clone();
+        let reader_epoch = self.epoch.clone();
         tokio::spawn(async move {
             read_loop(reader, reader_pending.clone(), push_tx).await;
             // The connection ended: no more replies will arrive, so fail every
@@ -203,8 +216,13 @@ impl RemoteClient {
             for (_, tx) in reader_pending.lock().unwrap().drain() {
                 drop(tx);
             }
+            // Wake any push relay so it resubscribes once a new connection opens.
+            reader_epoch.send_modify(|e| *e = e.wrapping_add(1));
         });
 
+        // A new connection is live: advance the epoch so a push relay
+        // resubscribes, since the fresh connection carries no subscription.
+        self.epoch.send_modify(|e| *e = e.wrapping_add(1));
         Ok(Arc::new(Conn { writer: AsyncMutex::new(writer), pending, alive }))
     }
 }

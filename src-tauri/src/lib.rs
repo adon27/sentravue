@@ -19,6 +19,7 @@ pub mod password_reset;
 pub mod platform;
 pub mod recording;
 pub mod recording_health;
+pub mod remote;
 pub mod security;
 pub mod service;
 pub mod settings;
@@ -349,6 +350,31 @@ pub fn run() {
     if let Some(code) = password_reset::handle(&args) {
         std::process::exit(code as i32);
     }
+    // `SENTRAVUE_BACKEND=remote` runs the thin client: no engine in this
+    // process, every command forwarded to the background service over the
+    // control pipe. It never falls back to an in-process engine — if the
+    // service cannot be reached the client says so and exits.
+    let remote_mode = std::env::var("SENTRAVUE_BACKEND").map(|v| v.eq_ignore_ascii_case("remote")).unwrap_or(false);
+    if remote_mode {
+        let remote = crate::remote::Remote::new();
+        let for_setup = remote.clone();
+        build_and_run(crate::remote::forwarding_handler(remote), move |app| {
+            crate::remote::start(app, for_setup).map_err(|m| -> Box<dyn std::error::Error> { m.into() })
+        });
+    } else {
+        build_and_run(commands::handler(), setup_app);
+    }
+}
+
+/// Builds the window with the given invoke handler and one-time setup, then runs
+/// the event loop. The embedded app and the remote client differ only in those
+/// two; the close-confirmation guard and the shutdown-on-exit are shared (the
+/// client manages no `Backend`, so the shutdown step is a no-op there).
+fn build_and_run<F, S>(handler: F, setup: S)
+where
+    F: Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static,
+    S: FnOnce(&mut tauri::App) -> Result<(), Box<dyn std::error::Error>> + Send + 'static,
+{
     let app = tauri::Builder::default()
         // Must be the first plugin: a second copy exits here, before it
         // opens the database or connects to any device, so streams are
@@ -360,7 +386,7 @@ pub fn run() {
             focus_main_window(app);
         }))
         .setup(|app| {
-            if let Err(e) = setup_app(app) {
+            if let Err(e) = setup(app) {
                 tracing::error!(error = %e, "Sentravue failed to start");
                 show_start_error(&e.to_string());
                 // The operating system releases the data-folder lock.
@@ -368,7 +394,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(commands::handler())
+        .invoke_handler(handler)
         .build(tauri::generate_context!());
     let app = match app {
         Ok(app) => app,
@@ -395,7 +421,8 @@ pub fn run() {
         }
         // `Exit` fires once the event loop is ending, whatever closed the
         // app (window, tray, Windows sign-out). Finish recordings and merge
-        // the database log before the process goes away.
+        // the database log before the process goes away. The remote client
+        // manages no `Backend`, so this is a no-op there.
         if let tauri::RunEvent::Exit = event {
             if let Some(backend) = handle.try_state::<crate::backend::Backend>() {
                 let core = backend.core().clone();
