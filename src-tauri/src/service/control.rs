@@ -17,6 +17,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::AsyncReadExt;
@@ -37,6 +38,11 @@ pub const PIPE_NAME: &str = r"\\.\pipe\sentravue";
 /// Largest response body emitted (16 MiB). Comfortably above a `read_recording`
 /// chunk and any JSON result; a larger one becomes an error instead.
 pub const MAX_RESPONSE: usize = 16 * 1024 * 1024;
+
+/// How long the server waits for a client's opening hello before dropping the
+/// connection, so a peer that connects and then says nothing cannot hold a pipe
+/// instance (and its task) open forever.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Commands running at once per connection. At the cap the connection stops
 /// reading new requests until one finishes, so a slow scan cannot delay every
@@ -69,11 +75,80 @@ pub async fn serve(mut server: NamedPipeServer, core: Arc<Core>, name: String) -
     }
 }
 
+/// The outcome of reading a client's opening hello.
+enum Hello {
+    /// A well-formed hello whose protocol matches ours; carries its request id
+    /// so the ack echoes it.
+    Match(u64),
+    /// A well-formed hello naming a different protocol version.
+    Mismatch { id: u64, client: u32 },
+    /// No hello: the frame was missing, too large, unreadable, not the `hello`
+    /// method, or carried no protocol — all handled the same (reject and close).
+    Bad,
+}
+
+/// Reads the client's mandatory first frame and classifies it. Bounded by
+/// [`HELLO_TIMEOUT`] and [`wire::MAX_FRAME`], so a silent or abusive peer cannot
+/// tie up the connection before it has proven itself.
+async fn read_hello<R: AsyncReadExt + Unpin>(reader: &mut R) -> Hello {
+    let read = async {
+        let len = reader.read_u32_le().await.ok()?;
+        if len > MAX_FRAME {
+            return None;
+        }
+        let mut body = vec![0u8; len as usize];
+        reader.read_exact(&mut body).await.ok()?;
+        serde_json::from_slice::<Request>(&body).ok()
+    };
+    let req = match tokio::time::timeout(HELLO_TIMEOUT, read).await {
+        Ok(Some(req)) => req,
+        _ => return Hello::Bad,
+    };
+    if req.method != wire::HELLO_METHOD {
+        return Hello::Bad;
+    }
+    match wire::hello_protocol(&req.args) {
+        Some(v) if v == wire::PROTOCOL_VERSION => Hello::Match(req.id),
+        Some(v) => Hello::Mismatch { id: req.id, client: v },
+        None => Hello::Bad,
+    }
+}
+
 /// Reads requests from one client, dispatches each on its own task, and writes
 /// their responses back through a single writer. Returns when the client
-/// disconnects or sends a frame that cannot be read.
+/// disconnects or sends a frame that cannot be read. The opening hello has
+/// already been read and acknowledged.
 async fn handle_connection(pipe: NamedPipeServer, core: Arc<Core>) -> std::io::Result<()> {
     let (mut reader, mut writer) = tokio::io::split(pipe);
+
+    // The first frame must be the protocol hello. Answering it here — before the
+    // writer task owns the write half and before a single command is read —
+    // makes a version skew (an update replaced the service or the client but not
+    // its peer) fail loudly with a clear message, rather than letting a changed
+    // frame layout be misread downstream.
+    match read_hello(&mut reader).await {
+        Hello::Match(id) => {
+            wire::write_frame(&mut writer, &wire::json_frame(&wire::hello_ack(id))).await?;
+        }
+        Hello::Mismatch { id, client } => {
+            let message = format!(
+                "Sentravue version mismatch: the background service speaks protocol v{}, this client v{}. \
+                 Update or relaunch the client so both match.",
+                wire::PROTOCOL_VERSION, client,
+            );
+            let _ = wire::write_frame(&mut writer, &wire::error_frame(id, wire::VERSION_ERROR, &message)).await;
+            return Ok(());
+        }
+        Hello::Bad => {
+            let _ = wire::write_frame(
+                &mut writer,
+                &wire::error_frame(0, "invalid", "expected a protocol hello as the first frame"),
+            )
+            .await;
+            return Ok(());
+        }
+    }
+
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(32);
     let limiter = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
     // At most one push subscription per connection; a re-subscribe replaces it.

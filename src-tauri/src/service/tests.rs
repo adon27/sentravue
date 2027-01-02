@@ -36,7 +36,9 @@ async fn start(core: Arc<Core>) -> String {
 }
 
 /// Opens a client, retrying briefly while the server creates the next instance.
-async fn connect(name: &str) -> NamedPipeClient {
+/// Does **not** perform the protocol handshake — for tests that drive the raw
+/// frames themselves (e.g. sending a deliberately wrong hello).
+async fn connect_raw(name: &str) -> NamedPipeClient {
     for _ in 0..100 {
         match ClientOptions::new().open(name) {
             Ok(client) => return client,
@@ -44,6 +46,30 @@ async fn connect(name: &str) -> NamedPipeClient {
         }
     }
     panic!("could not connect to {name}");
+}
+
+/// Opens a client and completes the mandatory protocol handshake, as the real
+/// [`RemoteClient`] does, so the returned pipe is ready for commands.
+async fn connect(name: &str) -> NamedPipeClient {
+    let mut client = connect_raw(name).await;
+    let r = rpc(&mut client, u64::MAX, wire::HELLO_METHOD, json!({ "protocol": wire::PROTOCOL_VERSION })).await;
+    assert!(r.err.is_none(), "handshake accepted: {r:?}");
+    client
+}
+
+/// Reads the client's opening hello and replies with the ack, so a hand-rolled
+/// fake server speaks the same handshake the real service now requires.
+async fn server_handshake<R, W>(r: &mut R, w: &mut W)
+where
+    R: AsyncReadExt + Unpin,
+    W: AsyncWriteExt + Unpin,
+{
+    let len = r.read_u32_le().await.expect("hello length");
+    let mut body = vec![0u8; len as usize];
+    r.read_exact(&mut body).await.expect("hello body");
+    let req: wire::Request = serde_json::from_slice(&body).expect("hello parses");
+    assert_eq!(req.method, wire::HELLO_METHOD, "first frame is the hello");
+    wire::write_frame(w, &wire::json_frame(&wire::hello_ack(req.id))).await.expect("hello ack");
 }
 
 /// Writes one length-prefixed request frame.
@@ -191,6 +217,38 @@ async fn rejects_bad_requests() {
     // Missing required argument.
     let r = rpc(&mut c, 4, "setup_admin", json!({ "username": "admin" })).await;
     assert_eq!(err_code(&r), "invalid");
+}
+
+/// A client announcing a different protocol version is rejected at the
+/// handshake with the distinct `version` code and the connection is closed, so
+/// a skewed pair (after an update replaced one side) fails loudly here rather
+/// than exchanging frames a changed layout would misread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handshake_rejects_a_version_mismatch() {
+    let (core, _dir) = engine().await;
+    let name = start(core).await;
+    let mut c = connect_raw(&name).await;
+
+    let r = rpc(&mut c, 1, wire::HELLO_METHOD, json!({ "protocol": wire::PROTOCOL_VERSION + 1 })).await;
+    assert_eq!(err_code(&r), "version", "a version mismatch is rejected distinctly");
+    assert!(err_message(&r).contains("mismatch"), "the message explains the skew: {}", err_message(&r));
+    // The service closes the connection after rejecting the hello.
+    assert!(c.read_u32_le().await.is_err(), "the connection is closed after a rejected hello");
+}
+
+/// The first frame must be the hello. A client that sends a command straight
+/// away is refused and disconnected, never served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handshake_rejects_a_missing_hello() {
+    let (core, _dir) = engine().await;
+    let name = start(core).await;
+    let mut c = connect_raw(&name).await;
+
+    // `app_status` would normally succeed, but not before the handshake.
+    let r = rpc(&mut c, 1, "app_status", json!({})).await;
+    assert_eq!(err_code(&r), "invalid", "a command before the hello is refused");
+    assert!(err_message(&r).contains("hello"), "the message names the missing hello: {}", err_message(&r));
+    assert!(c.read_u32_le().await.is_err(), "the connection is closed when the hello is missing");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -451,6 +509,7 @@ fn pipe_name() -> String {
 /// client sees the connection close. Used to drive reconnect behaviour.
 async fn serve_one(core: &Arc<Core>, pipe: NamedPipeServer) {
     let (mut r, mut w) = tokio::io::split(pipe);
+    server_handshake(&mut r, &mut w).await;
     let Ok(len) = r.read_u32_le().await else { return };
     let mut body = vec![0u8; len as usize];
     if r.read_exact(&mut body).await.is_err() {
@@ -576,8 +635,9 @@ async fn remote_client_reports_a_dropped_connection() {
     let server = control::bind(&name).unwrap();
     tokio::spawn(async move {
         server.connect().await.unwrap();
+        let (mut r, mut w) = tokio::io::split(server);
+        server_handshake(&mut r, &mut w).await;
         // Read the request length, then drop without replying.
-        let (mut r, _w) = tokio::io::split(server);
         let _ = r.read_u32_le().await;
     });
 
@@ -607,6 +667,51 @@ async fn remote_client_reconnects_after_a_drop() {
         }
         assert!(reconnected, "reconnected for round {round}");
     }
+}
+
+/// A `RemoteClient` whose handshake is rejected surfaces the service's `version`
+/// error (so the UI can tell the user to relaunch), and the rejection is not
+/// cached: a later call reconnects and, once the peer matches, succeeds. This
+/// models an update that briefly left the client and service on different
+/// protocol versions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_client_surfaces_a_version_mismatch_and_still_reconnects() {
+    let (core, _dir) = engine().await;
+    let name = pipe_name();
+    let server = control::bind(&name).unwrap();
+    let n2 = name.clone();
+    tokio::spawn(async move {
+        // First connection: reject the hello with a version error, then drop.
+        server.connect().await.unwrap();
+        let next = ServerOptions::new().create(&n2).unwrap();
+        {
+            let (mut r, mut w) = tokio::io::split(server);
+            let len = r.read_u32_le().await.unwrap();
+            let mut body = vec![0u8; len as usize];
+            r.read_exact(&mut body).await.unwrap();
+            let req: wire::Request = serde_json::from_slice(&body).unwrap();
+            let msg = "service v2, client v1";
+            let _ = wire::write_frame(&mut w, &wire::error_frame(req.id, wire::VERSION_ERROR, msg)).await;
+        }
+        // Second connection: a normal handshake and one served command.
+        if next.connect().await.is_ok() {
+            serve_one(&core, next).await;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    });
+
+    let client = RemoteClient::new(&name);
+    let err = client.call("app_status", json!({})).await.unwrap_err();
+    assert_eq!(err["code"].as_str(), Some("version"), "a handshake mismatch is surfaced as a version error");
+
+    let mut reconnected = false;
+    for _ in 0..3 {
+        if client.call("app_status", json!({})).await.is_ok() {
+            reconnected = true;
+            break;
+        }
+    }
+    assert!(reconnected, "a later call reconnects once the service protocol matches again");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -703,6 +808,7 @@ async fn remote_client_reconnects_after_an_id_zero_frame() {
         server.connect().await.unwrap();
         let next = ServerOptions::new().create(&n2).unwrap();
         let (mut r, mut w) = tokio::io::split(server);
+        server_handshake(&mut r, &mut w).await;
         if let Ok(len) = r.read_u32_le().await {
             let mut body = vec![0u8; len as usize];
             let _ = r.read_exact(&mut body).await;
