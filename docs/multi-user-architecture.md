@@ -294,10 +294,22 @@ with **zero behavior change** and every later phase has a working fallback.
   after a reconnect. Point the media WS at the service's port (first check whether
   `StreamTicket` / `PlaybackTicket` already carry it). Prove one client end-to-end.
   *Risk: med.*
-- **Phase 4 — Service install + concurrency.** Installer registers the service;
-  drop the client's folder-access + data-lock; allow simultaneous multi-user
-  clients. Migrate existing installs (service takes over the folder). Validate
-  fast-user-switching and RDP: two accounts, one engine, live video in both.
+- **Phase 4 — Auto-update + service install + concurrency.**
+  - *Done:* the `wire::PROTOCOL_VERSION` handshake (the first frame on every
+    control-pipe connection; a mismatch is rejected with a clear "relaunch"
+    error instead of misreading a changed frame). Bump it on any incompatible
+    wire/command change.
+  - *Scaffolded (disabled until a signing key is configured):* the embedded-app
+    auto-updater (`api::update` + `tauri-plugin-updater`) — check on launch +
+    daily, background download, apply on a user-initiated restart after an
+    orderly engine shutdown. See `docs/auto-update.md`.
+  - *Still to do:* installer registers the service; drop the client's
+    folder-access + data-lock; allow simultaneous multi-user clients; migrate
+    existing installs (service takes over the folder); validate
+    fast-user-switching and RDP (two accounts, one engine, live video in both).
+    The service is still a plain console host (not an SCM service), so the
+    updater's stop→replace→restart of the *privileged* binary, and the
+    `vms://update-available` UI banner, land here too.
   *Risk: med-high (install + Windows session edges).*
 - **Phase 5 — Hardening.** Service recovery/upgrade/rollback, pipe-DACL + token
   auth review, `login` rate-limit over the transport, load tests (many concurrent

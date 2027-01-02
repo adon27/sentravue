@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use tokio::io::WriteHalf;
+use tokio::io::{ReadHalf, WriteHalf};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 use tokio::sync::{broadcast, oneshot, watch, Mutex as AsyncMutex};
 use tokio::time::{sleep, Duration};
@@ -44,6 +44,11 @@ fn unavailable(message: &str) -> CallError {
 /// may be briefly busy creating the next pipe instance between clients).
 const CONNECT_RETRY: Duration = Duration::from_millis(3000);
 const CONNECT_BACKOFF: Duration = Duration::from_millis(50);
+
+/// How long to wait for the service's hello acknowledgement before giving up on
+/// a connection. `connection()` holds the connection mutex across `connect()`,
+/// so this bounds how long a silent service can block every caller.
+const HELLO_TIMEOUT: Duration = Duration::from_millis(3000);
 
 /// What a client command returns: a JSON value, or the raw bytes of a binary
 /// reply (`read_recording`).
@@ -201,7 +206,15 @@ impl RemoteClient {
             }
         };
 
-        let (reader, writer) = tokio::io::split(pipe);
+        let (mut reader, mut writer) = tokio::io::split(pipe);
+
+        // Announce our protocol version and require the service's before any
+        // command is sent. Done on the raw halves, before the reader task starts
+        // and the epoch advances, so a version mismatch returns a clear error
+        // here instead of spinning the push relay or corrupting a later frame.
+        // A mismatch is not retried — reconnecting would not change the answer.
+        self.handshake(&mut reader, &mut writer).await?;
+
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let alive = Arc::new(AtomicBool::new(true));
         let push_tx = self.push_tx.clone();
@@ -224,6 +237,39 @@ impl RemoteClient {
         // resubscribes, since the fresh connection carries no subscription.
         self.epoch.send_modify(|e| *e = e.wrapping_add(1));
         Ok(Arc::new(Conn { writer: AsyncMutex::new(writer), pending, alive }))
+    }
+
+    /// Performs the opening handshake on a freshly opened pipe: send our hello,
+    /// then read the service's reply. A version mismatch comes back as the
+    /// service's `{ code: "version", message }` error (surfaced to the caller
+    /// so the UI can tell the user to relaunch); any other failure is the
+    /// client's own `unavailable`.
+    async fn handshake(
+        &self,
+        reader: &mut ReadHalf<NamedPipeClient>,
+        writer: &mut WriteHalf<NamedPipeClient>,
+    ) -> Result<(), CallError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        wire::write_frame(writer, &wire::hello_request(id))
+            .await
+            .map_err(|e| unavailable(&format!("cannot reach the Sentravue service: {e}")))?;
+
+        let body = match tokio::time::timeout(HELLO_TIMEOUT, wire::read_frame(reader, MAX_RESPONSE as u32)).await {
+            Ok(Ok(body)) => body,
+            Ok(Err(e)) => return Err(unavailable(&format!("the service closed during the handshake: {e}"))),
+            Err(_) => return Err(unavailable("the Sentravue service did not answer the handshake")),
+        };
+        if body.first().copied() != Some(KIND_JSON) {
+            return Err(unavailable("the service sent an unexpected handshake reply"));
+        }
+        let resp: Response = serde_json::from_slice(&body[1..])
+            .map_err(|_| unavailable("the service sent an unreadable handshake reply"))?;
+        // A rejected version is forwarded exactly as the service worded it
+        // (code "version"); a successful ack needs no further checking.
+        match resp.err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 }
 

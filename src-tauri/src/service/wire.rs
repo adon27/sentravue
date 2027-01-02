@@ -19,6 +19,28 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// refused; responses over [`super::control::MAX_RESPONSE`] become an error.
 pub const MAX_FRAME: u32 = 8 * 1024 * 1024;
 
+/// The control-pipe protocol version. The client sends it in a mandatory
+/// [`HELLO_METHOD`] frame as the very first thing on every connection, and the
+/// service rejects a mismatch before reading any command (see
+/// [`super::control`] and [`super::client`]).
+///
+/// **Bump this on any incompatible change** to the wire framing *or* to the
+/// shape of a command's `args`/reply. The service and a per-user client are one
+/// binary that picks its mode at launch, so an update that replaces one but not
+/// the other (e.g. the machine-wide service is updated while an old client is
+/// still running) would otherwise let a skewed pair silently misread a frame.
+/// The handshake turns that into a loud "relaunch the client" error instead.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// The method name of the handshake request. It is **not** a dispatched
+/// command: the service answers it directly in the connection handler, before
+/// any other frame, and never routes it to the engine.
+pub const HELLO_METHOD: &str = "hello";
+
+/// The error `code` a hello mismatch (or a missing/garbled hello) carries back,
+/// so the client can tell a version skew apart from an ordinary failure.
+pub const VERSION_ERROR: &str = "version";
+
 /// A JSON response body.
 pub const KIND_JSON: u8 = 0;
 /// A binary response body: `u64` id then raw bytes.
@@ -113,6 +135,25 @@ pub fn error_frame(id: u64, code: &str, message: &str) -> Vec<u8> {
     json_frame(&Response { id, ok: None, err: Some(json!({ "code": code, "message": message })) })
 }
 
+/// The client's handshake request body: a normal [`Request`] with method
+/// [`HELLO_METHOD`] and `{ protocol }` naming [`PROTOCOL_VERSION`].
+pub fn hello_request(id: u64) -> Vec<u8> {
+    serde_json::to_vec(&Request { id, method: HELLO_METHOD.to_string(), args: json!({ "protocol": PROTOCOL_VERSION }) })
+        .unwrap_or_default()
+}
+
+/// The protocol version named in a hello request's `args`, if it is present and
+/// a number.
+pub fn hello_protocol(args: &Value) -> Option<u32> {
+    args.get("protocol").and_then(Value::as_u64).map(|v| v as u32)
+}
+
+/// The service's hello acknowledgement: `ok { protocol }` echoing its own
+/// [`PROTOCOL_VERSION`], so the client can confirm the match from its side too.
+pub fn hello_ack(id: u64) -> Response {
+    Response { id, ok: Some(json!({ "protocol": PROTOCOL_VERSION })), err: None }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +183,24 @@ mod tests {
         let v: Value = serde_json::from_slice(&body[1..]).unwrap();
         assert_eq!(v["topic"], "vms://event");
         assert_eq!(v["payload"]["id"], 3);
+    }
+
+    #[test]
+    fn hello_round_trips_and_ack_carries_the_version() {
+        // The client's hello parses back as a request naming our version.
+        let body = hello_request(5);
+        let req: Request = serde_json::from_slice(&body).unwrap();
+        assert_eq!(req.id, 5);
+        assert_eq!(req.method, HELLO_METHOD);
+        assert_eq!(hello_protocol(&req.args), Some(PROTOCOL_VERSION));
+        // A hello with no protocol field yields None (treated as a bad hello).
+        assert_eq!(hello_protocol(&json!({})), None);
+        // The service's ack echoes its own version on a matching id.
+        let ack = json_frame(&hello_ack(5));
+        assert_eq!(ack[0], KIND_JSON);
+        let resp: Response = serde_json::from_slice(&ack[1..]).unwrap();
+        assert_eq!(resp.id, 5);
+        assert_eq!(resp.ok.unwrap()["protocol"], PROTOCOL_VERSION);
     }
 
     #[test]

@@ -24,6 +24,7 @@ pub mod recording;
 pub mod recording_health;
 pub mod system;
 pub mod timesync;
+pub mod update;
 
 use std::collections::HashSet;
 

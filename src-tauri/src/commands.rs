@@ -34,6 +34,16 @@ async fn app_status(core: Ctx<'_>) -> AppResult<auth::AppStatus> {
     auth::app_status(&core).await
 }
 
+/// Applies a pending auto-update: download, finish recordings, then hand off to
+/// the signed installer (which replaces the binary and restarts the app). Needs
+/// `settings.manage`. No-op unless the build is configured with update
+/// endpoints + a signing public key. Refused in the thin multi-user client (the
+/// privileged service binary is updated by its own installer — a later phase).
+#[tauri::command]
+async fn update_apply(core: Ctx<'_>, app: tauri::AppHandle, token: String) -> AppResult<()> {
+    crate::api::update::apply(&core, &app, &token).await
+}
+
 #[tauri::command]
 async fn setup_admin(
     core: Ctx<'_>,
@@ -682,6 +692,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Syn
     tauri::generate_handler![
         confirm_close,
         app_status,
+        update_apply,
         setup_admin,
         login,
         request_password_reset,

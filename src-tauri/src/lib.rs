@@ -283,6 +283,12 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     #[cfg(windows)]
     watch_main_webview(app, core.clone());
+    // Background auto-update check. Release installs only — a portable or test
+    // data folder never self-updates — and a no-op until the build is
+    // configured with update endpoints + a signing public key.
+    if shared {
+        crate::api::update::spawn_auto_check(app.handle().clone());
+    }
     // The command layer reaches the engine through `Backend`; today it is
     // always the in-process engine (see src/backend.rs).
     app.manage(crate::backend::Backend::embedded(core));
@@ -381,6 +387,9 @@ where
         // never doubled (a SmartPSS fault).
         // The Windows "Save as" dialog for exports (only `dialog:allow-save` is granted).
         .plugin(tauri_plugin_dialog::init())
+        // Auto-update (driven from Rust; see api::update). Inert until the build
+        // carries `plugins.updater` config — the default unsigned build has none.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             tracing::info!("a second copy was started; focusing the running window");
             focus_main_window(app);
