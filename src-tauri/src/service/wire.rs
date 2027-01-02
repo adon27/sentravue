@@ -138,12 +138,8 @@ pub fn error_frame(id: u64, code: &str, message: &str) -> Vec<u8> {
 /// The client's handshake request body: a normal [`Request`] with method
 /// [`HELLO_METHOD`] and `{ protocol }` naming [`PROTOCOL_VERSION`].
 pub fn hello_request(id: u64) -> Vec<u8> {
-    serde_json::to_vec(&Request {
-        id,
-        method: HELLO_METHOD.to_string(),
-        args: json!({ "protocol": PROTOCOL_VERSION }),
-    })
-    .unwrap_or_default()
+    serde_json::to_vec(&Request { id, method: HELLO_METHOD.to_string(), args: json!({ "protocol": PROTOCOL_VERSION }) })
+        .unwrap_or_default()
 }
 
 /// The protocol version named in a hello request's `args`, if it is present and

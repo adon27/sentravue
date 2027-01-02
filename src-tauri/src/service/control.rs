@@ -134,7 +134,8 @@ async fn handle_connection(pipe: NamedPipeServer, core: Arc<Core>) -> std::io::R
             let message = format!(
                 "Sentravue version mismatch: the background service speaks protocol v{}, this client v{}. \
                  Update or relaunch the client so both match.",
-                wire::PROTOCOL_VERSION, client,
+                wire::PROTOCOL_VERSION,
+                client,
             );
             let _ = wire::write_frame(&mut writer, &wire::error_frame(id, wire::VERSION_ERROR, &message)).await;
             return Ok(());
