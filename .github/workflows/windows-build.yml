@@ -13,6 +13,11 @@ jobs:
   installer:
     name: Release build and installer
     runs-on: windows-2022
+    env:
+      # The updater path turns on only when a signing key secret is present.
+      # Until then every step below behaves exactly as before (no updater
+      # artifacts, no manifest), so local and PR builds are unaffected.
+      HAS_SIGNING: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -25,7 +30,20 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Build
-        run: npx tauri build -- --locked
+        env:
+          # Empty (and thus ignored) unless the signing secrets are configured.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        shell: pwsh
+        run: |
+          # When signing is configured, merge the release updater overlay so the
+          # build emits the signed `.sig` alongside the installer; otherwise the
+          # default (no updater) build, exactly as before.
+          if ($env:HAS_SIGNING -eq 'true') {
+            npx tauri build -- --locked --config src-tauri/tauri.updater.conf.json
+          } else {
+            npx tauri build -- --locked
+          }
       - name: Rename installer and compute checksums
         shell: pwsh
         run: |
@@ -38,16 +56,44 @@ jobs:
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
           } | Set-Content "$out/SHA256SUMS.txt"
           Get-Content "$out/SHA256SUMS.txt"
-      # Artifacts are unsigned. Publishing a release is a manual decision
-      # made by the maintainer after testing the build.
+      # The auto-updater manifest. Only when signing is configured AND this is a
+      # version tag (the manifest URL points at that tag's release asset). The
+      # `.sig` content produced by `createUpdaterArtifacts` is embedded in the
+      # manifest; `releases/latest` ignores drafts, so updates go live only once
+      # the maintainer publishes the draft release below.
+      - name: Build updater manifest (latest.json)
+        if: ${{ env.HAS_SIGNING == 'true' && startsWith(github.ref, 'refs/tags/v') }}
+        shell: pwsh
+        run: |
+          $sig = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe.sig | Select-Object -First 1
+          $signature = (Get-Content $sig.FullName -Raw).Trim()
+          Copy-Item $sig.FullName "release/Sentravue-Setup.exe.sig"
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart('v')
+          $manifest = [ordered]@{
+            version  = $version
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $signature
+                url       = "https://github.com/adon27/sentravue/releases/download/$tag/Sentravue-Setup.exe"
+              }
+            }
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content "release/latest.json" -Encoding utf8
+          Get-Content "release/latest.json"
+      # Artifacts are unsigned unless signing secrets are configured. Publishing
+      # a release is a manual decision made by the maintainer after testing.
       - uses: actions/upload-artifact@v4
         with:
           name: sentravue-windows-x64
           path: release/
           if-no-files-found: error
       # A version tag also prepares a DRAFT release with the installer and
-      # checksums attached. It stays a draft (not public) until someone
-      # publishes it by hand, so publishing remains a manual decision.
+      # checksums (and, when signing is on, latest.json + the .sig) attached. It
+      # stays a draft (not public) until someone publishes it by hand, so
+      # publishing — and thus making an update live to installed apps — remains a
+      # manual decision.
       - name: Draft release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2

@@ -42,6 +42,8 @@ pub enum Reply {
 /// - `open_folder` / `reveal_device_export` open Explorer on the caller's desktop.
 /// - `decoder_capability` reports the caller's own GPU decode support.
 /// - `request_password_reset` shows the Windows administrator (UAC) prompt.
+/// - `update_apply` replaces the running binary and restarts — a local,
+///   elevated action; the headless service never applies it over the pipe.
 ///
 /// A client forwards everything else to the service. Most of these it handles
 /// on its own; `auto_login` and remember-me also need an engine-side step
@@ -53,6 +55,7 @@ pub const CLIENT_SIDE: &[&str] = &[
     "reveal_device_export",
     "decoder_capability",
     "request_password_reset",
+    "update_apply",
 ];
 
 /// Runs one command and returns its result.

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "_comment": "Release-only overlay, merged over tauri.conf.json via `tauri build --config` ONLY in the signed CI release (see .github/workflows/windows-build.yml). It is never applied to local, dev or PR builds, so the default build carries no updater config and the updater stays inert. To enable auto-update: (1) run `npx tauri signer generate` and keep the private key + password secret; (2) paste the PUBLIC key's contents into `pubkey` below (the public key is safe to commit — it is not a secret); (3) add the private key as the repo secret TAURI_SIGNING_PRIVATE_KEY and its password as TAURI_SIGNING_PRIVATE_KEY_PASSWORD. Until a private key secret is present, CI skips the updater path entirely.",
+  "bundle": {
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": [
+        "https://github.com/adon27/sentravue/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

@@ -134,6 +134,16 @@ fn handle_client_side(command: &str, invoke: Invoke<Wry>) -> bool {
                 "message": format!("'{command}' is not available in the multi-user client yet"),
             }));
         }
+        // Updating a multi-user install replaces the machine-wide service
+        // binary under one UAC elevation — the elevated installer flow of the
+        // service-install phase. A thin client never applies it directly; the
+        // embedded app drives the updater for now.
+        "update_apply" => {
+            invoke.resolver.reject(json!({
+                "code": "unsupported",
+                "message": "applying updates from the multi-user client is not available yet",
+            }));
+        }
         other => {
             invoke.resolver.reject(json!({
                 "code": "unsupported",
